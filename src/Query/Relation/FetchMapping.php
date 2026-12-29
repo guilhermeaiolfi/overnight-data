@@ -205,7 +205,7 @@ final class FetchMapping
 		$fields = [];
 		$expressions = [];
 		$computed = [];
-		foreach ($schema->getBindings() as $node) {
+		foreach ($schema->getNodes(flatten: true, includeImplicit: true) as $node) {
 			if ($node instanceof ComputedNode) {
 				foreach ($node->getInputFields() as $inputField) {
 					$this->planField($branch, $inputField, private: true);

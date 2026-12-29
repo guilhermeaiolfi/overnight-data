@@ -343,7 +343,7 @@ final class MorphToTest extends TestCase
 		[$query, $executor, $db] = $this->fixture(4, deep: true);
 		$query->subject->select('author.company.country.name');
 		$schema = $query->getRepresentationSchema();
-		$subject = $schema->getDeferredRelation('subject');
+		$subject = $schema->get('subject');
 		self::assertInstanceOf(DeferredRelationNode::class, $subject);
 		self::assertFalse($schema->hasRelation('subject'));
 		self::assertSame(['author.company.country.name'], $subject->getDeferredPaths());

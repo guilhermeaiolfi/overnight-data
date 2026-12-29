@@ -25,7 +25,6 @@ use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\ObjectSelection;
-use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SelectionContext;
 use ON\Data\Schema\SelectionInterface;
@@ -56,7 +55,8 @@ final class ComposableSelectionTest extends TestCase
 		self::assertTrue($card->isPublic());
 		self::assertSame([], iterator_to_array($card->getInputFields(), false));
 
-		$display = $schema->getComputed('card.display');
+		$display = $schema->get('card.display');
+		self::assertInstanceOf(ComputedNode::class, $display);
 		self::assertSame('card.display', $display->getPath());
 		self::assertTrue($display->isPublic());
 		self::assertFalse($display->isWritable());
@@ -74,7 +74,7 @@ final class ComposableSelectionTest extends TestCase
 		self::assertTrue($expr->isPublic());
 		self::assertSame([], iterator_to_array($expr->getInputFields(), false));
 
-		$implicit = new FieldNode('id', $users, 'id', writable: false, role: RepresentationFieldRole::Implicit);
+		$implicit = new FieldNode('id', $users, 'id', writable: false, public: false);
 		self::assertFalse($implicit->isPublic());
 		self::assertSame([$implicit], iterator_to_array($implicit->getInputFields(), false));
 	}
@@ -95,7 +95,7 @@ final class ComposableSelectionTest extends TestCase
 		]);
 
 		self::assertSame(['id', 'givenName', 'fullName', 'card', 'createdAt', 'updatedAt'], array_keys($schema->getNodes()));
-		self::assertSame('card.display', $schema->getComputed('card.display')->getPath());
+		self::assertSame('card.display', $schema->get('card.display')->getPath());
 		self::assertSame('firstName', $schema->getField('givenName')->getFieldName());
 		self::assertTrue($schema->getField('givenName')->isWritable());
 		self::assertFalse($schema->hasPath('phone'));
@@ -149,10 +149,11 @@ final class ComposableSelectionTest extends TestCase
 		self::assertSame(['name', 'lineTotal'], array_keys($itemSchema->getNodes()));
 		self::assertFalse($itemSchema->hasField('quantity'));
 		self::assertFalse($itemSchema->hasField('price'));
-		self::assertArrayNotHasKey('quantity', $itemSchema->getFieldBindings());
-		self::assertArrayNotHasKey('price', $itemSchema->getFieldBindings());
+		self::assertArrayNotHasKey('quantity', $itemSchema->getFields(public: true));
+		self::assertArrayNotHasKey('price', $itemSchema->getFields(public: true));
 
-		$lineTotal = $itemSchema->getComputed('lineTotal');
+		$lineTotal = $itemSchema->get('lineTotal');
+		self::assertInstanceOf(ComputedNode::class, $lineTotal);
 		self::assertSame(['units', 'price'], array_keys($lineTotal->getInputs()));
 		self::assertSame('order_items', $lineTotal->getInputs()['units']->getCollectionName());
 		self::assertSame([], $lineTotal->getInputs()['units']->getSourcePath());
@@ -371,7 +372,7 @@ final class ComposableSelectionTest extends TestCase
 
 		$schema = $query->getRepresentationSchema();
 		self::assertSame(['fullName'], array_keys($schema->getNodes()));
-		self::assertSame(['id'], array_map(static fn (FieldNode $f): string => $f->getPath(), $schema->getFields(RepresentationFieldRole::Implicit)));
+		self::assertSame(['id'], array_keys($schema->getFields(public: false)));
 
 		$row = $query->fetchOne(1);
 		self::assertSame(['fullName' => 'Ada Lovelace'], $row);
@@ -394,7 +395,7 @@ final class ComposableSelectionTest extends TestCase
 		self::assertSame(['title', 'author'], array_keys($schema->getNodes()));
 		$authorSchema = $schema->getRelation('author')->getRelatedSchema();
 		self::assertSame(['id', 'display'], array_keys($authorSchema->getNodes()));
-		self::assertSame('display', $authorSchema->getComputed('display')->getPath());
+		self::assertSame('display', $authorSchema->get('display')->getPath());
 
 		self::assertSame([
 			'title' => 'Hello',
@@ -452,7 +453,7 @@ final class ComposableSelectionTest extends TestCase
 			new class () implements SelectionInterface {
 				public function compile(SelectionContext $context): array
 				{
-					return [new FieldNode('id', $context->getCollection(), 'id', writable: false, role: RepresentationFieldRole::Implicit)];
+					return [new FieldNode('id', $context->getCollection(), 'id', writable: false, public: false)];
 				}
 			},
 		]));

@@ -53,8 +53,8 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Schema\SchemaFields;
 use ON\Data\Support\ValueComparison;
 use RuntimeException;
 use function spl_object_id;
@@ -162,7 +162,7 @@ final class Synchronizer
 			foreach ($representations->participating($observations) as $dto => ['tracked' => $tracked, 'includeRelations' => $includeRelations]) {
 				$rootRecord = $tracked->getRootRecord();
 				$this->submissionPhase = $dtoPhases[spl_object_id($dto)] ?? 0;
-				$captured = $this->captureProjectionScalars($dto, $tracked, $rootRecord, $this->reader->read($dto, $tracked->schema->getGroupedValuePaths()), $includeRelations);
+				$captured = $this->captureProjectionScalars($dto, $tracked, $rootRecord, $this->reader->read($dto, $tracked->schema->getGroupedPaths()), $includeRelations);
 				$this->submissionPhase = 0;
 				$observations->recordScalars($dto, $captured);
 
@@ -530,7 +530,7 @@ final class Synchronizer
 					|| (is_array($currentValue) && $fieldDef->getType() !== 'json'))) {
 				continue;
 			}
-			$fieldNode = SchemaFields::bindField($rootCollection, $origin, $path, $path);
+			$fieldNode = FieldNode::bind($rootCollection, $origin, $path, $path);
 			$sourcePath = $fieldNode->getSourcePath();
 			$targetRec = $tracked->getRecordForSourceKey($fieldNode->getSourcePathKey());
 			if ($targetRec === null) {
@@ -592,7 +592,7 @@ final class Synchronizer
 		$attachment = $item->getCreatedDtoAttachment();
 		if ($attachment !== null) {
 			$dto = $attachment->dto;
-			$this->observeRootScalars($dto, $attachment->schema, $this->reader->read($dto, $attachment->schema->getGroupedValuePaths()));
+			$this->observeRootScalars($dto, $attachment->schema, $this->reader->read($dto, $attachment->schema->getGroupedPaths()));
 		}
 		$obj = $item->getTargetObject();
 		if ($obj !== null && ! $item->isTrackedDtoUpdate()) {
@@ -1140,7 +1140,7 @@ final class Synchronizer
 	): Record {
 		$this->activeSession?->bindCollection($targetCol);
 
-		$props = $this->reader->read($item, $childSchema?->getGroupedValuePaths() ?? []);
+		$props = $this->reader->read($item, $childSchema?->getGroupedPaths() ?? []);
 
 		[$scalars, $effectiveSchema] = $this->extractDiscoveredScalars($targetCol, $childSchema, $props);
 
@@ -1230,7 +1230,7 @@ final class Synchronizer
 			}
 			$scalars[$col] = $val;
 			if (! $baseSchema->hasPath($propName)) {
-				$extraFields[] = SchemaFields::bindField($collection, $baseSchema->getOrigin(), $propName, $propName);
+				$extraFields[] = FieldNode::bind($collection, $baseSchema->getOrigin(), $propName, $propName);
 			}
 		}
 
@@ -1372,7 +1372,7 @@ final class Synchronizer
 			return $this->activeSession->defaultSchemaFor($collection);
 		}
 
-		return $this->defaultSchemas[$collection] ??= SchemaFields::defaultSchema($collection);
+		return $this->defaultSchemas[$collection] ??= RepresentationSchema::forDefaults($collection);
 	}
 
 	/** @param array<string, mixed> $props */

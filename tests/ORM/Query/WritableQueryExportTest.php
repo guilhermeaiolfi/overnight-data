@@ -115,7 +115,7 @@ final class WritableQueryExportTest extends TestCase
 		$states = $this->representationStates($session, $rows[0], $rows[1]);
 
 		self::assertCount(2, $states);
-		self::assertSame(array_keys($states[0]->schema->getBindings()), array_keys($states[1]->schema->getBindings()));
+		self::assertSame(array_keys($states[0]->schema->getNodes(flatten: true, includeImplicit: true)), array_keys($states[1]->schema->getNodes(flatten: true, includeImplicit: true)));
 	}
 
 	public function testEachRootObjectGetsItsOwnRepresentationState(): void

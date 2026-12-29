@@ -17,7 +17,6 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationNode;
-use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -363,7 +362,7 @@ final class WritableProjectionSourcesTest extends TestCase
 			'id',
 			writable: false,
 			sourcePath: ['manager'],
-			role: RepresentationFieldRole::Implicit,
+			public: false,
 		));
 
 		$object = new stdClass();
@@ -409,7 +408,7 @@ final class WritableProjectionSourcesTest extends TestCase
 			'id',
 			writable: false,
 			sourcePath: ['manager'],
-			role: RepresentationFieldRole::Implicit,
+			public: false,
 		));
 
 		$object = new stdClass();
@@ -557,7 +556,7 @@ final class WritableProjectionSourcesTest extends TestCase
 				'id',
 				writable: false,
 				sourcePath: ['company'],
-				role: RepresentationFieldRole::Implicit,
+				public: false,
 			));
 		}
 
@@ -673,7 +672,7 @@ final class WritableProjectionSourcesTest extends TestCase
 			'id',
 			writable: false,
 			sourcePath: ['company'],
-			role: RepresentationFieldRole::Implicit,
+			public: false,
 		));
 
 		return $schema;

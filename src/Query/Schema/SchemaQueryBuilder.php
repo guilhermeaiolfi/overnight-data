@@ -27,7 +27,6 @@ use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationNode;
-use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\RepresentationNodeInterface;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SelectionContext;
@@ -380,7 +379,7 @@ final class SchemaQueryBuilder
 
 	private static function validateFields(SelectQuery|RelationRef $level, RepresentationSchema $schema): void
 	{
-		foreach ($schema->getFields(RepresentationFieldRole::Public) as $field) {
+		foreach ($schema->getFields(public: true) as $field) {
 			$ref = self::schemaFieldRef($level, $field);
 			$mapped = QueryRepresentationSchemaCompiler::bindReference($level, $ref, $field->getPath());
 			if ($mapped->getCollection() !== $field->getCollection()

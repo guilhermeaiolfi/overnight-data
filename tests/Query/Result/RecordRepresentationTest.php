@@ -14,6 +14,7 @@ use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\Computed;
 use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use OutOfBoundsException;
 use PHPUnit\Framework\TestCase;
@@ -35,7 +36,7 @@ final class RecordRepresentationTest extends TestCase
 		$schema = new RepresentationSchema($collection, ['id']);
 		$record = new Record($collection, initialFields: ['id' => 1, 'name' => null, 'secret' => 'hidden']);
 		$child = new Record($collection, initialFields: ['id' => 2, 'name' => 'child']);
-		$childRep = new RecordRepresentation($schema, $child, ['id' => ['', 'id']], ['' => $child]);
+		$childRep = new RecordRepresentation($schema, $child, ['id' => $schema->getField('id')], ['' => $child]);
 
 		$computed = new readonly class () extends Computed {
 			public function name(): string
@@ -62,8 +63,8 @@ final class RecordRepresentationTest extends TestCase
 			$schema,
 			$record,
 			fields: [
-				'title' => ['', 'name'],
-				'optionalFlat' => ['missing', 'label'],
+				'title' => new FieldNode('title', $collection, 'name'),
+				'optionalFlat' => new FieldNode('optionalFlat', $collection, 'label', sourcePath: ['missing']),
 			],
 			sources: ['' => $record],
 			values: ['computedNull' => new ConfirmedComputation(new ComputedNode('computedNull', $computed, []), [])],

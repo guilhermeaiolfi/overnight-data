@@ -7,13 +7,13 @@ namespace Tests\ON\Data\ORM\State;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use function ON\Data\Query\x;
+use ON\Data\Schema\Computed;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationNode;
-use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SelectionContext;
 use ON\Data\Schema\SelectionInterface;
@@ -50,7 +50,7 @@ final class RepresentationSchemaTest extends TestCase
 		self::assertFalse($schema->hasPath('missing'));
 		self::assertTrue($schema->hasField('name'));
 		self::assertSame($fieldSchema, $schema->getField('name'));
-		self::assertSame([$fieldSchema, $email], $schema->getFields());
+		self::assertSame(['name' => $fieldSchema, 'email' => $email], $schema->getFields());
 		self::assertTrue($schema->hasRelation('posts'));
 		self::assertSame($relation, $schema->getRelation('posts'));
 		self::assertSame([$relation], $schema->getRelations());
@@ -61,15 +61,16 @@ final class RepresentationSchemaTest extends TestCase
 	{
 		$schema = new RepresentationSchema($this->users());
 		$schema->insert($this->fieldSchema('name'));
-		$schema->insert(new ExpressionNode(
+		$expression = new ExpressionNode(
 			'lineTotal',
 			x()->literal(1),
-		));
+		);
+		$schema->insert($expression);
 
-		self::assertTrue($schema->hasExpression('lineTotal'));
+		self::assertSame($expression, $schema->get('lineTotal'));
 		self::assertTrue($schema->hasPath('lineTotal'));
 		self::assertSame(['name', 'lineTotal'], array_keys($schema->getNodes()));
-		self::assertFalse($schema->getExpression('lineTotal')->isWritable());
+		self::assertFalse($expression->isWritable());
 
 		$this->expectException(InvalidSchemaException::class);
 		$schema->insert($this->relationSchema('lineTotal'));
@@ -128,7 +129,7 @@ final class RepresentationSchemaTest extends TestCase
 		$schema->insert($writable);
 		$schema->insert($this->fieldSchema('upperName', false));
 
-		self::assertSame([$writable], $schema->getFields(writable: true));
+		self::assertSame(['name' => $writable], $schema->getFields(writable: true));
 	}
 
 	public function testRelationSchemasAreNotReturnedByFieldFilters(): void
@@ -140,7 +141,7 @@ final class RepresentationSchemaTest extends TestCase
 		$schema->insert($readOnly);
 		$schema->insert($this->relationSchema('posts'));
 
-		self::assertSame([$writable], $schema->getFields(writable: true));
+		self::assertSame(['name' => $writable], $schema->getFields(writable: true));
 	}
 
 	public function testFieldInsertionOrderIsPreserved(): void
@@ -152,14 +153,14 @@ final class RepresentationSchemaTest extends TestCase
 		$schema->insert($name);
 		$schema->insert($email);
 
-		self::assertSame([$name, $email], $schema->getFields());
+		self::assertSame(['name' => $name, 'email' => $email], $schema->getFields());
 	}
 
 	public function testFieldRoleFiltersSplitPublicAndImplicitWithoutHandFiltering(): void
 	{
 		$schema = new RepresentationSchema($this->users());
 		$name = $this->fieldSchema('name');
-		$id = $this->fieldSchema('id', role: RepresentationFieldRole::Implicit);
+		$id = $this->fieldSchema('id', public: false);
 		$email = $this->fieldSchema('email');
 		$schema->insert($name);
 		$schema->insert($id);
@@ -170,14 +171,15 @@ final class RepresentationSchemaTest extends TestCase
 			x()->literal(1),
 		));
 
-		self::assertSame([$name, $id, $email], $schema->getFields());
-		self::assertSame([$name, $email], $schema->getFields(RepresentationFieldRole::Public));
-		self::assertSame([$id], $schema->getFields(RepresentationFieldRole::Implicit));
-		self::assertSame([$name, $email], $schema->getFields(RepresentationFieldRole::Public));
-		self::assertSame(['name', 'email'], array_map(static fn (FieldNode $field): string => $field->getPath(), $schema->getFields(RepresentationFieldRole::Public)));
-		self::assertSame(['id'], array_map(static fn (FieldNode $field): string => $field->getPath(), $schema->getFields(RepresentationFieldRole::Implicit)));
+		self::assertSame(['name' => $name, 'id' => $id, 'email' => $email], $schema->getFields());
+		self::assertSame(['name' => $name, 'email' => $email], $schema->getFields(public: true));
+		self::assertSame(['id' => $id], $schema->getFields(public: false));
+		self::assertSame(['name', 'email'], array_keys($schema->getFields(public: true)));
+		self::assertSame(['id'], array_keys($schema->getFields(public: false)));
 		self::assertSame(['name', 'email', 'posts', 'lineTotal'], array_keys($schema->getNodes()));
-		self::assertSame(['name', 'id', 'email', 'posts', 'lineTotal'], array_keys($schema->getBindings()));
+		self::assertSame(['name', 'id', 'email', 'posts', 'lineTotal'], array_keys($schema->getNodes(includeImplicit: true)));
+		self::assertSame(['name', 'email', 'posts', 'lineTotal'], array_keys($schema->getNodes(flatten: true)));
+		self::assertSame(['name', 'id', 'email', 'posts', 'lineTotal'], array_keys($schema->getNodes(flatten: true, includeImplicit: true)));
 	}
 
 	public function testFlatHeterogeneousFieldsCanTargetCollectionsOtherThanRoot(): void
@@ -235,7 +237,7 @@ final class RepresentationSchemaTest extends TestCase
 		$users = $this->users();
 		$original = new RepresentationSchema($users);
 		$original->insert(new FieldNode('details.name', $users, 'name'), ['details', 'name']);
-		$original->seal();
+		$original->lock();
 
 		$copy = $original->copyScalarSelections();
 		self::assertSame($original->getNodes()['details'], $copy->getNodes()['details']);
@@ -330,7 +332,9 @@ final class RepresentationSchemaTest extends TestCase
 		$schema = new RepresentationSchema($this->users());
 		$schema->addSelection(new ObjectSelection('card', 'name'));
 		if ($inspectBetween) {
-			self::assertSame(['card', 'card.name'], array_keys($schema->getBindings()));
+			self::assertSame(['card', 'card.name'], array_keys($schema->getNodes(flatten: true, includeImplicit: true)));
+			self::assertSame(['card.name' => $schema->getField('card.name')], $schema->getFields(public: true));
+			self::assertSame(['card.name' => ['card', 'name']], $schema->getGroupedPaths());
 		}
 
 		try {
@@ -340,7 +344,8 @@ final class RepresentationSchemaTest extends TestCase
 			self::assertStringContainsString('card.name', $error->getMessage());
 		}
 
-		self::assertSame(['card', 'card.name'], array_keys($schema->getBindings()));
+		self::assertSame(['card', 'card.name'], array_keys($schema->getNodes(flatten: true, includeImplicit: true)));
+		self::assertSame(['card.name' => ['card', 'name']], $schema->getGroupedPaths());
 		self::assertFalse($schema->hasPath('card.id'));
 		self::assertTrue($schema->hasField('card.name'));
 	}
@@ -358,7 +363,7 @@ final class RepresentationSchemaTest extends TestCase
 			]));
 			self::fail('Expected ObjectNode collision to be rejected atomically.');
 		} catch (InvalidSchemaException) {
-			self::assertSame(['card', 'card.name'], array_keys($schema->getBindings()));
+			self::assertSame(['card', 'card.name'], array_keys($schema->getNodes(flatten: true, includeImplicit: true)));
 			self::assertFalse($schema->hasPath('card.id'));
 		}
 
@@ -374,12 +379,12 @@ final class RepresentationSchemaTest extends TestCase
 			});
 			self::fail('Expected multi-output selection collision to be rejected atomically.');
 		} catch (InvalidSchemaException) {
-			self::assertSame(['card', 'card.name'], array_keys($schema->getBindings()));
+			self::assertSame(['card', 'card.name'], array_keys($schema->getNodes(flatten: true, includeImplicit: true)));
 			self::assertFalse($schema->hasPath('extra'));
 			self::assertFalse($schema->hasPath('card.id'));
 		}
 
-		$schema->seal();
+		$schema->lock();
 
 		try {
 			$schema->withAdditionalFields(
@@ -389,25 +394,25 @@ final class RepresentationSchemaTest extends TestCase
 			self::fail('Expected withAdditionalFields() collision against ObjectNode.');
 		} catch (InvalidSchemaException $error) {
 			self::assertStringContainsString("Conflicting dotted-key path 'card'", $error->getMessage());
-			self::assertSame(['card', 'card.name'], array_keys($schema->getBindings()));
+			self::assertSame(['card', 'card.name'], array_keys($schema->getNodes(flatten: true, includeImplicit: true)));
 		}
 
 		$extended = $schema->withAdditionalFields(new FieldNode('extra', $users, 'email'));
-		self::assertSame(['card', 'card.name'], array_keys($schema->getBindings()));
-		self::assertSame(['card', 'card.name', 'extra'], array_keys($extended->getBindings()));
+		self::assertSame(['card', 'card.name'], array_keys($schema->getNodes(flatten: true, includeImplicit: true)));
+		self::assertSame(['card', 'card.name', 'extra'], array_keys($extended->getNodes(flatten: true, includeImplicit: true)));
 	}
 
-	public function testSealAndFinishProjectionRecursivelyFreezeNestedSchemas(): void
+	public function testLockAndFinishProjectionRecursivelyFreezeNestedSchemas(): void
 	{
-		$sealed = new RepresentationSchema($this->users());
-		$sealedChild = new RepresentationSchema($this->posts());
-		$sealedChild->insert(new FieldNode('title', $this->posts(), 'title'));
-		$sealed->insert(new RelationNode('posts', $this->users(), 'posts', $sealedChild));
-		$sealed->seal();
+		$locked = new RepresentationSchema($this->users());
+		$lockedChild = new RepresentationSchema($this->posts());
+		$lockedChild->insert(new FieldNode('title', $this->posts(), 'title'));
+		$locked->insert(new RelationNode('posts', $this->users(), 'posts', $lockedChild));
+		$locked->lock();
 
 		try {
-			$sealedChild->insert(new FieldNode('id', $this->posts(), 'id'));
-			self::fail('Expected sealed nested schema to be immutable.');
+			$lockedChild->insert(new FieldNode('id', $this->posts(), 'id'));
+			self::fail('Expected locked nested schema to be immutable.');
 		} catch (InvalidSchemaException $error) {
 			self::assertStringContainsString('immutable', $error->getMessage());
 		}
@@ -453,19 +458,102 @@ final class RepresentationSchemaTest extends TestCase
 		self::assertTrue($schema->hasPath($leafPath));
 		self::assertFalse($schema->hasPath('col_0'));
 
-		$firstBindings = array_keys($schema->getBindings());
+		$firstBindings = array_keys($schema->getNodes(flatten: true, includeImplicit: true));
 		self::assertSame($expectedKeys, $firstBindings);
-		self::assertSame($firstBindings, array_keys($schema->getBindings()));
-		self::assertSame($segments, $schema->getGroupedValuePaths()[$leafPath]);
+		self::assertSame($firstBindings, array_keys($schema->getNodes(flatten: true, includeImplicit: true)));
+		self::assertSame([$leafPath => $segments], $schema->getGroupedPaths());
+		self::assertArrayNotHasKey('g0', $schema->getGroupedPaths());
+		self::assertArrayNotHasKey('g0.g1', $schema->getGroupedPaths());
 		self::assertArrayNotHasKey('col_0.field_0', $schema->getGroupedPaths());
+	}
+
+	public function testGetReturnsNodeOrThrowsWhenMissing(): void
+	{
+		$schema = new RepresentationSchema($this->users());
+		$name = $this->fieldSchema('name');
+		$schema->insert($name);
+
+		self::assertSame($name, $schema->get('name'));
+
+		$this->expectException(InvalidSchemaException::class);
+		$this->expectExceptionMessage("Representation schema does not contain path 'missing'.");
+		$schema->get('missing');
+	}
+
+	public function testGetGroupedPathsIncludesOnlyLeafValueNodes(): void
+	{
+		$users = $this->users();
+		$schema = new RepresentationSchema($users);
+		$computed = new readonly class () extends Computed {
+			public function name(): string
+			{
+				return 'tag';
+			}
+
+			public function inputs(): array
+			{
+				return ['name'];
+			}
+
+			public function get(array $values): mixed
+			{
+				return $values['name'];
+			}
+		};
+
+		$schema->insert(new FieldNode('flat.label', $users, 'name'));
+		$schema->insert(new FieldNode('card.nested.name', $users, 'name'), ['card', 'nested', 'name']);
+		$schema->insert(new ExpressionNode('card.expr', x()->literal(1)), ['card', 'expr']);
+		$schema->addSelection(new ObjectSelection('card', $computed));
+
+		self::assertSame([
+			'card.nested.name' => ['card', 'nested', 'name'],
+			'card.expr' => ['card', 'expr'],
+			'card.tag' => ['card', 'tag'],
+		], $schema->getGroupedPaths());
+	}
+
+	public function testGetNodesCoversAllFourFlattenAndImplicitCombinations(): void
+	{
+		$users = $this->users();
+		$schema = new RepresentationSchema($users);
+		$schema->insert($this->fieldSchema('id', public: false));
+		$schema->insert(new FieldNode('card.name', $users, 'name'), ['card', 'name']);
+		$schema->insert(new FieldNode('card.secret', $users, 'email', public: false), ['card', 'secret']);
+
+		self::assertSame(['card'], array_keys($schema->getNodes()));
+		self::assertSame(['id', 'card'], array_keys($schema->getNodes(includeImplicit: true)));
+		self::assertSame(['card', 'card.name'], array_keys($schema->getNodes(flatten: true)));
+		self::assertSame(['id', 'card', 'card.name', 'card.secret'], array_keys($schema->getNodes(flatten: true, includeImplicit: true)));
+	}
+
+	public function testForDefaultsAndFieldNodeBindAndDefaults(): void
+	{
+		$users = $this->users();
+		$defaults = FieldNode::defaults($users);
+		self::assertNotEmpty($defaults);
+		self::assertSame(
+			array_map(static fn ($f): string => $f->getName(), iterator_to_array($users->getFields(), false)),
+			array_map(static fn (FieldNode $f): string => $f->getPath(), $defaults),
+		);
+
+		$bound = FieldNode::bind($users, null, 'name', 'displayName');
+		self::assertSame('displayName', $bound->getPath());
+		self::assertSame('name', $bound->getFieldName());
+		self::assertTrue($bound->isPublic());
+		self::assertSame('', $bound->getSourcePathKey());
+
+		$schema = RepresentationSchema::forDefaults($users);
+		self::assertSame($defaults[0]->getPath(), array_key_first($schema->getFields(public: true)));
+		self::assertTrue($schema->hasField('name'));
 	}
 
 	private function fieldSchema(
 		string $path,
 		bool $writable = true,
-		RepresentationFieldRole $role = RepresentationFieldRole::Public,
+		bool $public = true,
 	): FieldNode {
-		return new FieldNode($path, $this->users(), $path, $writable, role: $role);
+		return new FieldNode($path, $this->users(), $path, $writable, public: $public);
 	}
 
 	private function relationSchema(string $path): RelationNode

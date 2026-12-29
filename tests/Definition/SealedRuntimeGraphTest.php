@@ -49,7 +49,6 @@ use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
-use ON\Data\Schema\SchemaFields;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\Fixture\UserInputDto;
@@ -295,7 +294,7 @@ final class SealedRuntimeGraphTest extends TestCase
 			'RepresentationSource::__construct' => fn () => new RepresentationSource([], $unbuiltUsers, []),
 			'FieldNode::__construct' => fn () => new FieldNode('name', $unbuiltUsers, 'name'),
 			'RelationNode::__construct' => fn () => new RelationNode('posts', $unbuiltUsers, 'posts', $builtPostsSchema),
-			'SchemaFields::defaultFields' => fn () => SchemaFields::defaultFields($unbuiltUsers),
+			'FieldNode::defaults' => fn () => FieldNode::defaults($unbuiltUsers),
 			'ClassRepresentationSchemaCompiler::compile' => fn () => $schemaCompiler->compile($unbuiltUsers, UserInputDto::class),
 			'Session::identify' => fn () => $session->identify($unbuiltUsers, 1),
 			'Session::query' => fn () => $session->query($unbuiltUsers),

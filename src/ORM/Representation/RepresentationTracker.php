@@ -13,6 +13,7 @@ use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use function spl_object_id;
 use function sprintf;
@@ -42,7 +43,7 @@ final class RepresentationTracker
 	 * @internal Entry point for RepresentationAttacher.
 	 * @param array<int|string, Record> $sources
 	 * @param array<array-key, mixed> $properties Mapped values to compare with subsequent edits.
-	 * @param array<string, array{int|string, string}> $fieldBindings Paths available through this context.
+	 * @param array<string, FieldNode> $fieldBindings Paths available through this context.
 	 */
 	public function attach(
 		object $dto,
@@ -71,7 +72,7 @@ final class RepresentationTracker
 
 	/**
 	 * @internal Keep the tracked RecordRepresentation aligned with confirmed scalars, computed values, and relation membership.
-	 * @param array<string, array{int|string, string}> $fields
+	 * @param array<string, FieldNode> $fields
 	 * @param array<string, mixed> $values
 	 */
 	public function syncRepresentation(TrackedRepresentation $tracked, array $fields = [], array $values = []): void

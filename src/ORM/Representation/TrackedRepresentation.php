@@ -41,7 +41,7 @@ final class TrackedRepresentation
 	/**
 	 * @param array<string|int, Record> $recordsBySourceKey
 	 * @param array<array-key, mixed> $properties
-	 * @param array<string, array{int|string, string}> $fieldBindings
+	 * @param array<string, FieldNode> $fieldBindings
 	 * @param array<string, mixed> $computed
 	 */
 	public function __construct(
@@ -63,8 +63,8 @@ final class TrackedRepresentation
 			$computed,
 		);
 
-		foreach ($schema->getFieldBindings() as $path => [$source]) {
-			if (isset($recordsBySourceKey[$source]) && array_key_exists($path, $properties)) {
+		foreach ($schema->getFields(public: true) as $path => $field) {
+			if (isset($recordsBySourceKey[$field->getSourcePathKey()]) && array_key_exists($path, $properties)) {
 				$this->fieldBaseline[$path] = $properties[$path];
 			}
 		}

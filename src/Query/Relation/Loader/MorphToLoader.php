@@ -12,6 +12,8 @@ use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationKeyQuery;
 use ON\Data\Record\RelationCoverage;
+use ON\Data\Schema\DeferredRelationNode;
+use function sprintf;
 
 final class MorphToLoader extends AbstractLoader
 {
@@ -63,7 +65,10 @@ final class MorphToLoader extends AbstractLoader
 
 		foreach ($groups as ['link' => $link, 'references' => $references, 'owners' => $owners]) {
 			$ref = $branch->selection;
-			$node = $branch->parent->getRepresentationSchema()->getDeferredRelation($ref->getName());
+			$node = $branch->parent->getRepresentationSchema()->get($ref->getName());
+			if (! $node instanceof DeferredRelationNode) {
+				throw new RelationLoaderException(sprintf("Expected deferred relation '%s'.", $ref->getName()));
+			}
 			$query = $ref->getQuery()->forRelationTarget($ref, $link->target, $node->getDeferredPaths());
 			$right = $link->keys->getRightFields();
 			foreach (array_chunk($references, $this->separateQueryBatchSize()) as $chunk) {

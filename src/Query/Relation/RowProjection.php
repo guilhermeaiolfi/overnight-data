@@ -8,7 +8,10 @@ use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectNode;
+use ON\Data\Schema\RepresentationNodeInterface;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\ValueNodeInterface;
 
 /** @internal Public placements and private SQL slots for one detached result row. */
 final readonly class RowProjection
@@ -19,31 +22,53 @@ final readonly class RowProjection
 	public function __construct(RepresentationSchema $schema, FetchColumns $columns)
 	{
 		$slots = [];
-		$fields = $columns->fields();
-		$bindings = $schema->getBindings();
-		foreach ($schema->getPublicPlacements() as [$path, $segments, $group]) {
-			$node = $bindings[$path];
+		self::collectSlots($schema->getNodes(), [], $columns->fields(), $columns, $slots);
+		$this->slots = $slots;
+	}
+
+	/**
+	 * @param array<string, RepresentationNodeInterface> $nodes
+	 * @param list<string> $prefix
+	 * @param array<string, string> $fields
+	 * @param list<array{non-empty-list<string>, string|ComputedNode|null, array<string, string>}> $slots
+	 */
+	private static function collectSlots(
+		array $nodes,
+		array $prefix,
+		array $fields,
+		FetchColumns $columns,
+		array &$slots,
+	): void {
+		foreach ($nodes as $name => $node) {
+			if (! $node instanceof ValueNodeInterface || ! $node->isPublic()) {
+				continue;
+			}
+			$segments = [...$prefix, $name];
+			if ($node instanceof ObjectNode) {
+				$slots[] = [$segments, null, []];
+				self::collectSlots($node->children, $segments, $fields, $columns, $slots);
+
+				continue;
+			}
 			$inputs = [];
-			if ($group) {
-				$slot = null;
-			} elseif ($node instanceof ComputedNode) {
+			if ($node instanceof ComputedNode) {
 				$slot = $node;
-				foreach ($node->getInputs() as $name => $input) {
+				foreach ($node->getInputs() as $inputName => $input) {
 					$field = $input->getFieldName();
-					$inputs[$name] = ($input->isRootSource()
+					$inputs[$inputName] = ($input->isRootSource()
 						? $fields[$field] ?? null
 						: $columns->privateAlias($input->getSourcePathKey(), $field))
-						?? throw LoadRuntimeException::missingRecordField($name);
+						?? throw LoadRuntimeException::missingRecordField($inputName);
 				}
 			} else {
+				$path = $node->getPath();
 				$slot = ($node instanceof FieldNode && $node->isRootSource()
 					? $fields[$node->getFieldName()] ?? null
 					: $columns->projectionAlias($path))
 					?? throw LoadRuntimeException::missingRecordField($path);
 			}
-			$slots[] = [$segments ?? [$path], $slot, $inputs];
+			$slots[] = [$segments, $slot, $inputs];
 		}
-		$this->slots = $slots;
 	}
 
 	/**

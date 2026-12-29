@@ -479,7 +479,7 @@ final class SparseWriteSemanticsTest extends TestCase
 		$completeRep = $session->representations->getRepresentation($completeDto);
 		self::assertSame(1, $completeRep->get('id'));
 		self::assertSame('Stored', $completeRep->get('name'));
-		self::assertSame($schema->getFieldBindings(), $completeRep->getFields());
+		self::assertSame($schema->getFields(public: true), $completeRep->getFields());
 	}
 
 	private function assertNotReadable(RecordRepresentation $representation, string $path): void

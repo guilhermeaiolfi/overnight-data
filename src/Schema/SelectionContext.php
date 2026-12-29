@@ -61,7 +61,7 @@ final readonly class SelectionContext
 		$local = $this->as ?? $as ?? $default;
 		$path = $this->resolveValuePath($local, allowDottedAtRoot: $this->as === null && $as === null);
 
-		return $this->bound(SchemaFields::bindField($this->collection, $this->origin, $source, $path));
+		return $this->bound(FieldNode::bind($this->collection, $this->origin, $source, $path));
 	}
 
 	/**
@@ -178,7 +178,7 @@ final readonly class SelectionContext
 			if ($inputName === '' || isset($boundInputs[$inputName])) {
 				throw new InvalidSchemaException("Invalid or duplicate input '{$inputName}' for computed '{$path}'.");
 			}
-			$boundInputs[$inputName] = SchemaFields::bindField($this->collection, $this->origin, $spec, $inputName, private: true);
+			$boundInputs[$inputName] = FieldNode::bind($this->collection, $this->origin, $spec, $inputName, private: true);
 		}
 
 		$writable = self::hasValidSetter($computed, $path);
@@ -197,7 +197,7 @@ final readonly class SelectionContext
 				if ($outputKey === '' || isset($boundOutputs[$outputKey])) {
 					throw new InvalidSchemaException("Invalid or duplicate output '{$outputKey}' for computed '{$path}'.");
 				}
-				$bound = SchemaFields::bindField($this->collection, $this->origin, $spec, $outputKey);
+				$bound = FieldNode::bind($this->collection, $this->origin, $spec, $outputKey);
 				$targetId = $bound->getSourcePathKey() . "\0" . $bound->getFieldName();
 				if (isset($seenTargets[$targetId])) {
 					throw new InvalidSchemaException("Duplicate logical output target '{$bound->getFieldName()}' for computed '{$path}'.");

@@ -21,8 +21,6 @@ use function ON\Data\Query\query;
 use ON\Data\Query\Schema\ClassRepresentationSchemaCompiler;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Schema\FieldNode;
-use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\ValueNodeInterface;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -53,7 +51,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		);
 		self::assertSame(
 			['company.id', 'company.country.id'],
-			array_map(static fn (FieldNode $f): string => $f->getPath(), $schema->getFields(RepresentationFieldRole::Implicit)),
+			array_keys($schema->getFields(public: false)),
 		);
 
 		$companyName = $schema->getField('companyName');
@@ -72,7 +70,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		self::assertSame(['id', 'title', 'authorName'], array_keys($postsRelation->getRelatedSchema()->getNodes()));
 		self::assertSame(
 			['author.id'],
-			array_map(static fn (FieldNode $f): string => $f->getPath(), $postsRelation->getRelatedSchema()->getFields(RepresentationFieldRole::Implicit)),
+			array_keys($postsRelation->getRelatedSchema()->getFields(public: false)),
 		);
 
 		self::assertFalse($schema->hasPath('internalTag'));
@@ -505,7 +503,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 
 		$schema = $query->getRepresentationSchema();
 		self::assertSame(['id', 'name'], array_keys($schema->getNodes()));
-		self::assertSame(RepresentationFieldRole::Public, $schema->getField('id')->getRole());
+		self::assertTrue($schema->getField('id')->isPublic());
 
 		$patch = new DtoUserSummary();
 		$patch->id = 2;

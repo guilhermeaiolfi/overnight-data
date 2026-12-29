@@ -30,8 +30,9 @@ use ON\Data\Query\Result\ConfirmedComputation;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
+use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationNode;
-use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\ValueNodeInterface;
 use ON\Data\Support\ServiceResolverInterface;
@@ -157,7 +158,7 @@ final class Reconciler
 	/**
 	 * @param array<int, array<string, true>>|null $publishedFields Null indicates a creation.
 	 * @param list<ReconciliationIssue> $issues
-	 * @return array{0: array<string, array{int|string, string}>, 1: array<string, mixed>} Confirmed public field bindings and computed values.
+	 * @return array{0: array<string, FieldNode>, 1: array<string, mixed>} Confirmed public field bindings and computed values.
 	 */
 	private function reconcileScalars(
 		object $dto,
@@ -167,7 +168,7 @@ final class Reconciler
 		SyncObservationInterface $evidence,
 		array &$issues,
 	): array {
-		$props = $reader->read($dto, $tracked->schema->getGroupedValuePaths());
+		$props = $reader->read($dto, $tracked->schema->getGroupedPaths());
 		$created = $publishedFields === null;
 		$boundFields = [];
 		$boundValues = [];
@@ -230,7 +231,7 @@ final class Reconciler
 				}
 				$tracked->fieldBaseline[$path] = $confirmed;
 				if ($field->isPublic()) {
-					$boundFields[$path] = [$sourceKey, $column];
+					$boundFields[$path] = $field;
 				}
 			}
 		}
@@ -347,7 +348,7 @@ final class Reconciler
 		}
 
 		if ($updates !== []) {
-			$groups = $tracked->schema->getGroupedValuePaths();
+			$groups = $tracked->schema->getGroupedPaths();
 			$this->refresh($dto, $updates, array_keys($groups));
 
 			// Baselines must reflect the values PHP actually stored, including writer conversions.
@@ -356,7 +357,7 @@ final class Reconciler
 				if (! array_key_exists($path, $values)) {
 					throw new MappingException("Mapped output '{$path}' is missing after updating " . $dto::class . '.');
 				}
-				if ($tracked->schema->hasComputed($path)) {
+				if ($tracked->schema->find($path) instanceof ComputedNode) {
 					$tracked->computedBaseline[$path] = ['snapshot' => TrackedRepresentation::snapshotComputed($values[$path], $path)];
 				} else {
 					$tracked->fieldBaseline[$path] = $values[$path];
@@ -764,7 +765,7 @@ final class Reconciler
 		return null;
 	}
 
-	/** @param array<int, array<int, true>> $visited Pares de identidades dos schemas comparados. */
+	/** @param array<int, array<int, true>> $visited Pairs of compared schema object IDs. */
 	private function matchesSchema(RepresentationSchema $candidate, RepresentationSchema $expected, array &$visited): bool
 	{
 		if ($candidate === $expected) {
@@ -782,8 +783,8 @@ final class Reconciler
 		}
 		$visited[$candidateId][$expectedId] = true;
 
-		$fields = $expected->getFields(RepresentationFieldRole::Public);
-		if (count($candidate->getFields(RepresentationFieldRole::Public)) !== count($fields)) {
+		$fields = $expected->getFields(public: true);
+		if (count($candidate->getFields(public: true)) !== count($fields)) {
 			return false;
 		}
 		foreach ($fields as $field) {
@@ -808,7 +809,8 @@ final class Reconciler
 		}
 		foreach ($computedNodes as $computed) {
 			$path = $computed->getPath();
-			if (! $candidate->hasComputed($path) || ! $candidate->getComputed($path)->sameBinding($computed)) {
+			$other = $candidate->find($path);
+			if (! $other instanceof ComputedNode || ! $other->sameBinding($computed)) {
 				return false;
 			}
 		}

@@ -19,9 +19,7 @@ use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\Computed;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectSelection;
-use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PDO;
@@ -253,7 +251,7 @@ final class OrderProductsTest extends TestCase
 		self::assertSame([], $item->getSource([])->getFields());
 		self::assertFalse($item->getSource([])->isRepresented());
 		self::assertTrue($item->getSource(['product'])->isRepresented());
-		self::assertSame(['id'], array_map(static fn (FieldNode $f): string => $f->getPath(), $item->getFields(RepresentationFieldRole::Implicit)));
+		self::assertSame(['id'], array_keys($item->getFields(public: false)));
 		self::assertFalse($item->hasPath('slot'));
 		$product = ['name' => 'Keyboard'];
 		self::assertSame([[$product, $product], [$product]], array_column($orders->fetchAll(), 'products'));
@@ -570,7 +568,7 @@ final class OrderProductsTest extends TestCase
 		foreach ([$dto, $fluent->getRepresentationSchema()] as $schema) {
 			$actual = $schema->getRelation('products')->getRelatedSchema();
 			self::assertSame($expected->getOrigin(), $actual->getOrigin());
-			self::assertEquals($expected->getBindings(), $actual->getBindings());
+			self::assertEquals($expected->getNodes(flatten: true, includeImplicit: true), $actual->getNodes(flatten: true, includeImplicit: true));
 		}
 		self::assertSame([2, 5], array_column($orders->fetchOne(1)->products, 'quantity'));
 		self::assertSame($dto, $orders->getFetchSchema());
@@ -610,7 +608,7 @@ final class OrderProductsTest extends TestCase
 		$rows = [];
 		foreach ($items as $item) {
 			$row = [];
-			foreach ($relation->getRelatedSchema()->getFields(RepresentationFieldRole::Public) as $field) {
+			foreach ($relation->getRelatedSchema()->getFields(public: true) as $field) {
 				$record = $item;
 				foreach ($field->getSourceLinks() as $step) {
 					$next = $store->follow($record, $step->resolveSchema())['members'];

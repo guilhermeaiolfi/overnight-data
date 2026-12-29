@@ -27,6 +27,9 @@ use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Sync\CreatedDto;
 use ON\Data\ORM\Sync\Synchronizer;
 use ON\Data\Record\Record;
+use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\ExpressionNode;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\ValueComparison;
 use function sprintf;
@@ -500,7 +503,7 @@ final class WriteIntent
 	/** @return array<string, mixed> */
 	private function extractRootValues(PropertySnapshot $reader): array
 	{
-		$raw = $reader->read($this->data, $this->schema?->getGroupedValuePaths() ?? []);
+		$raw = $reader->read($this->data, $this->schema?->getGroupedPaths() ?? []);
 		if ($this->arrayRelations !== null) {
 			foreach (get_object_vars($this->arrayRelations) as $path => $_) {
 				unset($raw[$path]);
@@ -541,7 +544,8 @@ final class WriteIntent
 		$relations = [];
 		foreach ($data as $key => $value) {
 			$path = (string) $key;
-			if ($schema?->hasField($path) || $schema?->hasExpression($path) || $schema?->hasComputed($path)) {
+			$node = $schema?->find($path);
+			if ($node instanceof FieldNode || $node instanceof ExpressionNode || $node instanceof ComputedNode) {
 				continue;
 			}
 
@@ -613,7 +617,7 @@ final class WriteIntent
 	 */
 	private function extractValuesForSourcePath(array $segments, PropertySnapshot $reader): array
 	{
-		$raw = $reader->read($this->data, $this->schema?->getGroupedValuePaths() ?? []);
+		$raw = $reader->read($this->data, $this->schema?->getGroupedPaths() ?? []);
 		foreach ($this->schema?->getSources() ?? [] as $source) {
 			if ($source->getSelectionPath() === $segments) {
 				$values = $source->writeValues($raw);

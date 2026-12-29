@@ -8,20 +8,21 @@ use function array_key_exists;
 use function array_replace;
 use function count;
 use ON\Data\Record\Record;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use OutOfBoundsException;
 
 /**
  * Immutable projection view for one occurrence of a {@see Record}.
  *
- * Holds observed field bindings (structurally shared with {@see RepresentationSchema::getFieldBindings()}
+ * Holds observed field bindings (structurally shared with {@see RepresentationSchema::getFields()}
  * on complete rows), source records by path key, SQL expressions / confirmed computations, and
  * occurrence-specific relation slices without mutating or attaching WeakMaps to {@see Record}.
  */
 final readonly class RecordRepresentation
 {
 	/**
-	 * @param array<string, array{int|string, string}> $fields
+	 * @param array<string, FieldNode> $fields
 	 * @param array<int|string, Record> $sources
 	 * @param array<string, mixed> $values
 	 * @param array<string, RelationBinding> $relations
@@ -49,11 +50,11 @@ final readonly class RecordRepresentation
 	public function has(string $path): bool
 	{
 		if (isset($this->fields[$path])) {
-			[$key, $name] = $this->fields[$path];
-			$source = $this->sources[$key] ?? null;
+			$field = $this->fields[$path];
+			$source = $this->sources[$field->getSourcePathKey()] ?? null;
 
 			// A selected optional join can have no source record and projects null.
-			return $source === null || $source->has($name);
+			return $source === null || $source->has($field->getFieldName());
 		}
 		if (array_key_exists($path, $this->values)) {
 			return true;
@@ -65,10 +66,10 @@ final readonly class RecordRepresentation
 	public function get(string $path): mixed
 	{
 		if (isset($this->fields[$path])) {
-			[$key, $name] = $this->fields[$path];
+			$field = $this->fields[$path];
 
 			// A selected optional join can have no source record.
-			return ($this->sources[$key] ?? null)?->get($name);
+			return ($this->sources[$field->getSourcePathKey()] ?? null)?->get($field->getFieldName());
 		}
 		if (array_key_exists($path, $this->values)) {
 			$value = $this->values[$path];
@@ -90,7 +91,7 @@ final readonly class RecordRepresentation
 	public function getSourceFor(string $path): ?Record
 	{
 		if (isset($this->fields[$path])) {
-			return $this->sources[$this->fields[$path][0]] ?? null;
+			return $this->sources[$this->fields[$path]->getSourcePathKey()] ?? null;
 		}
 
 		return $this->sources[$path] ?? null;
@@ -109,7 +110,7 @@ final readonly class RecordRepresentation
 
 	/**
 	 * @internal
-	 * @return array<string, array{int|string, string}>
+	 * @return array<string, FieldNode>
 	 */
 	public function getFields(): array
 	{
@@ -136,7 +137,7 @@ final readonly class RecordRepresentation
 
 	/**
 	 * @internal
-	 * @param array<string, array{int|string, string}> $fields
+	 * @param array<string, FieldNode> $fields
 	 * @param array<string, mixed> $values
 	 * @param array<string, RelationBinding>|null $relations
 	 */

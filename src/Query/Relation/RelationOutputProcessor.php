@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
-use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Result\ConfirmedComputation;
 use ON\Data\Query\Result\RecordRepresentation;
@@ -13,7 +12,10 @@ use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectNode;
+use ON\Data\Schema\RepresentationNodeInterface;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\ValueNodeInterface;
 use ON\Data\Support\ValueComparison;
 use RuntimeException;
 use Throwable;
@@ -134,23 +136,7 @@ final class RelationOutputProcessor
 			return $this->materialized[$repId];
 		}
 
-		$public = [];
-		foreach ($representation->getSchema()->getPublicPlacements() as [$path, $segments, $isObject]) {
-			if ($isObject) {
-				$value = [];
-			} elseif (! $representation->has($path)) {
-				continue;
-			} else {
-				$value = $representation->get($path);
-			}
-
-			if ($segments === null) {
-				$public[$path] = $value;
-
-				continue;
-			}
-			ArrayPathExpander::assignPath($public, $segments, $value);
-		}
+		$public = self::materializeValues($representation->getSchema()->getNodes(), $representation);
 
 		foreach ($representation->getRelations() as $name => $binding) {
 			if ($binding->isDeferred()) {
@@ -178,6 +164,31 @@ final class RelationOutputProcessor
 		return $public;
 	}
 
+	/**
+	 * @param array<string, RepresentationNodeInterface> $nodes
+	 * @return array<string, mixed>
+	 */
+	private static function materializeValues(array $nodes, RecordRepresentation $representation): array
+	{
+		$result = [];
+		foreach ($nodes as $name => $node) {
+			if (! $node instanceof ValueNodeInterface || ! $node->isPublic()) {
+				continue;
+			}
+			if ($node instanceof ObjectNode) {
+				$result[$name] = self::materializeValues($node->children, $representation);
+
+				continue;
+			}
+			$path = $node->getPath();
+			if ($representation->has($path)) {
+				$result[$name] = $representation->get($path);
+			}
+		}
+
+		return $result;
+	}
+
 	private function buildRepresentation(
 		LoadBranch $branch,
 		Record $record,
@@ -199,8 +210,8 @@ final class RelationOutputProcessor
 		$rootKey = $schema->getRepresentedSourceKey();
 		if ($rowFields !== null) {
 			// A repeated root shares its record, but each flat result owns its selection.
-			foreach ($fieldBindings as $path => [$key, $field]) {
-				if ($key === $rootKey && ! array_key_exists($field, $rowFields)) {
+			foreach ($fieldBindings as $path => $field) {
+				if ($field->getSourcePathKey() === $rootKey && ! array_key_exists($field->getFieldName(), $rowFields)) {
 					unset($fieldBindings[$path]);
 				}
 			}
@@ -310,7 +321,7 @@ final class RelationOutputProcessor
 	 * Resolve scalar bindings into the unified Record context format (fields, sources, values).
 	 *
 	 * @param array<string, mixed>|null $rowFields
-	 * @return array{array<string, array{int|string, string}>, array<int|string, Record>, array<string, mixed>}
+	 * @return array{array<string, FieldNode>, array<int|string, Record>, array<string, mixed>}
 	 */
 	private function bindScalars(
 		LoadBranch $branch,
@@ -331,7 +342,7 @@ final class RelationOutputProcessor
 		$omitted = $cached[1] ?? [];
 		$sources = $shared === null ? $links : $links + $shared;
 
-		$fieldBindings = $managed ? [] : ($projectScalars ? $schema->getFieldBindings() : []);
+		$fieldBindings = $managed ? [] : ($projectScalars ? $schema->getFields(public: true) : []);
 		$rawValues = [];
 		$computed = [];
 		if ($managed && $shared === null) {
@@ -420,9 +431,10 @@ final class RelationOutputProcessor
 				}
 				$sources = $links === [] ? $resolved : $links + $resolved;
 			}
-			$fieldBindings = $projectScalars ? $schema->getFieldBindings() : [];
-			foreach ($fieldBindings as $path => [$key, $field]) {
-				if (isset($omitted[$path]) || (isset($sources[$key]) && ! $sources[$key]->has($field))) {
+			$fieldBindings = $projectScalars ? $schema->getFields(public: true) : [];
+			foreach ($fieldBindings as $path => $field) {
+				$key = $field->getSourcePathKey();
+				if (isset($omitted[$path]) || (isset($sources[$key]) && ! $sources[$key]->has($field->getFieldName()))) {
 					unset($fieldBindings[$path]);
 				}
 			}
@@ -495,12 +507,12 @@ final class RelationOutputProcessor
 	 * Extract logical source fields and expressions from a flat executor row.
 	 *
 	 * @param array<string, mixed> $row
-	 * @return array{array<int|string, array<string, mixed>>, array<string, mixed>, array<string, array{int|string, string}>}
+	 * @return array{array<int|string, array<string, mixed>>, array<string, mixed>, array<string, FieldNode>}
 	 */
 	private static function extractFlat(RepresentationSchema $schema, array $row): array
 	{
 		$sources = [];
-		$bindings = $schema->getFieldBindings();
+		$bindings = $schema->getFields(public: true);
 		foreach ($schema->getSources() as $source) {
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();

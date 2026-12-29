@@ -26,7 +26,6 @@ use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Schema\SchemaFields;
 use ON\Data\Schema\ValueNodeInterface;
 
 /**
@@ -110,7 +109,8 @@ final class QueryRepresentationSchemaCompiler
 		$origin = $level instanceof RelationRef ? $level->getDefinition() : null;
 		if ($child->getRelationPath()->destination === null) {
 			$deferred = $this->deferredPaths($child);
-			$node = $resolved?->hasDeferredRelation($name) ? $resolved->getDeferredRelation($name) : null;
+			$existing = $resolved?->find($name);
+			$node = $existing instanceof DeferredRelationNode ? $existing : null;
 			if ($node !== null
 				&& $node->getDefinition() === $child->getDefinition()
 				&& $node->isVisible() === $child->isVisible()
@@ -175,7 +175,7 @@ final class QueryRepresentationSchemaCompiler
 
 			if ($expression instanceof StarExpression) {
 				if ($expression->getSource() === $level) {
-					foreach (SchemaFields::defaultFields($collection, $relation) as $field) {
+					foreach (FieldNode::defaults($collection, $relation) as $field) {
 						$this->insertField($schema, $field);
 					}
 				}
@@ -271,6 +271,6 @@ final class QueryRepresentationSchemaCompiler
 
 		$origin = $level instanceof RelationRef ? $level->getDefinition() : null;
 
-		return SchemaFields::bindField($level->getCollection(), $origin, $fieldRef->getField(), $publicPath, $references);
+		return FieldNode::bind($level->getCollection(), $origin, $fieldRef->getField(), $publicPath, $references);
 	}
 }

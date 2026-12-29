@@ -66,7 +66,6 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Schema\SchemaFields;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
@@ -99,7 +98,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	private ReconciliationReport $lastReconciliation;
 
 	/**
-	 * Per-session cache of SchemaFields::defaultSchema($definition) (one default schema per definition).
+	 * Per-session cache of RepresentationSchema::forDefaults($definition) (one default schema per definition).
 	 * Not global/static because RepresentationSchema is mutable.
 	 *
 	 * @var WeakMap<CollectionInterface, RepresentationSchema>
@@ -977,10 +976,10 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 	/**
 	 * @internal Resolve the default RepresentationSchema for a CollectionInterface in this session,
-	 * reusing ON\Data\Schema\SchemaFields::defaultSchema().
+	 * reusing RepresentationSchema::forDefaults().
 	 */
 	public function defaultSchemaFor(CollectionInterface $definition): RepresentationSchema
 	{
-		return $this->defaultSchemas[$definition] ??= SchemaFields::defaultSchema($definition);
+		return $this->defaultSchemas[$definition] ??= RepresentationSchema::forDefaults($definition);
 	}
 }

@@ -28,7 +28,7 @@ A schema level describes the object being presented. Its sources start at the re
 
 ### Composable selections and computed values
 
-`getNodes()` exposes the ordered children. Queries and DTOs compile and seal each level, including relations that use default fields. When a newly added child supplies extra declared fields, tracking extends a separate copy and preserves its groups and computations. Reopening the schema preserves the nodes. Passing children to the constructor seals the entire tree. The one-argument constructor stays mutable for incremental assembly until sealed.
+`getNodes()` exposes the ordered children. Queries and DTOs compile and lock each level, including relations that use default fields. When a newly added child supplies extra declared fields, tracking extends a separate copy and preserves its groups and computations. Reopening the schema preserves the nodes. Passing children to the constructor locks the entire tree. The one-argument constructor stays mutable for incremental assembly until locked.
 
 Application projections implement `ON\Data\Schema\SelectionInterface`:
 
@@ -132,7 +132,7 @@ Two rows with different slots for product 10 yield two objects even if the query
 
 ### Inside the schema
 
-Use logical names or field definitions for fields. `RelationSelection`, `ObjectSelection`, `Computed`, and custom `SelectionInterface` classes describe composable projection requests compiled into concrete engine nodes (`FieldNode`, `ComputedNode`, `ObjectNode`, `RelationNode`, `DeferredRelationNode`). `getNodes()` returns selected children in presentation order. Selecting only `products.name` leaves just `name` in the child tree. `getBindings()` also indexes grouped descendants and implicit identity fields used for tracking. Query assembly, synchronization and reconciliation share the segments in `getGroupedPaths()`.
+Use logical names or field definitions for fields. `RelationSelection`, `ObjectSelection`, `Computed`, and custom `SelectionInterface` classes describe composable projection requests compiled into concrete engine nodes (`FieldNode`, `ComputedNode`, `ObjectNode`, `RelationNode`, `DeferredRelationNode`). `getNodes()` returns selected top-level public children in presentation order. Selecting only `products.name` leaves just `name` in the child tree. `getNodes(flatten: true, includeImplicit: true)` also indexes grouped descendants and implicit identity fields used for tracking. Query assembly, synchronization and reconciliation share the grouped leaf segments in `getGroupedPaths()`.
 
 ### Rules
 
@@ -151,31 +151,29 @@ Use logical names or field definitions for fields. `RelationSelection`, `ObjectS
 
 | Helper | Meaning |
 |---|---|
-| `find($path)` / `hasPath($path)` | Lookup any node by path without compiling the full index for open non-group paths |
-| `getNodes()` | Selected top-level public children in presentation order (excluding implicit keys) |
-| `getBindings()` | All bindings in preorder (groups before children), including implicit keys and grouped descendants |
-| `getFieldBindings()` | Public field paths mapped to `[sourceKey, fieldName]` |
-| `getFields(?$role, ?$writable)` | Composable field filter by `RepresentationFieldRole` and/or writability |
-| `getRelations()` / `getDeferredRelations()` / `getExpressions()` / `getComputedNodes()` | Nodes by kind |
-| `getGroupedPaths()` / `getGroupedValuePaths()` | Explicit path segment lists for grouped nodes and grouped values |
+| `get($path)` / `find($path)` / `hasPath($path)` | Lookup any node by path (`get()` throws when missing; `find()` walks `ObjectNode` children directly when uncached) |
+| `getNodes($flatten, $includeImplicit)` | Default returns top-level public children in presentation order; `flatten: true, includeImplicit: true` returns all nodes in preorder (groups before children) |
+| `getFields(?$public, ?$writable)` | Path-keyed `array<string, FieldNode>` filter by public/implicit visibility and/or writability (cached for `public: true`) |
+| `getRelations()` / `getExpressions()` / `getComputedNodes()` | Nodes by kind |
+| `getGroupedPaths()` | Grouped leaf value paths mapped to explicit segment lists (excludes intermediate `ObjectNode` containers and flat dotted keys) |
 | `getRootValues($properties)` | Extract writable root logical assignments (including decomposed writable `ComputedNode`s) |
 
 Value nodes implement `ValueNodeInterface::getInputFields()`, and `ObjectNode::getDescendants()` yields nested descendants.
 
 ---
 
-## Field roles (`RepresentationFieldRole`)
+## Public vs. implicit fields
 
-| Role | Meaning | Public path? |
+| Visibility | Method check | Public path? |
 |---|---|---|
-| **Public** | Authored / user-facing path | Yes |
-| **Implicit** | Not authored path; on schema for adoption/tracking (e.g. PK backfill) | No |
+| **Public** (`public: true`) | `$field->isPublic()` | Yes |
+| **Implicit** (`public: false`) | `$field->isImplicit()` | No |
 
 - Selected `$q->id` → **Public** (even though it is a PK)  
 - Compiler PK backfill when `id` was not selected → **Implicit**  
-- Do **not** infer role from “is in collection primary key” alone  
+- Do **not** infer visibility from “is in collection primary key” alone  
 
-Expressions have no role enum: they are always non-writable paths (public scalars when present). Sync ignores expression paths.
+Expressions have no visibility flag: they are always non-writable paths (public scalars when present). Sync ignores expression paths.
 
 `skipWhenMissing` is sync/adoption **source-record** presence, not a substitute for Public vs Implicit, and not Session PATCH. Fields of the represented source require its record. Other sources may be absent during adoption, for example after a left join. Override with `withSkipWhenMissing()`. See [session writes](session.md#choosing-a-write-operation) for partial updates.
 
@@ -233,13 +231,13 @@ In `orders.products`, the product source answers `isRepresented()`. A manufactur
 - Missing PKs for each source → Implicit field schemas  
 - Star/default → expand to Public fields  
 
-DTO inference turns public properties and mapper attributes into the same named selections accepted by the schema constructor. Each nested DTO uses the incoming relation to resolve its properties, including exposed fields. Fluent queries supply query references and aliases to the same field binder. The resolver fills in source identities as it finishes each level. A manually assembled schema still needs validation when reopened, even if sealed.
+DTO inference turns public properties and mapper attributes into the same named selections accepted by the schema constructor. Each nested DTO uses the incoming relation to resolve its properties, including exposed fields. Fluent queries supply query references and aliases to the same field binder. The resolver fills in source identities as it finishes each level. A manually assembled schema still needs validation when reopened, even if locked.
 
 ### Reopen a projection
 
 `query($schema)` and `DataRuntime::query($schema)` build a fresh query from the projection shape. The new query starts with default load strategies and empty filters, ordering, and pagination. Nested expressions can reference their original query level and its ancestors. Hidden relation paths retain their promoted output.
 
-The sealed projection supplies the initial selection. Each query owns its editable lists and relation references. This example opens a schema for users and their posts twice.
+The locked projection supplies the initial selection. Each query owns its editable lists and relation references. This example opens a schema for users and their posts twice.
 
 ```php
 $first = $runtime->query($schema);
@@ -247,10 +245,10 @@ $second = $runtime->query($schema);
 $first->posts->reselect('title', 'published');
 ```
 
-Only `$first` changes. Repeated `getRepresentationSchema()` calls can return the same sealed instance.
+Only `$first` changes. Repeated `getRepresentationSchema()` calls can return the same locked instance.
 
 Every execution checks the current read permissions and scopes. Explicit relation `where`, `limit` and `offset` require the original query template because the shape omits those constraints. Compiled relation aliases reopen under the same output names. Custom write or missing-value rules that a query cannot express still prevent reopening. Calling `getRepresentationSchema()` describes both read-only and writable shapes. Check `$schema->assertWritable()` when you need write eligibility. Query aliases of relations, row-dependent destinations, duplicate mappings of the same relation definition on one level, and children promoted through `hidden()` remain read-only (a single manually renamed relation on a schema remains writable). Promotion removes the owner from the output, so a write cannot identify the parent whose relation would change.
 
-### `forPrimaryKey()`
+### `forPrimaryKey()` and `forDefaults()`
 
-Builds a schema whose Public paths are the primary-key fields. That schema **is** the representation (key-only object). Those paths are Public, not Implicit — Implicit is for backfill onto a larger shape.
+`forPrimaryKey()` builds a schema whose Public paths are the primary-key fields. That schema **is** the representation (key-only object). Those paths are Public, not Implicit — Implicit is for backfill onto a larger shape. `forDefaults()` builds a schema with all non-hidden collection fields via `FieldNode::defaults()` plus implicit identity fields.

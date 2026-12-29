@@ -24,6 +24,7 @@ use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
 use ON\Data\Support\ValueComparison;
@@ -78,15 +79,17 @@ final readonly class RepresentationAttacher
 		?PropertySnapshot $reader = null,
 	): TrackedRepresentation {
 		$key = $schema->getRepresentedSourceKey();
-		$properties = ($reader ?? new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedValuePaths());
+		$properties = ($reader ?? new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedPaths());
 		$fieldBindings = [];
 		$computedValues = [];
 		if ($confirmedRow !== []) {
 			// A manually supplied DTO can already contain edits relative to this confirmed row.
-			$fieldBindings = $schema->getFieldBindings();
-			foreach ($schema->getFieldBindings() as $path => [$source, $field]) {
-				if ($source === $key && array_key_exists($field, $confirmedRow)) {
-					$properties[$path] = $confirmedRow[$field];
+			$publicFields = $schema->getFields(public: true);
+			$fieldBindings = $publicFields;
+			foreach ($publicFields as $path => $field) {
+				$fieldName = $field->getFieldName();
+				if ($field->getSourcePathKey() === $key && array_key_exists($fieldName, $confirmedRow)) {
+					$properties[$path] = $confirmedRow[$fieldName];
 
 					continue;
 				}
@@ -129,7 +132,7 @@ final readonly class RepresentationAttacher
 		?Key $explicitRootKey = null,
 	): TrackedRepresentation {
 		$existing = $this->tracker->getTracked($dto);
-		$properties = $reader->read($dto, $schema->getGroupedValuePaths());
+		$properties = $reader->read($dto, $schema->getGroupedPaths());
 		$entry = null;
 		if ($bindings !== null) {
 			[$sources, $entry] = $this->consumeBinding($dto, $schema, $bindings, $existing);
@@ -399,7 +402,7 @@ final readonly class RepresentationAttacher
 		if ($source === null || ! $source->getCollection()->hasPrimaryKey()) {
 			return false;
 		}
-		$visible = $reader->read($child, $childSchema->getGroupedValuePaths());
+		$visible = $reader->read($child, $childSchema->getGroupedPaths());
 		$pkFields = $source->getCollection()->getPrimaryKey();
 		$pkPaths = $source->getPrimaryKeyPaths();
 		$present = 0;
@@ -422,19 +425,19 @@ final readonly class RepresentationAttacher
 
 	/**
 	 * @param array<int|string, Record> $sources
-	 * @return array<string, array{int|string, string}>
+	 * @return array<string, FieldNode>
 	 */
 	private function adoptedFieldBindings(RepresentationSchema $schema, array $sources): array
 	{
 		$bindings = [];
-		foreach ($schema->getFieldBindings() as $path => [$sourceKey, $field]) {
-			$source = $sources[$sourceKey] ?? null;
+		foreach ($schema->getFields(public: true) as $path => $field) {
+			$source = $sources[$field->getSourcePathKey()] ?? null;
 			if (
 				$source !== null
 				&& $source->collection->hasPrimaryKey()
-				&& in_array($field, $source->collection->getPrimaryKey(), true)
+				&& in_array($field->getFieldName(), $source->collection->getPrimaryKey(), true)
 			) {
-				$bindings[$path] = [$sourceKey, $field];
+				$bindings[$path] = $field;
 			}
 		}
 
