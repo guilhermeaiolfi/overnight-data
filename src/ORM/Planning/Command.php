@@ -123,7 +123,7 @@ final class Command
 		$activeSourceConditions = $change->getConditions()->getAll();
 		foreach ($change->getConditions()->getItems() as $item) {
 			$cmd->conditions->addItem($item);
-			if ($item->hasTag(ConditionTag::POLICY) || $item->hasTagPrefix(ConditionTag::POLICY)) {
+			if ($item->hasTagPrefix(ConditionTag::POLICY)) {
 				$cmd->mandatoryConditions[] = $item->getCondition();
 			}
 		}
@@ -208,7 +208,7 @@ final class Command
 		$this->assertWritableWhere($conditions);
 
 		$tagSet = $parsed['tags'] ?? TagSet::of(ConditionTag::SCOPE);
-		$isPolicy = $tagSet->hasTag(ConditionTag::POLICY) || $tagSet->hasPrefix(ConditionTag::POLICY);
+		$isPolicy = $tagSet->hasPrefix(ConditionTag::POLICY);
 
 		foreach ($conditions as $condition) {
 			FieldRef::assertConditionBelongsTo($condition, $this->getCollection());

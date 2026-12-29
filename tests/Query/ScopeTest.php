@@ -85,20 +85,28 @@ final class ScopeTest extends TestCase
 
 		$scopes = ScopeSet::empty()
 			->with($posts, new Scope('scope.soft_delete', static fn (FieldSourceInterface $s) => x()->isNull($s->field('deletedAt'))))
+			->with($posts, new Scope('scope:visible', static fn (FieldSourceInterface $s) => x()->eq($s->field('published'), true)))
 			->with($posts, new Scope('scope.published', static fn (FieldSourceInterface $s) => x()->eq($s->field('published'), true)))
 			->with($posts, new Scope('policy.tenant', static fn (FieldSourceInterface $s) => x()->eq($s->field('tenantId'), 1), required: true));
 
 		$context = ScopeContext::fromSet($scopes);
 
-		self::assertCount(3, $context->activeFor($posts));
+		self::assertCount(4, $context->activeFor($posts));
+		self::assertSame($context->activeFor($posts), $context->without('scope')->activeFor($posts));
 
 		$withoutSoftDelete = $context->without('scope.soft_delete');
-		self::assertSame(['scope.published', 'policy.tenant'], array_map(
+		self::assertSame(['scope:visible', 'scope.published', 'policy.tenant'], array_map(
 			static fn (Scope $scope): string => $scope->name,
 			$withoutSoftDelete->activeFor($posts),
 		));
 
-		$withoutAllScopes = $context->without('scope.*');
+		$withoutDotted = $context->without('scope.*');
+		self::assertSame(['scope:visible', 'policy.tenant'], array_map(
+			static fn (Scope $scope): string => $scope->name,
+			$withoutDotted->activeFor($posts),
+		));
+
+		$withoutAllScopes = $withoutDotted->without('scope:*');
 		self::assertSame(['policy.tenant'], array_map(
 			static fn (Scope $scope): string => $scope->name,
 			$withoutAllScopes->activeFor($posts),

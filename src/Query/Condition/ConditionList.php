@@ -116,7 +116,7 @@ final class ConditionList implements IteratorAggregate, Countable
 		$normalized = array_map(QueryTags::normalizeTag(...), $prefixes);
 		$this->entries = array_values(array_filter(
 			$this->entries,
-			static fn (ConditionItem $entry): bool => ! QueryTags::hasAnyPrefix($entry->getTagSet(), ...$normalized),
+			static fn (ConditionItem $entry): bool => ! $entry->getTagSet()->hasAnyPrefix(...$normalized),
 		));
 	}
 
@@ -147,7 +147,7 @@ final class ConditionList implements IteratorAggregate, Countable
 		$normalized = QueryTags::normalizeTag($prefix);
 
 		foreach ($this->entries as $entry) {
-			if (QueryTags::hasPrefix($entry->getTagSet(), $normalized)) {
+			if ($entry->getTagSet()->hasPrefix($normalized)) {
 				return true;
 			}
 		}
@@ -210,7 +210,7 @@ final class ConditionList implements IteratorAggregate, Countable
 		$matched = [];
 
 		foreach ($this->entries as $entry) {
-			if (QueryTags::hasPrefix($entry->getTagSet(), $normalized)) {
+			if ($entry->getTagSet()->hasPrefix($normalized)) {
 				$matched[] = $entry->getCondition();
 			}
 		}
@@ -227,7 +227,7 @@ final class ConditionList implements IteratorAggregate, Countable
 
 		return array_values(array_filter(
 			$this->entries,
-			static fn (ConditionItem $entry): bool => QueryTags::hasPrefix($entry->getTagSet(), $normalized),
+			static fn (ConditionItem $entry): bool => $entry->getTagSet()->hasPrefix($normalized),
 		));
 	}
 

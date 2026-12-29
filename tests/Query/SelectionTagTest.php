@@ -12,7 +12,9 @@ use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Database\Query\Tag\TagSet;
+use PHPUnit\Framework\Attributes\DataProviderExternal;
 use PHPUnit\Framework\TestCase;
+use Tests\ON\Data\Fixture\TagPrefixCases;
 
 final class SelectionTagTest extends TestCase
 {
@@ -111,11 +113,11 @@ final class SelectionTagTest extends TestCase
 		$rel->select($rel->selection('title')->tag('restapi.request.field'));
 		self::assertFalse($rel->hasDefaultSelection());
 
-		$rel->select($rel->selection('user_id')->tag('on.internal.fk'));
+		$rel->select($rel->selection('user_id')->tag('on.internal:fk'));
 		$items = $rel->getSelections()->getAll();
 		self::assertCount(2, $items);
 		self::assertSame(['restapi.request.field'], $items[0]->getTags());
-		self::assertSame(['on.internal.fk'], $items[1]->getTags());
+		self::assertSame(['on.internal:fk'], $items[1]->getTags());
 
 		$copy = $query->copy();
 		$copiedRel = $copy->relation('posts');
@@ -125,23 +127,28 @@ final class SelectionTagTest extends TestCase
 		self::assertSame('title', $copiedRel->getSelections()->getAll()[0]->getSelectionKey());
 	}
 
-	public function testSelectionTagsKeepDotOnlyPrefixesAndValidateSharedTagSet(): void
+	#[DataProviderExternal(TagPrefixCases::class, 'policy')]
+	public function testPrefixDetachesOnlyMatchingSelectionContributions(string $tag, bool $matches): void
 	{
 		$query = $this->makeUsersQuery();
-		$shared = TagSet::of(['policy:visible', 'on.internal.fk']);
-		$query->select($query->selection($query->id)->tag($shared));
+		$shared = TagSet::of([$tag, 'on.internal.fk']);
+		$query->select($query->selection($query->id)->tag($shared), $query->selection($query->name)->tag($tag));
 
-		$item = $query->getSelections()->getAll()[0];
-		self::assertSame($shared, $item->getTagSet());
-		self::assertTrue($query->hasSelectionTag('policy:*'));
-		self::assertFalse($query->hasSelectionPrefix('policy'));
+		$items = $query->getSelections()->getAll();
+		self::assertSame($shared, $items[0]->getTagSet());
+		self::assertSame($matches, $query->hasSelectionPrefix('policy'));
+		self::assertSame($matches ? $items : [], $query->getSelections()->getByPrefix('policy'));
 
-		$query->withoutSelectionPrefix('policy');
-		self::assertSame(['policy:visible', 'on.internal.fk'], $query->getSelections()->getAll()[0]->getTags());
+		$copy = $query->copy()->withoutSelectionPrefix('missing', 'policy');
+		$remaining = $copy->getSelections()->getAll();
+		self::assertCount($matches ? 1 : 2, $remaining);
+		self::assertSame($matches ? ['on.internal.fk'] : $shared->all(), $remaining[0]->getTags());
+		self::assertSame($items, $query->getSelections()->getAll());
+	}
 
-		$query->withoutSelectionPrefix(SelectionTag::INTERNAL);
-		self::assertSame(['policy:visible'], $query->getSelections()->getAll()[0]->getTags());
-
+	public function testRejectsInvalidSharedTagSet(): void
+	{
+		$query = $this->makeUsersQuery();
 		$this->expectException(InvalidArgumentException::class);
 		$query->select($query->selection($query->name)->tag(TagSet::of('.invalid')));
 	}

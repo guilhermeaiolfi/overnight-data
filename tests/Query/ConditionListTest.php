@@ -17,8 +17,10 @@ use ON\Data\Query\JoinType;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Database\Query\Tag\TagSet;
+use PHPUnit\Framework\Attributes\DataProviderExternal;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use Tests\ON\Data\Fixture\TagPrefixCases;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 
 final class ConditionListTest extends TestCase
@@ -207,15 +209,15 @@ final class ConditionListTest extends TestCase
 		}, ['tenant' => 1]);
 		$users->posts->separate()
 			->whereTagged('scope.on.soft_delete', $users->posts->title->eq('Post'))
-			->whereTagged('restapi.request.filter', $users->posts->id->eq(10));
+			->whereTagged('restapi.request:filter', $users->posts->id->eq(10));
 
 		// RelationRef copy + rebind preserves tags and metadata.
 		$copy = $users->copy();
 		$copiedRel = $copy->relation('posts');
 		self::assertTrue($copiedRel->hasConditionPrefix('scope.on'));
-		self::assertTrue($copiedRel->hasConditionTag('restapi.request.*'));
+		self::assertTrue($copiedRel->hasConditionTag('restapi.request:*'));
 		$copiedRel->withoutConditionPrefix('restapi.request');
-		self::assertFalse($copiedRel->hasConditionTag('restapi.request.*'));
+		self::assertFalse($copiedRel->hasConditionTag('restapi.request:*'));
 		self::assertCount(1, $copiedRel->getConditions());
 
 		// Separate loader propagates tagged RelationRef conditions to the child query.
@@ -223,16 +225,16 @@ final class ConditionListTest extends TestCase
 		self::assertCount(2, $executor->queries);
 		$childQuery = $executor->queries[1];
 		self::assertTrue($childQuery->hasConditionTag('scope.on.soft_delete'));
-		self::assertTrue($childQuery->hasConditionTag('restapi.request.filter'));
+		self::assertTrue($childQuery->hasConditionTag('restapi.request:filter'));
 		self::assertTrue($childQuery->hasConditionTag('on.correlation'));
 
 		// Join supports tagged ON predicates preserved across copy/rebind.
 		$joinQuery = new SelectQuery($registry->getCollection('users'));
 		$postsJoin = $joinQuery->join($registry->getCollection('posts'), JoinType::LEFT);
-		$postsJoin->onTagged('scope.app.published', $postsJoin->title->eq('Post'));
-		self::assertTrue($postsJoin->hasConditionTag('scope.app.published'));
+		$postsJoin->onTagged('scope:app.published', $postsJoin->title->eq('Post'));
+		self::assertTrue($postsJoin->hasConditionTag('scope:app.published'));
 		$copiedJoinQuery = $joinQuery->copy();
-		self::assertTrue($copiedJoinQuery->getJoins()[0]->hasConditionTag('scope.*'));
+		self::assertTrue($copiedJoinQuery->getJoins()[0]->hasConditionPrefix(ConditionTag::SCOPE));
 		$copiedJoinQuery->getJoins()[0]->withoutConditionPrefix('scope');
 		self::assertSame([], $copiedJoinQuery->getJoins()[0]->getConditions());
 	}
@@ -258,45 +260,38 @@ final class ConditionListTest extends TestCase
 		self::assertSame([], $conditions->getAll());
 	}
 
-	public function testLogicalQueryKeepsDotOnlyPrefixSemanticsAndValidatesSharedTagSet(): void
+	#[DataProviderExternal(TagPrefixCases::class, 'policy')]
+	public function testPrefixRemovesOrReplacesTheWholeCondition(string $tag, bool $matches): void
 	{
 		$query = $this->query();
-		$sharedTagSet = TagSet::of(['policy:tenant', 'facet:name']);
-		$query->whereTagged($sharedTagSet, x()->eq($query->id, 1));
-		$query->whereTagged('policy.app.tenant', x()->eq($query->name, 'Ada'));
+		$shared = TagSet::of([$tag, 'facet:name']);
+		$original = $query->id->eq(1);
+		$query->whereTagged($shared, $original);
+		$list = $query->getConditionList();
+		$item = $list->getItems()[0];
 
-		$items = $query->getConditionList()->getItems();
-		self::assertSame($sharedTagSet, $items[0]->getTagSet());
-		self::assertFalse($items[0]->hasAllTags());
+		self::assertSame($shared, $item->getTagSet());
+		self::assertFalse($item->hasAllTags());
+		self::assertSame($matches, $item->hasTagPrefix(ConditionTag::POLICY));
+		self::assertSame($matches, $query->hasConditionPrefix(ConditionTag::POLICY));
+		self::assertSame($matches ? [$item] : [], $list->getItemsByPrefix(ConditionTag::POLICY));
+		self::assertSame($matches ? [$original] : [], $list->getByPrefix(ConditionTag::POLICY));
+		self::assertSame($matches ? ['facet:name'] : $shared->all(), $item->withoutTagPrefix(ConditionTag::POLICY)?->getTags());
 
-		// Wildcards match colon tags; logical prefix checks match dot boundaries only.
-		self::assertTrue($query->hasConditionTag('policy:tenant'));
-		self::assertTrue($query->hasConditionTag('policy:*'));
-		self::assertFalse($query->hasConditionPrefix('facet'));
-		self::assertTrue($query->hasConditionPrefix(ConditionTag::POLICY));
-		self::assertCount(1, $query->getConditionList()->getItemsByPrefix(ConditionTag::POLICY));
-		self::assertSame(['policy.app.tenant'], $query->getConditionList()->getItemsByPrefix(ConditionTag::POLICY)[0]->getTags());
+		$copy = $query->copy()->withoutConditionPrefix('missing', ConditionTag::POLICY);
+		self::assertCount($matches ? 0 : 1, $copy->getConditions());
+		self::assertSame(! $matches, $copy->hasConditionTag('facet:*'));
+		self::assertSame([$original], $query->getConditions());
 
-		// Removing prefix 'policy' removes only policy.app.tenant, leaving policy:tenant intact.
-		$query->withoutConditionPrefix(ConditionTag::POLICY);
-		self::assertCount(1, $query->getConditions());
-		self::assertTrue($query->hasConditionTag('policy:tenant'));
-		self::assertFalse($query->hasConditionPrefix(ConditionTag::POLICY));
+		$replacement = $query->id->eq(99);
+		$list->replaceByPrefix(ConditionTag::POLICY, $replacement);
+		self::assertSame($matches ? [$replacement] : [$original, $replacement], $query->getConditions());
+		self::assertSame([$replacement], $list->getByTag(ConditionTag::POLICY));
+	}
 
-		// replaceByPrefix replaces dot-delimited policy entries while keeping colon-delimited policy:tenant.
-		$replacement = x()->eq($query->id, 99);
-		$query->getConditionList()->replaceByPrefix(ConditionTag::POLICY, $replacement);
-		self::assertCount(2, $query->getConditions());
-		self::assertTrue($query->hasConditionTag('policy:tenant'));
-		self::assertSame([$replacement], $query->getConditionList()->getByPrefix(ConditionTag::POLICY));
-
-		// Removing tag prefix on a ConditionItem also uses dot-only boundaries.
-		$mixed = new ConditionItem(x()->eq($query->id, 2), ['policy:tenant', 'policy.app']);
-		$kept = $mixed->withoutTagPrefix(ConditionTag::POLICY);
-		self::assertNotNull($kept);
-		self::assertSame(['policy:tenant'], $kept->getTags());
-
-		// Empty dot segments inside a prebuilt ON\Database TagSet are rejected at the logical query boundary.
+	public function testRejectsInvalidSharedTagSet(): void
+	{
+		$query = $this->query();
 		$this->expectException(InvalidArgumentException::class);
 		$query->whereTagged(TagSet::of('scope..broken'), x()->eq($query->id, 3));
 	}
