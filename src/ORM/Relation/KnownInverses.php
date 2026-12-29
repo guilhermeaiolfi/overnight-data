@@ -145,7 +145,7 @@ final class KnownInverses
 			// Collective replace can only observe members the session already knows about.
 			$tuple = $owner->getScalarTuple(array_values($fk));
 			if ($delta instanceof RelationReplace && $tuple !== null && $belongsTo !== []) {
-				foreach ($recordStore->getRecords(new RecordSlice($children, array_keys($fk), $tuple)) as $member) {
+				foreach ($recordStore->query(new RecordSlice($children, array_keys($fk), $tuple)) as $member) {
 					if (! in_array($member, $delta->targets, true)) {
 						foreach ($belongsTo as $name) {
 							yield [$member, $name, 'unlink', $owner];
@@ -198,7 +198,7 @@ final class KnownInverses
 		}
 
 		$values = array_combine($columns, $tuple);
-		$known = $recordStore->matchIdentity($parents, $values);
+		$known = $recordStore->findUnique($parents, $values);
 		if ($known !== null) {
 			return $known;
 		}

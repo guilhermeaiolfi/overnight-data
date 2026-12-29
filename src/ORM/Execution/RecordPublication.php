@@ -109,7 +109,7 @@ final class RecordPublication
 				if ($tuple === null) {
 					continue;
 				}
-				$existing = $this->recordStore->find(new RecordSlice($collection, $key, $tuple));
+				$existing = $this->recordStore->query(new RecordSlice($collection, $key, $tuple))->getOne();
 				if ($existing !== null && $existing !== $record && $this->stillOccupies($existing, $key, $tuple)) {
 					throw new RuntimeException(
 						"Identity collision on '{$collection->getName()}': inserted key already exists in RecordStore for another Record.",
@@ -573,7 +573,7 @@ final class RecordPublication
 	 */
 	private function collectCandidates(RecordStore $recordStore, CollectionInterface $col, ?RecordSlice $slice): array
 	{
-		$storedRecords = $recordStore->getRecords($slice ?? $col);
+		$storedRecords = $recordStore->query($slice ?? $col);
 		$candidates = [];
 		foreach ($storedRecords as $record) {
 			$candidates[spl_object_id($record)] = $record;

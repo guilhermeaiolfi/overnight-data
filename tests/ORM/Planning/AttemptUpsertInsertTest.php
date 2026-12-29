@@ -586,6 +586,28 @@ final class AttemptUpsertInsertTest extends TestCase
 		], $db->fetchAll('SELECT post_id, tag_id FROM post_tags ORDER BY tag_id'));
 	}
 
+	public function testUpsertInsertPreservesUpdateFieldWhenOverlappingUniqueKeyMatchesShorterKey(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')
+			->primaryKey('id')
+			->unique('code', 'region')
+			->unique('code');
+		$items->field('id', 'int');
+		$items->field('code', 'string');
+		$items->field('region', 'int');
+		$collection = $definitions->build()->getCollection('items');
+
+		$store = new RecordStore();
+		$existing = $store->ingest($collection, ['id' => 1, 'code' => 'A', 'region' => 1]);
+		$attempt = new Attempt(new DateTimeImmutable(), $store);
+
+		$resolved = $attempt->upsertInsert($collection, ['code' => 'A', 'region' => 2]);
+		self::assertSame($existing, $resolved);
+		self::assertCount(1, $attempt->getCommands());
+		self::assertSame(['region' => 2], $attempt->getCommands()[0]->values->getAll());
+	}
+
 	private function pivotCollection(): CollectionInterface
 	{
 		$definitions = new Definitions();

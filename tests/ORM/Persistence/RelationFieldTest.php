@@ -351,8 +351,8 @@ final class RelationFieldTest extends TestCase
 		self::assertSame(['name' => 'PHP', 'position' => 1], (array) $posts[0]->tags[0]);
 		self::assertSame(['name' => 'PHP', 'position' => 4], (array) $posts[1]->tags[0]);
 		self::assertSame([], $posts[2]->tags);
-		self::assertSame(1, $session->recordStore->getRecords($registry->getCollection('tags'))->count());
-		self::assertSame(2, $session->recordStore->getRecords($registry->getCollection('post_tags'))->count());
+		self::assertSame(1, $session->recordStore->query($registry->getCollection('tags'))->count());
+		self::assertSame(2, $session->recordStore->query($registry->getCollection('post_tags'))->count());
 		$posts[0]->tags[0]->name = 'Shared';
 		$posts[1]->tags[0]->position = 7;
 		self::assertTrue($session->flush());

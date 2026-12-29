@@ -315,7 +315,7 @@ final class WritableComputedTest extends TestCase
 				self::assertStringContainsString('total', $error->getMessage());
 				self::assertStringContainsString('currency', $error->getMessage());
 			}
-			self::assertSame((int) $warm, $session->recordStore->getRecords($collection)->count());
+			self::assertSame((int) $warm, $session->recordStore->query($collection)->count());
 			self::assertFalse($record?->has('amount') ?? false);
 			self::assertTrue($session->flush());
 			self::assertSame([], $pdo->statements);

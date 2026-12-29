@@ -11,14 +11,12 @@ use ON\Data\Key;
 /** Read-only navigation over confirmed logical fields. */
 interface RecordIndexInterface
 {
-	public function find(Key|RecordSlice $key): ?Record;
+	public function find(Key $key): ?Record;
 
-	/** @param array<string, mixed> $fields */
-	public function matchIdentity(CollectionInterface $collection, array $fields): ?Record;
+	/** @param array<string, mixed> $values */
+	public function findUnique(CollectionInterface $collection, array $values): ?Record;
 
-	public function getRecords(CollectionInterface|RecordSlice $scope): RecordSet;
-
-	public function getCoverage(RecordSlice $slice): RelationCoverage;
+	public function query(CollectionInterface|RecordSlice $target): RecordQuery;
 
 	/** @return array{members: list<Record>, coverage: RelationCoverage} */
 	public function follow(Record $source, RelationSchema $link): array;

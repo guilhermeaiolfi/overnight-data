@@ -257,7 +257,7 @@ final class Attempt
 				continue;
 			}
 			$existing = $this->findProvisionalInsert($collection, $uk, $tuple)
-				?? $this->recordStore?->find(new RecordSlice($collection, $uk, $tuple));
+				?? $this->recordStore?->query(new RecordSlice($collection, $uk, $tuple))->getOne();
 			if ($existing === null) {
 				continue;
 			}

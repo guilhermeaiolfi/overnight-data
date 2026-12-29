@@ -9,7 +9,9 @@ use function array_key_exists;
 use function array_keys;
 use function array_values;
 use function count;
+use function func_num_args;
 use InvalidArgumentException;
+use function is_array;
 use function is_int;
 use function is_string;
 use function ksort;
@@ -101,6 +103,40 @@ final readonly class RecordSlice
 
 		/** @var array<string, mixed> $values */
 		return new self($collection, array_keys($values), array_values($values));
+	}
+
+	/**
+	 * Return a new slice extended with additional logical field equalities (rejecting duplicate fields).
+	 *
+	 * @param string|array<string, mixed> $field
+	 */
+	public function with(string|array $field, mixed $value = null): self
+	{
+		if (is_array($field)) {
+			if (func_num_args() > 1) {
+				throw new InvalidArgumentException('RecordSlice::with() does not accept a value argument when given a field map.');
+			}
+			if ($field === []) {
+				throw new InvalidArgumentException('RecordSlice::with() requires at least one field.');
+			}
+			foreach (array_keys($field) as $name) {
+				if (! is_string($name)) {
+					throw new InvalidArgumentException('RecordSlice field names must be non-empty strings.');
+				}
+			}
+
+			return new self(
+				$this->collection,
+				[...$this->fields, ...array_keys($field)],
+				[...$this->values, ...array_values($field)],
+			);
+		}
+
+		if (func_num_args() !== 2) {
+			throw new InvalidArgumentException('RecordSlice::with() requires exactly a field name and value.');
+		}
+
+		return new self($this->collection, [...$this->fields, $field], [...$this->values, $value]);
 	}
 
 	public function getCollection(): CollectionInterface

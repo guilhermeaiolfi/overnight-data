@@ -165,7 +165,7 @@ final class FetchedValuesTest extends TestCase
 			OrderLabel::$observe = null;
 		}
 		self::assertSame(['fresh', 'fresh', 'fresh'], $duringMapping);
-		self::assertSame([$tracked->getRootRecord()], $session->recordStore->getRecords($query->getCollection())->getAll());
+		self::assertSame([$tracked->getRootRecord()], $session->recordStore->query($query->getCollection())->getAll());
 		self::assertSame('007', $tracked->getRootRecord()->get('code'));
 		self::assertSame(['code' => 'REF-007'], $tracked->fieldBaseline);
 		self::assertSame('pending', $order->code);

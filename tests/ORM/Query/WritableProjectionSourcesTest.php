@@ -462,7 +462,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		} catch (RuntimeException $exception) {
 			self::assertStringContainsString("disagree on field 'name'", $exception->getMessage());
 		}
-		self::assertSame([], $session->recordStore->getRecords($users)->getAll());
+		self::assertSame([], $session->recordStore->query($users)->getAll());
 		self::assertNull($session->representations->getTracked($object));
 
 		$object->managerName = 'Ada';
@@ -491,7 +491,7 @@ final class WritableProjectionSourcesTest extends TestCase
 
 		self::assertNull($session->representations->getTracked($parent));
 		self::assertNull($session->representations->getTracked($child));
-		self::assertSame([], $session->recordStore->getRecords($users)->getAll());
+		self::assertSame([], $session->recordStore->query($users)->getAll());
 
 		$child->managerName = 'Ada';
 		$session->adopt($parent, $parentSchema, 2);
@@ -521,12 +521,12 @@ final class WritableProjectionSourcesTest extends TestCase
 		} catch (RuntimeException $exception) {
 			self::assertStringContainsString('must identify a managed record', $exception->getMessage());
 		}
-		self::assertSame([], $session->recordStore->getRecords($users)->getAll());
+		self::assertSame([], $session->recordStore->query($users)->getAll());
 
 		$objects = $query->fetchAll();
 		self::assertNotNull($session->representations->getTracked($objects[0]));
 		self::assertNotNull($session->representations->getTracked($objects[1]));
-		self::assertCount(2, $session->recordStore->getRecords($users)->getAll());
+		self::assertCount(2, $session->recordStore->query($users)->getAll());
 		self::assertTrue($session->flush());
 	}
 

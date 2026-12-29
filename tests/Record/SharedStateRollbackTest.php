@@ -75,7 +75,7 @@ final class SharedStateRollbackTest extends TestCase
 		self::assertNull($existing->getKey()?->getValues());
 		self::assertFalse($existing->has('id'));
 		self::assertSame(100, $refPrice->record->get($refPrice->getFieldName()));
-		self::assertSame($existing, $store->getRecords(new RecordSlice($items, ['code'], ['a']))->getFirst());
+		self::assertSame($existing, $store->query(new RecordSlice($items, ['code'], ['a']))->getOne());
 		self::assertNull($store->find($items->getKey(1)));
 
 		// Newly created record is restored to empty SharedState and removed from store.
@@ -84,7 +84,7 @@ final class SharedStateRollbackTest extends TestCase
 		self::assertFalse($newlyCreated->hasKey());
 		self::assertSame([], $newlyCreated->getFields());
 		self::assertNull($store->find($items->getKey(2)));
-		self::assertSame([$existing], $store->getRecords($items)->getAll());
+		self::assertSame([$existing], $store->query($items)->getAll());
 	}
 
 	public function testCompositeKeyCompletionAndRollbackRestoresPartialState(): void

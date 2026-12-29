@@ -1264,7 +1264,7 @@ final class Synchronizer
 
 			$spec = KeyTuple::encodeSpec($columns);
 			$encoded = KeyTuple::encode($tuple);
-			$record = $this->activeRecords?->find(new RecordSlice($collection, $columns, $tuple));
+			$record = $this->activeRecords?->query(new RecordSlice($collection, $columns, $tuple))->getOne();
 			$previous = $this->knownUniqueKeys[$name][$spec][$encoded] ?? null;
 			if ($previous === true || ($discovered && ($previous === false || $record !== null))) {
 				throw new RuntimeException(sprintf(

@@ -115,7 +115,7 @@ final class AttemptIdentityTest extends TestCase
 		} catch (RuntimeException $failure) {
 			self::assertSame($veto, $failure);
 		}
-		self::assertSame(1, $session->recordStore->getRecords($companies)->count());
+		self::assertSame(1, $session->recordStore->query($companies)->count());
 		self::assertNull($session->recordStore->find($companies->getKey(['id' => 5])));
 
 		self::assertTrue($session->flush());
@@ -145,7 +145,7 @@ final class AttemptIdentityTest extends TestCase
 		});
 
 		self::assertFalse($session->flush(forceRollback: true));
-		self::assertSame($alreadyLoaded ? 1 : 0, $session->recordStore->getRecords($companies)->count());
+		self::assertSame($alreadyLoaded ? 1 : 0, $session->recordStore->query($companies)->count());
 		self::assertSame($known, $session->recordStore->find($key));
 		self::assertSame(['name' => 'Old company'], $database->fetchOne('SELECT name FROM companies WHERE id = 5'));
 
@@ -158,7 +158,7 @@ final class AttemptIdentityTest extends TestCase
 		} else {
 			self::assertNotSame($targets[0], $targets[1]);
 		}
-		self::assertSame(1, $session->recordStore->getRecords($companies)->count());
+		self::assertSame(1, $session->recordStore->query($companies)->count());
 		self::assertSame('Final edit', $targets[1]->get('name'));
 		self::assertSame(['name' => 'Final edit'], $database->fetchOne('SELECT name FROM companies WHERE id = 5'));
 	}
@@ -187,7 +187,7 @@ final class AttemptIdentityTest extends TestCase
 		self::assertFalse($session->flush(forceRollback: true));
 		self::assertCount(2, $targets);
 		self::assertSame($targets[0], $targets[1]);
-		self::assertSame([$next], $session->recordStore->getRecords($companies)->getAll());
+		self::assertSame([$next], $session->recordStore->query($companies)->getAll());
 
 		self::assertTrue($session->flush());
 		self::assertCount(4, $targets);
@@ -220,7 +220,7 @@ final class AttemptIdentityTest extends TestCase
 		self::assertInstanceOf(Record::class, $first[0]->getRecord());
 		self::assertInstanceOf(Record::class, $second[0]->getRecord());
 		self::assertNotSame($first[0]->getRecord(), $second[0]->getRecord());
-		self::assertSame(0, $session->recordStore->getRecords($companies)->count());
+		self::assertSame(0, $session->recordStore->query($companies)->count());
 	}
 
 	/** @return array{Database, Registry} */

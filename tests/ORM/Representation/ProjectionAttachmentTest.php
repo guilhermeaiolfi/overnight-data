@@ -203,9 +203,9 @@ final class ProjectionAttachmentTest extends TestCase
 		self::assertSame($first, $session->representations->getRecord($dto));
 		self::assertSame('Beta', $second->get('title'));
 		self::assertSame('B1', $second->get('code'));
-		self::assertSame([$second], $session->recordStore->getRecords(RecordSlice::fromMap($items, ['code' => 'B1']))->getAll());
-		self::assertSame(RelationCoverage::Full, $session->recordStore->getCoverage(RecordSlice::fromMap($items, ['code' => 'B1'])));
-		self::assertSame([], $session->recordStore->getRecords(RecordSlice::fromMap($items, ['code' => 'B2']))->getAll());
+		self::assertSame([$second], $session->recordStore->query(RecordSlice::fromMap($items, ['code' => 'B1']))->getAll());
+		self::assertSame(RelationCoverage::Full, $session->recordStore->query(RecordSlice::fromMap($items, ['code' => 'B1']))->getCoverage());
+		self::assertSame([], $session->recordStore->query(RecordSlice::fromMap($items, ['code' => 'B2']))->getAll());
 	}
 
 	public function testRejectedCompositeAndCrossCollectionReassignmentInLoadAndAdopt(): void

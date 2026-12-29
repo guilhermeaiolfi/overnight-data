@@ -146,7 +146,7 @@ final class OccurrenceLoaderTest extends TestCase
 			self::assertStringContainsString($message, $error->getMessage());
 		}
 		foreach (['posts', 'tags', 'links'] as $name) {
-			self::assertSame([], $session->recordStore->getRecords($posts->getCollection()->getRegistry()->getCollection($name))->getAll());
+			self::assertSame([], $session->recordStore->query($posts->getCollection()->getRegistry()->getCollection($name))->getAll());
 		}
 	}
 

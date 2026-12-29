@@ -75,7 +75,7 @@ final class CanonicalIdentityTest extends TestCase
 		self::assertSame(['itemId' => 7], $row->getKey()?->getValues());
 		self::assertSame('itemId', $row->ref('itemId')->getFieldName());
 		self::assertSame('A', $row->get('id'));
-		self::assertSame($row, $session->recordStore->getRecords(new RecordSlice($items, ['id'], ['A']))->getFirst());
+		self::assertSame($row, $session->recordStore->query(new RecordSlice($items, ['id'], ['A']))->getOne());
 		self::assertSame($row, $session->recordStore->find($items->getKey(7)));
 		self::assertFalse($row->has('external_code'));
 		$session->update($dto);

@@ -9,10 +9,8 @@ use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
-use ON\Data\Record\RecordSet;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
-use ON\Data\Record\RelationCoverage;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -52,6 +50,38 @@ final class RecordSliceTest extends TestCase
 		self::assertFalse($a->matches(['tenant' => 1, 'owner' => null]));
 	}
 
+	public function testWithExtendsSliceAndRejectsDuplicatesAndInvalidArgs(): void
+	{
+		$items = $this->makeItems();
+		$base = RecordSlice::fromMap($items, ['tenant' => 1]);
+		$extended = $base->with('owner', 7);
+		$extendedMap = $base->with(['code' => 'a', 'owner' => 7]);
+
+		self::assertSame(['tenant' => 1], $base->getMap());
+		self::assertSame(['owner' => 7, 'tenant' => 1], $extended->getMap());
+		self::assertSame(['code' => 'a', 'owner' => 7, 'tenant' => 1], $extendedMap->getMap());
+
+		foreach ([
+			static fn () => $base->with('tenant', 2),
+			static fn () => $base->with(['tenant' => 2]),
+			static fn () => $base->with('owner'),
+			static fn () => $base->with('owner', '=', 7),
+			static fn () => $base->with(['owner' => 7], 7),
+			static fn () => $base->with([]),
+			static fn () => $base->with([0 => 7]),
+			static fn () => $base->with('owner', true),
+			static fn () => $base->with('note', null),
+			static fn () => $base->with('missing', 1),
+		] as $call) {
+			try {
+				$call();
+				self::fail('Expected InvalidArgumentException.');
+			} catch (InvalidArgumentException) {
+				self::addToAssertionCount(1);
+			}
+		}
+	}
+
 	public function testRejectsInvalidSliceDefinitions(): void
 	{
 		$items = $this->makeItems();
@@ -75,35 +105,7 @@ final class RecordSliceTest extends TestCase
 		}
 	}
 
-	public function testRecordSetSupportsInspectionIterationAndFiltering(): void
-	{
-		$items = $this->makeItems();
-		$store = new RecordStore();
-		$first = $store->ingest($items, ['tenant' => 1, 'id' => 10, 'owner' => 7, 'code' => 'a', 'note' => null]);
-		$second = $store->ingest($items, ['tenant' => 1, 'id' => 11, 'owner' => 7, 'code' => 'b', 'note' => 'keep']);
-		$third = $store->ingest($items, ['tenant' => 1, 'id' => 12, 'owner' => 8, 'code' => 'c', 'note' => 'keep']);
-
-		$empty = $store->getRecords(RecordSlice::fromMap($items, ['owner' => 99]));
-		self::assertInstanceOf(RecordSet::class, $empty);
-		self::assertTrue($empty->isEmpty());
-		self::assertCount(0, $empty);
-		self::assertNull($empty->getFirst());
-		self::assertSame([], $empty->getAll());
-
-		$ownerSeven = $store->getRecords(RecordSlice::fromMap($items, ['owner' => 7]));
-		self::assertFalse($ownerSeven->isEmpty());
-		self::assertCount(2, $ownerSeven);
-		self::assertSame($first, $ownerSeven->getFirst());
-		self::assertSame([$first, $second], $ownerSeven->getAll());
-		self::assertSame([$first, $second], iterator_to_array($ownerSeven, false));
-
-		$filtered = $ownerSeven->filter(static fn ($record): bool => $record->get('note') === 'keep');
-		self::assertSame([$second], $filtered->getAll());
-		self::assertSame([$first, $second], $ownerSeven->getAll());
-		self::assertSame([$first, $second, $third], $store->getRecords($items)->getAll());
-	}
-
-	public function testFindAndMatchIdentitySupportReversedCompositeUniqueKeys(): void
+	public function testFindAndFindUniqueHandleKeysAndAmbiguity(): void
 	{
 		$items = $this->makeItems();
 		$store = new RecordStore();
@@ -111,40 +113,15 @@ final class RecordSliceTest extends TestCase
 		$second = $store->ingest($items, ['tenant' => 1, 'id' => 11, 'owner' => 7, 'code' => 'b']);
 
 		self::assertSame($first, $store->find($items->getKey([1, 10])));
-		self::assertSame($first, $store->find(new RecordSlice($items, ['id', 'tenant'], [10, 1])));
-		self::assertSame($second, $store->find(RecordSlice::fromMap($items, ['code' => 'b'])));
+		self::assertSame($first, $store->query(new RecordSlice($items, ['id', 'tenant'], [10, 1]))->getOne());
+		self::assertSame($second, $store->query(RecordSlice::fromMap($items, ['code' => 'b']))->getOne());
 		self::assertSame([['code']], $store->getIndexedFields($items));
 
-		self::assertSame($first, $store->matchIdentity($items, ['code' => 'a', 'extra' => 'ignored']));
-		self::assertNull($store->matchIdentity($items, ['owner' => 7]));
-
-		try {
-			$store->find(RecordSlice::fromMap($items, ['owner' => 7]));
-			self::fail('Expected InvalidArgumentException for non-unique slice.');
-		} catch (InvalidArgumentException) {
-			self::addToAssertionCount(1);
-		}
+		self::assertSame($first, $store->findUnique($items, ['code' => 'a', 'extra' => 'ignored']));
+		self::assertNull($store->findUnique($items, ['owner' => 7]));
 
 		$this->expectException(RuntimeException::class);
-		$store->matchIdentity($items, ['tenant' => 1, 'id' => 10, 'code' => 'b']);
-	}
-
-	public function testCoverageMatchesRegardlessOfCompositeFieldOrder(): void
-	{
-		$items = $this->makeItems();
-		$store = new RecordStore();
-		$store->ingest($items, ['tenant' => 7, 'id' => 1, 'owner' => 7, 'code' => 'a']);
-
-		$store->markCoverage(new RecordSlice($items, ['tenant', 'owner'], [7, 7]), RelationCoverage::Full);
-
-		self::assertSame(
-			RelationCoverage::Full,
-			$store->getCoverage(RecordSlice::fromMap($items, ['owner' => 7, 'tenant' => 7])),
-		);
-		self::assertSame(
-			RelationCoverage::Unknown,
-			$store->getCoverage(RecordSlice::fromMap($items, ['owner' => 8, 'tenant' => 7])),
-		);
+		$store->findUnique($items, ['tenant' => 1, 'id' => 10, 'code' => 'b']);
 	}
 
 	public function testQueryingSecondarySliceBeforeIngestionStillSeedsDeclaredIndexes(): void
@@ -152,7 +129,7 @@ final class RecordSliceTest extends TestCase
 		$items = $this->makeItems();
 		$store = new RecordStore();
 
-		self::assertSame([], $store->getRecords(RecordSlice::fromMap($items, ['owner' => 7]))->getAll());
+		self::assertSame([], $store->query($items)->where('owner', 7)->getAll());
 		$store->ingest($items, ['tenant' => 1, 'id' => 1, 'owner' => 7, 'code' => 'a']);
 
 		self::assertSame([['code'], ['owner']], $store->getIndexedFields($items));

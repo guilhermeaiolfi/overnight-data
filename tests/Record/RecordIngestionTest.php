@@ -50,14 +50,14 @@ final class RecordIngestionTest extends TestCase
 		}
 		self::assertSame('initial', $first->get('label'));
 		self::assertFalse($first->has('code'));
-		self::assertSame($second, $store->getRecords(new RecordSlice($items, ['tenant', 'code'], [7, 'taken']))->getFirst());
-		self::assertSame([$first, $second], $store->getRecords(new RecordSlice($items, ['tenant'], [7]))->getAll());
+		self::assertSame($second, $store->query(new RecordSlice($items, ['tenant', 'code'], [7, 'taken']))->getOne());
+		self::assertSame([$first, $second], $store->query(new RecordSlice($items, ['tenant'], [7]))->getAll());
 
 		$result = $store->ingest($items, ['id' => 1, 'code' => 'free', 'label' => 'updated']);
 		self::assertSame($first, $result);
 		self::assertSame('free', $first->get('code'));
 		self::assertSame('updated', $first->get('label'));
-		self::assertSame($first, $store->getRecords(new RecordSlice($items, ['tenant', 'code'], [7, 'free']))->getFirst());
+		self::assertSame($first, $store->query(new RecordSlice($items, ['tenant', 'code'], [7, 'free']))->getOne());
 	}
 
 	public function testDirectConfirmValuesValidatesAndLeavesRecordUntouchedOnFailure(): void
@@ -109,7 +109,7 @@ final class RecordIngestionTest extends TestCase
 		self::assertFalse($external->has('id'));
 		self::assertFalse($external->has('code'));
 		self::assertSame('draft', $external->get('label'));
-		self::assertSame([$existing], $store->getRecords($items)->getAll());
+		self::assertSame([$existing], $store->query($items)->getAll());
 		self::assertNull($store->find($items->getKey(2)));
 	}
 }

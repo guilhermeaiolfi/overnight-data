@@ -41,14 +41,14 @@ final class RecordStoreTest extends TestCase
 		$key = $users->getKey(1);
 		self::assertSame($record, $store->identify($key));
 		self::assertSame($record, $store->find($key));
-		self::assertSame([$record], $store->getRecords($users)->getAll());
+		self::assertSame([$record], $store->query($users)->getAll());
 		self::assertSame(['email' => 'ada@example.test', 'nickname' => null, 'id' => 1, 'name' => 'Ada'], $record->getFields());
 
 		$store->remove($record);
 		self::assertTrue($record->isDeleted());
 		self::assertNull($store->find($key));
-		self::assertNull($store->getRecords(new RecordSlice($users, ['email'], ['ada@example.test']))->getFirst());
-		self::assertSame([], $store->getRecords($users)->getAll());
+		self::assertNull($store->query(new RecordSlice($users, ['email'], ['ada@example.test']))->getOne());
+		self::assertSame([], $store->query($users)->getAll());
 	}
 
 	public function testConflictingUniqueKeysLeaveBothConfirmedRowsIntact(): void

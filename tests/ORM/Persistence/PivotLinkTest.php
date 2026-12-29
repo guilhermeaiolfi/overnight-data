@@ -99,7 +99,7 @@ final class PivotLinkTest extends TestCase
 		self::assertTrue($session->flush());
 		$read = new Session($db, $registry);
 		self::assertSame(2, $read->loadRelation($relation, [1])[0]->getKey()->getValue());
-		self::assertSame(1, $read->recordStore->getRecords($pivot)->count());
+		self::assertSame(1, $read->recordStore->query($pivot)->count());
 	}
 
 	public function testGeneratedCompositeSelfLinksReuseExactEndpointInReverse(): void
@@ -162,8 +162,8 @@ final class PivotLinkTest extends TestCase
 		self::assertSame($tags, $entry->getRelatedSchema()->getCollection());
 		$post = $query->to(stdClass::class)->writable($session)->fetchOne(1);
 		self::assertSame(['name' => 'target'], (array) $post->tags[0]);
-		self::assertSame(1, $session->recordStore->getRecords($tags)->count());
-		self::assertSame(1, $session->recordStore->getRecords($pivot)->count());
+		self::assertSame(1, $session->recordStore->query($tags)->count());
+		self::assertSame(1, $session->recordStore->query($pivot)->count());
 		$post->tags[0]->name = 'changed';
 		self::assertTrue($session->flush());
 		self::assertSame(['changed', 'unselected'], array_column($db->fetchAll('SELECT name FROM tags ORDER BY id'), 'name'));

@@ -77,7 +77,7 @@ final class WritableRepresentationTest extends TestCase
 		self::assertInstanceOf(stdClass::class, $grace);
 		self::assertSame('Grace', $ada->managerName);
 		self::assertNull($grace->managerName);
-		self::assertSame(2, $session->recordStore->getRecords($users)->count());
+		self::assertSame(2, $session->recordStore->query($users)->count());
 
 		$ada->managerName = 'Grace Hopper';
 		self::assertTrue($session->flush());

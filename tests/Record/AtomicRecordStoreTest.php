@@ -160,7 +160,7 @@ final class AtomicRecordStoreTest extends TestCase
 		$store = new RecordStore();
 		$first = $store->ingest($items, ['id' => 2, 'owner' => 7]);
 		$second = $store->ingest($items, ['id' => 1, 'owner' => 7]);
-		$members = fn () => $store->getRecords(new RecordSlice($items, ['owner'], [7]))->getAll();
+		$members = fn () => $store->query(new RecordSlice($items, ['owner'], [7]))->getAll();
 		self::assertSame([$first, $second], $members());
 
 		$store->ingest($items, ['id' => 2, 'name' => 'updated']);
@@ -211,7 +211,7 @@ final class AtomicRecordStoreTest extends TestCase
 		$record = $store->ingest($items, ['id' => 1, 'tenant' => 7]);
 		self::assertSame($record, $store->ingest($items, ['id' => 1, 'code' => 'a']));
 		self::assertSame($record, $store->ingest($items, ['tenant' => 7, 'code' => 'a', 'label' => 'merged']));
-		$records = $store->getRecords($items)->getAll();
+		$records = $store->query($items)->getAll();
 		self::assertCount(1, $records);
 		self::assertSame('merged', $records[0]->get('label'));
 	}
@@ -230,9 +230,9 @@ final class AtomicRecordStoreTest extends TestCase
 			['slice' => new RecordSlice($links, ['postId'], [1]), 'coverage' => Coverage::Full],
 		]);
 
-		self::assertSame([], $store->getRecords(new RecordSlice($links, ['postId'], [1]))->getAll());
-		self::assertSame(Coverage::Full, $store->getCoverage(new RecordSlice($links, ['postId'], [1])));
-		self::assertSame([$other], $store->getRecords($links)->getAll());
+		self::assertSame([], $store->query(new RecordSlice($links, ['postId'], [1]))->getAll());
+		self::assertSame(Coverage::Full, $store->query(new RecordSlice($links, ['postId'], [1]))->getCoverage());
+		self::assertSame([$other], $store->query($links)->getAll());
 		self::assertFalse($stale->isDeleted());
 	}
 
@@ -260,7 +260,7 @@ final class AtomicRecordStoreTest extends TestCase
 					$store->evict($second);
 					$store->ingest($items, ['code' => 'a', 'id' => 3], $external);
 					$store->invalidateCollection($items);
-					$store->getRecords(new RecordSlice($items, ['owner', 'id'], [8, 1]))->getAll();
+					$store->query(new RecordSlice($items, ['owner', 'id'], [8, 1]))->getAll();
 				});
 
 				throw $error;
@@ -274,11 +274,11 @@ final class AtomicRecordStoreTest extends TestCase
 		self::assertSame(7, $first->get('owner'));
 		self::assertSame([], $external->getFields());
 		self::assertFalse($external->hasKey());
-		self::assertSame([$first, $second], $store->getRecords($items)->getAll());
+		self::assertSame([$first, $second], $store->query($items)->getAll());
 		self::assertSame($indexes, $store->getIndexedFields($items));
-		self::assertSame([$first, $second], $store->getRecords(new RecordSlice($items, ['owner'], [7]))->getAll());
-		self::assertSame(Coverage::Full, $store->getCoverage(new RecordSlice($items, ['owner'], [7])));
-		self::assertSame($first, $store->getRecords(new RecordSlice($items, ['code'], ['a']))->getFirst());
+		self::assertSame([$first, $second], $store->query(new RecordSlice($items, ['owner'], [7]))->getAll());
+		self::assertSame(Coverage::Full, $store->query(new RecordSlice($items, ['owner'], [7]))->getCoverage());
+		self::assertSame($first, $store->query(new RecordSlice($items, ['code'], ['a']))->getOne());
 		self::assertNull($store->find($items->getKey(3)));
 		self::assertSame($first, $store->atomic(fn () => $store->ingest($items, ['code' => 'a', 'id' => 1])));
 	}
@@ -329,14 +329,14 @@ final class AtomicRecordStoreTest extends TestCase
 				try {
 					$store->atomic(function () use ($row, $store, $items): void {
 						$store->evict($row);
-						self::assertSame(Coverage::Unknown, $store->getCoverage(new RecordSlice($items, ['owner'], [7])));
+						self::assertSame(Coverage::Unknown, $store->query(new RecordSlice($items, ['owner'], [7]))->getCoverage());
 
 						throw new RuntimeException('inner');
 					});
 				} catch (RuntimeException $error) {
 					self::assertSame('inner', $error->getMessage());
 				}
-				self::assertSame(Coverage::Full, $store->getCoverage(new RecordSlice($items, ['owner'], [7])));
+				self::assertSame(Coverage::Full, $store->query(new RecordSlice($items, ['owner'], [7]))->getCoverage());
 				$empty();
 				self::assertFalse($row->has('owner'));
 				$store->markCoverage(new RecordSlice($items, ['owner'], [7]), Coverage::Partial);
@@ -348,10 +348,10 @@ final class AtomicRecordStoreTest extends TestCase
 		} catch (RuntimeException $error) {
 			self::assertSame('outer', $error->getMessage());
 		}
-		self::assertSame([$row], $store->getRecords($items)->getAll());
-		self::assertSame([$row], $store->getRecords(new RecordSlice($items, ['owner'], [7]))->getAll());
-		self::assertSame(Coverage::Full, $store->getCoverage(new RecordSlice($items, ['owner'], [7])));
-		self::assertSame(Coverage::Unknown, $store->getCoverage(new RecordSlice($items, ['owner'], [9])));
+		self::assertSame([$row], $store->query($items)->getAll());
+		self::assertSame([$row], $store->query(new RecordSlice($items, ['owner'], [7]))->getAll());
+		self::assertSame(Coverage::Full, $store->query(new RecordSlice($items, ['owner'], [7]))->getCoverage());
+		self::assertSame(Coverage::Unknown, $store->query(new RecordSlice($items, ['owner'], [9]))->getCoverage());
 		$store->atomic(fn () => $empty());
 		self::assertFalse($row->has('owner'));
 	}
@@ -386,8 +386,8 @@ final class AtomicRecordStoreTest extends TestCase
 				} catch (RuntimeException $error) {
 					self::assertSame('inner', $error->getMessage());
 				}
-				self::assertSame([$row], $store->getRecords(new RecordSlice($items, ['owner'], [8]))->getAll());
-				self::assertSame(Coverage::Partial, $store->getCoverage(new RecordSlice($items, ['owner'], [7])));
+				self::assertSame([$row], $store->query(new RecordSlice($items, ['owner'], [8]))->getAll());
+				self::assertSame(Coverage::Partial, $store->query(new RecordSlice($items, ['owner'], [7]))->getCoverage());
 				self::assertNull($store->find($items->getKey(2)));
 
 				$store->atomic($retry);
@@ -403,9 +403,9 @@ final class AtomicRecordStoreTest extends TestCase
 		self::assertSame($reference->record, $store->find($items->getKey(1)));
 		self::assertSame(7, $reference->record->get($reference->getFieldName()));
 		self::assertFalse($row->isDeleted());
-		self::assertSame([$row], $store->getRecords($items)->getAll());
-		self::assertSame([$row], $store->getRecords(new RecordSlice($items, ['owner'], [7]))->getAll());
-		self::assertSame(Coverage::Full, $store->getCoverage(new RecordSlice($items, ['owner'], [7])));
+		self::assertSame([$row], $store->query($items)->getAll());
+		self::assertSame([$row], $store->query(new RecordSlice($items, ['owner'], [7]))->getAll());
+		self::assertSame(Coverage::Full, $store->query(new RecordSlice($items, ['owner'], [7]))->getCoverage());
 	}
 
 	public function testLockRejectsOverlappingOperationsAndReleasesOnUnlock(): void
@@ -495,7 +495,7 @@ final class AtomicRecordStoreTest extends TestCase
 
 				self::assertSame(8, $store->find($items->getKey(1))?->get('owner'));
 				self::assertSame($childCreated, $store->find($items->getKey(2)));
-				self::assertSame(Coverage::Full, $store->getCoverage(new RecordSlice($items, ['owner'], [8])));
+				self::assertSame(Coverage::Full, $store->query(new RecordSlice($items, ['owner'], [8]))->getCoverage());
 
 				throw new RuntimeException('Parent failed after child committed');
 			});
@@ -505,17 +505,17 @@ final class AtomicRecordStoreTest extends TestCase
 		}
 
 		self::assertNotNull($childCreated);
-		self::assertSame([$existing], $store->getRecords($items)->getAll());
+		self::assertSame([$existing], $store->query($items)->getAll());
 		self::assertSame(7, $existing->get('owner'));
 		self::assertSame('a', $existing->get('code'));
-		self::assertSame($existing, $store->getRecords(new RecordSlice($items, ['code'], ['a']))->getFirst());
-		self::assertNull($store->getRecords(new RecordSlice($items, ['code'], ['b']))->getFirst());
-		self::assertNull($store->getRecords(new RecordSlice($items, ['code'], ['c']))->getFirst());
+		self::assertSame($existing, $store->query(new RecordSlice($items, ['code'], ['a']))->getOne());
+		self::assertNull($store->query(new RecordSlice($items, ['code'], ['b']))->getOne());
+		self::assertNull($store->query(new RecordSlice($items, ['code'], ['c']))->getOne());
 		self::assertNull($store->find($items->getKey(2)));
 		self::assertSame([], $childCreated->getFields());
 		self::assertFalse($childCreated->hasKey());
-		self::assertSame(Coverage::Partial, $store->getCoverage(new RecordSlice($items, ['owner'], [7])));
-		self::assertSame(Coverage::Unknown, $store->getCoverage(new RecordSlice($items, ['owner'], [8])));
+		self::assertSame(Coverage::Partial, $store->query(new RecordSlice($items, ['owner'], [7]))->getCoverage());
+		self::assertSame(Coverage::Unknown, $store->query(new RecordSlice($items, ['owner'], [8]))->getCoverage());
 	}
 
 	public function testRepeatedSiblingScopesTakeIndependentSnapshots(): void
@@ -551,7 +551,7 @@ final class AtomicRecordStoreTest extends TestCase
 			}
 			self::assertSame(20, $row->get('owner'));
 			self::assertNull($store->find($items->getKey(2)));
-			self::assertSame(Coverage::Full, $store->getCoverage(new RecordSlice($items, ['owner'], [20])));
+			self::assertSame(Coverage::Full, $store->query(new RecordSlice($items, ['owner'], [20]))->getCoverage());
 
 			// Sibling 3 succeeds: 20 -> 40
 			$store->atomic(static function () use ($store, $items): void {
@@ -572,7 +572,7 @@ final class AtomicRecordStoreTest extends TestCase
 			}
 			self::assertFalse($row->isDeleted());
 			self::assertSame(40, $row->get('owner'));
-			self::assertSame([$row], $store->getRecords(new RecordSlice($items, ['id'], [1]))->getAll());
+			self::assertSame([$row], $store->query(new RecordSlice($items, ['id'], [1]))->getAll());
 		});
 
 		self::assertSame(40, $row->get('owner'));
@@ -630,7 +630,7 @@ final class AtomicRecordStoreTest extends TestCase
 		}
 
 		self::assertFalse($existingAlpha->isDeleted());
-		self::assertSame([$existingAlpha], $store->getRecords($alpha)->getAll());
-		self::assertSame([$existingBeta], $store->getRecords($beta)->getAll());
+		self::assertSame([$existingAlpha], $store->query($alpha)->getAll());
+		self::assertSame([$existingBeta], $store->query($beta)->getAll());
 	}
 }

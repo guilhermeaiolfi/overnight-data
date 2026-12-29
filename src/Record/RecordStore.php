@@ -9,7 +9,6 @@ use function array_key_last;
 use function array_values;
 use Closure;
 use function count;
-use function implode;
 use InvalidArgumentException;
 use function ksort;
 use LogicException;
@@ -71,63 +70,63 @@ final class RecordStore implements RecordIndexInterface
 
 	private bool $locked = false;
 
-	public function find(Key|RecordSlice $key): ?Record
+	public function find(Key $key): ?Record
 	{
-		if ($key instanceof Key) {
-			Record::assertSupportedKey($key);
-			$collection = $key->getCollection();
-			if (! $collection->hasPrimaryKey()) {
-				return null;
-			}
-			$pk = self::canonicalFields($collection->getPrimaryKey());
-			$tuple = KeyTuple::extract($pk, $key->getValues());
-			if ($tuple === null) {
-				return null;
-			}
-
-			return $this->uniqueIndexes[spl_object_id($collection)][KeyTuple::encodeSpec($pk)][KeyTuple::encode($tuple)] ?? null;
-		}
-
+		Record::assertSupportedKey($key);
 		$collection = $key->getCollection();
-		$spec = $key->getSpec();
-		if (! self::isDeclaredUniqueKey($collection, $spec)) {
-			$fields = implode(', ', $key->getFields());
-
-			throw new InvalidArgumentException("Slice ({$fields}) is not a declared unique key on '{$collection->getName()}'.");
+		if (! $collection->hasPrimaryKey()) {
+			return null;
+		}
+		$pk = self::canonicalFields($collection->getPrimaryKey());
+		$tuple = KeyTuple::extract($pk, $key->getValues());
+		if ($tuple === null) {
+			return null;
 		}
 
-		return $this->uniqueIndexes[spl_object_id($collection)][$spec][$key->getEncodedValues()] ?? null;
+		return $this->uniqueIndexes[spl_object_id($collection)][KeyTuple::encodeSpec($pk)][KeyTuple::encode($tuple)] ?? null;
 	}
 
-	/** @param array<string, mixed> $fields */
-	public function matchIdentity(CollectionInterface $collection, array $fields): ?Record
+	/** @param array<string, mixed> $values */
+	public function findUnique(CollectionInterface $collection, array $values): ?Record
 	{
-		return $this->findByAnyUniqueKey($collection, self::uniqueEntries($collection, $fields));
+		return $this->findByAnyUniqueKey($collection, self::uniqueEntries($collection, $values));
 	}
 
-	public function getRecords(CollectionInterface|RecordSlice $scope): RecordSet
+	public function query(CollectionInterface|RecordSlice $target): RecordQuery
 	{
-		if ($scope instanceof CollectionInterface) {
-			return new RecordSet($this->records[spl_object_id($scope)] ?? []);
+		if ($target instanceof RecordSlice) {
+			return new RecordQuery($this, $target->getCollection(), $target);
 		}
 
-		$collection = $scope->getCollection();
-		$spec = $scope->getSpec();
-		$encoded = $scope->getEncodedValues();
+		return new RecordQuery($this, $target);
+	}
+
+	/**
+	 * @internal
+	 * @return array<int, Record>
+	 */
+	public function readRecords(CollectionInterface $collection, ?RecordSlice $slice, bool $ordered): array
+	{
+		if ($slice === null) {
+			return $this->records[spl_object_id($collection)] ?? [];
+		}
+
+		$spec = $slice->getSpec();
+		$encoded = $slice->getEncodedValues();
 		if (self::isDeclaredUniqueKey($collection, $spec)) {
 			$hit = $this->uniqueIndexes[spl_object_id($collection)][$spec][$encoded] ?? null;
 
-			return new RecordSet($hit === null ? [] : [$hit]);
+			return $hit === null ? [] : [$hit];
 		}
 
-		$this->ensureIndex($collection, $scope->getFields());
+		$this->ensureIndex($collection, $slice->getFields());
 		$id = $this->collectionId($collection);
-		if (isset($this->unorderedSlices[$id][$spec][$encoded])) {
+		if ($ordered && isset($this->unorderedSlices[$id][$spec][$encoded])) {
 			ksort($this->secondaryIndexes[$id][$spec][$encoded], SORT_NUMERIC);
 			unset($this->unorderedSlices[$id][$spec][$encoded]);
 		}
 
-		return new RecordSet($this->secondaryIndexes[$id][$spec][$encoded] ?? []);
+		return $this->secondaryIndexes[$id][$spec][$encoded] ?? [];
 	}
 
 	/**
@@ -270,7 +269,7 @@ final class RecordStore implements RecordIndexInterface
 			}
 			$fields = $slice->getFields();
 			if ($coverage === RelationCoverage::Full) {
-				foreach ($this->getRecords($slice) as $record) {
+				foreach ($this->query($slice) as $record) {
 					if (isset($seen[spl_object_id($record)])) {
 						continue;
 					}
@@ -283,7 +282,7 @@ final class RecordStore implements RecordIndexInterface
 						$this->index($record);
 					}
 				}
-			} elseif ($this->getCoverage($slice) === RelationCoverage::Full) {
+			} elseif ($this->readCoverage($slice) === RelationCoverage::Full) {
 				// A partial projection does not replace earlier full knowledge.
 				continue;
 			}
@@ -338,7 +337,7 @@ final class RecordStore implements RecordIndexInterface
 		}
 		if ($this->locked) {
 			// Attaching a projection to known values must not publish or replace a record.
-			$record = $targetRecord ?? $this->matchIdentity($collection, $confirmedFields);
+			$record = $targetRecord ?? $this->findUnique($collection, $confirmedFields);
 			if ($record === null || ! isset($this->records[$this->collectionId($collection)][spl_object_id($record)])) {
 				throw new LogicException('Cannot attach a new row while RecordStore is locked.');
 			}
@@ -492,12 +491,12 @@ final class RecordStore implements RecordIndexInterface
 				: ['members' => [$target], 'coverage' => RelationCoverage::Full];
 		}
 
-		$members = $this->getRecords($slice)->getAll();
+		$members = $this->query($slice)->getAll();
 		if ($link->cardinality->isSingle() && count($members) > 1) {
 			throw new RuntimeException("Singular link from '{$link->source->getName()}' to '{$link->target->getName()}' has more than one target.");
 		}
 
-		return ['members' => $members, 'coverage' => $this->getCoverage($slice)];
+		return ['members' => $members, 'coverage' => $this->readCoverage($slice)];
 	}
 
 	/**
@@ -533,7 +532,8 @@ final class RecordStore implements RecordIndexInterface
 		}
 	}
 
-	public function getCoverage(RecordSlice $slice): RelationCoverage
+	/** @internal */
+	public function readCoverage(RecordSlice $slice): RelationCoverage
 	{
 		$collection = $slice->getCollection();
 		$spec = $this->ensureIndex($collection, $slice->getFields());

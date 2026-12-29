@@ -208,16 +208,16 @@ final class SessionRelationMetadataTest extends TestCase
 		$preloaded = $session->load($children, ['id' => 99, 'label' => 'old']);
 		$members = $session->loadRelation($relation, [10]);
 		self::assertSame([1], array_map(static fn ($record) => $record->get('id'), $members));
-		self::assertSame([], $session->recordStore->getRecords($owners)->getAll());
+		self::assertSame([], $session->recordStore->query($owners)->getAll());
 		self::assertSame('Unrelated', $preloaded->get('label'));
-		self::assertCount(2, $session->recordStore->getRecords($children)->getAll());
+		self::assertCount(2, $session->recordStore->query($children)->getAll());
 
 		$query = $session->query($owners)->select('id');
 		$query->children->select('label');
 		[$one, $empty] = $query->to(stdClass::class)->writable($session)->fetchAll();
 		self::assertSame('Present', $one->children[0]->label);
 		self::assertSame([], $empty->children);
-		self::assertCount(2, $session->recordStore->getRecords($children)->getAll());
+		self::assertCount(2, $session->recordStore->query($children)->getAll());
 		self::assertSame(RelationCoverage::Partial, $session->representations->getTracked($one)->relationBaselines['children']['coverage']);
 		self::assertSame(RelationCoverage::Full, $session->representations->getTracked($empty)->relationBaselines['children']['coverage']);
 	}
