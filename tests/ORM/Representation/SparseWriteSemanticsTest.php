@@ -496,8 +496,8 @@ final class SparseWriteSemanticsTest extends TestCase
 		);
 		$schema = $query->getRepresentationSchema();
 		self::assertSame([
-			'details.name' => ['details', 'name'],
-			'details.upper' => ['details', 'upper'],
+			'details.name',
+			'details.upper',
 		], $schema->getGroupedPaths());
 
 		$dto = $query->to(stdClass::class)->writable($session)->fetchOne(1);

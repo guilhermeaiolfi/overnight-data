@@ -178,11 +178,10 @@ final class SchemaQueryBuilder
 		SelectQuery|RelationRef $level,
 		ValueNodeInterface $node,
 		array &$selections,
-		bool $grouped = false,
 	): void {
 		if ($node instanceof FieldNode) {
 			if ($node->isPublic()) {
-				$selections[] = self::fieldNodeToSelection($level, $node, $grouped);
+				$selections[] = self::fieldNodeToSelection($level, $node);
 			}
 
 			return;
@@ -195,7 +194,7 @@ final class SchemaQueryBuilder
 		}
 
 		if ($node instanceof ExpressionNode) {
-			$selections[] = self::reopenExpression($level, $node, $grouped);
+			$selections[] = self::reopenExpression($level, $node);
 
 			return;
 		}
@@ -204,23 +203,15 @@ final class SchemaQueryBuilder
 			return;
 		}
 
-		// Preserve field-only groups as editable dotted aliases; emit assembly-requiring groups directly.
-		if (ProjectionMode::isSql($node)) {
-			foreach ($node->children as $child) {
-				self::appendNodeSelections($level, $child, $selections, grouped: true);
-			}
-
-			return;
-		}
-
-		if (! self::containsExpression($node)) {
+		// SQL leaves remain editable. Keep groups with only PHP computations intact.
+		if (! ProjectionMode::isSql($node) && ! self::containsExpression($node)) {
 			$selections[] = $node;
 
 			return;
 		}
 
-		foreach ($node->children as $name => $child) {
-			self::appendMixedObjectChild($level, $child, [$node->getPath(), $name], $selections);
+		foreach ($node->children as $child) {
+			self::appendNodeSelections($level, $child, $selections);
 		}
 	}
 
@@ -235,43 +226,9 @@ final class SchemaQueryBuilder
 		return false;
 	}
 
-	/**
-	 * @param non-empty-list<string> $segments
-	 * @param list<ValueExpressionInterface|AliasedExpression|ValueNodeInterface|AbstractRelationNode> $selections
-	 */
-	private static function appendMixedObjectChild(
-		SelectQuery|RelationRef $level,
-		ValueNodeInterface $child,
-		array $segments,
-		array &$selections,
-	): void {
-		if ($child instanceof ExpressionNode) {
-			$selections[] = self::reopenExpression($level, $child, grouped: true);
-
-			return;
-		}
-		if ($child instanceof FieldNode) {
-			if ($child->isPublic()) {
-				$selections[] = self::fieldNodeToSelection($level, $child, grouped: true);
-			}
-
-			return;
-		}
-		if ($child instanceof ObjectNode && self::containsExpression($child)) {
-			foreach ($child->children as $name => $grandChild) {
-				self::appendMixedObjectChild($level, $grandChild, [...$segments, $name], $selections);
-			}
-
-			return;
-		}
-
-		$selections[] = ObjectNode::wrap($segments, $child);
-	}
-
 	private static function reopenExpression(
 		SelectQuery|RelationRef $level,
 		ExpressionNode $node,
-		bool $grouped,
 	): AliasedExpression {
 		$path = $node->getPath();
 		$expression = $node->getExpression();
@@ -294,7 +251,7 @@ final class SchemaQueryBuilder
 			$expression = $expression->rebind($sources);
 		}
 
-		return $grouped ? AliasedExpression::grouped($expression, $path) : AliasedExpression::label($expression, $path);
+		return AliasedExpression::resolved($expression, $path);
 	}
 
 	/**
@@ -340,17 +297,11 @@ final class SchemaQueryBuilder
 	public static function fieldNodeToSelection(
 		SelectQuery|RelationRef $level,
 		FieldNode $field,
-		bool $grouped = false,
 	): FieldRef|AliasedExpression {
 		$fieldRef = self::schemaFieldRef($level, $field);
 		$path = $field->getPath();
 
-		return match (true) {
-			$grouped => AliasedExpression::grouped($fieldRef, $path),
-			$level instanceof RelationRef && $fieldRef->getSource() === $level && $path === $fieldRef->getName() => $fieldRef->as($path),
-			$path === $fieldRef->getSelectionKey() => $fieldRef,
-			default => AliasedExpression::label($fieldRef, $path),
-		};
+		return $path === $fieldRef->getSelectionKey() ? $fieldRef : AliasedExpression::resolved($fieldRef, $path);
 	}
 
 	/** @internal */

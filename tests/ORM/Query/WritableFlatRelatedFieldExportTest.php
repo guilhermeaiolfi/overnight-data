@@ -76,7 +76,7 @@ final class WritableFlatRelatedFieldExportTest extends TestCase
 
 	private function assertInternalSelectionsAreNotExported(SelectQuery $query, stdClass $user): void
 	{
-		self::assertFalse(property_exists($user, 'company.id'));
+		self::assertSame(['id', 'name'], array_keys(get_object_vars($user)));
 		self::assertCount(2, $query->getSelections()->getAll());
 	}
 

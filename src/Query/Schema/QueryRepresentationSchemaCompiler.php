@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Query\Schema;
 
 use InvalidArgumentException;
-use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\AliasedExpression;
@@ -34,8 +33,7 @@ use ON\Data\Schema\ValueNodeInterface;
  *
  * Keeps the selection lists editable. Origins supply structural keys before loaders
  * add strategy-specific requirements via {@see LoadBranch::requireFields()}.
- * Hidden source primary keys are Implicit
- * fields; non-root identities use a source-qualified path (`company.id`).
+ * Hidden source primary keys are private to the projection.
  */
 final class QueryRepresentationSchemaCompiler
 {
@@ -184,20 +182,17 @@ final class QueryRepresentationSchemaCompiler
 			}
 
 			$path = $selection->getSelectionKey();
-			$segments = $expression instanceof AliasedExpression && $expression->isPath()
-				? ArrayPathExpander::parseSegments($path)
-				: null;
 			$ref = $selection->getFieldRef();
 			// Manual joins have no record path. Their values are read-only expressions.
 			if ($ref !== null && ! $ref->getSource() instanceof Join) {
-				$this->insertField($schema, $this->fieldFromFieldRef($schema, $level, $ref, $path), $segments);
+				$this->insertField($schema, $this->fieldFromFieldRef($schema, $level, $ref, $path));
 
 				continue;
 			}
 
 			$value = $expression instanceof AliasedExpression ? $expression->getExpression() : $expression;
 			if ($value instanceof ValueExpressionInterface && $path !== '') {
-				$schema->insert(new ExpressionNode($path, $value, $level), $segments);
+				$schema->insert(new ExpressionNode($path, $value, $level));
 			}
 		}
 
@@ -224,20 +219,14 @@ final class QueryRepresentationSchemaCompiler
 		return $paths;
 	}
 
-	/** @param non-empty-list<string>|null $segments */
-	private function insertField(RepresentationSchema $schema, FieldNode $field, ?array $segments = null): void
+	private function insertField(RepresentationSchema $schema, FieldNode $field): void
 	{
-		if ($segments === null) {
-			$existing = $schema->getNodes(includeImplicit: true)[$field->getPath()] ?? null;
-			if ($existing instanceof FieldNode
-				&& $existing->getCollection() === $field->getCollection()
-				&& $existing->getSourcePath() === $field->getSourcePath()
-				&& $existing->getFieldName() === $field->getFieldName()) {
-				return;
-			}
+		$existing = $schema->getNodes(includeImplicit: true)[$field->getPath()] ?? null;
+		if ($existing instanceof FieldNode && $existing->sameBinding($field)) {
+			return;
 		}
 
-		$schema->insert($field, $segments);
+		$schema->insert($field);
 	}
 
 	private function fieldFromFieldRef(

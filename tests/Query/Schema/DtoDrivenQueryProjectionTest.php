@@ -50,7 +50,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 			array_keys(array_filter($schema->getNodes(), static fn ($node): bool => $node instanceof ValueNodeInterface)),
 		);
 		self::assertSame(
-			['company.id', 'company.country.id'],
+			['__company_id', '__company_country_id'],
 			array_keys($schema->getFields(public: false)),
 		);
 
@@ -69,7 +69,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		self::assertFalse($postsRelation->requiresQueryConstraints());
 		self::assertSame(['id', 'title', 'authorName'], array_keys($postsRelation->getRelatedSchema()->getNodes()));
 		self::assertSame(
-			['author.id'],
+			['__author_id'],
 			array_keys($postsRelation->getRelatedSchema()->getFields(public: false)),
 		);
 

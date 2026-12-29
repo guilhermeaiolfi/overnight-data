@@ -20,7 +20,7 @@ use ON\Data\Schema\DeferredRelationNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\RelationNode;
 
-/** @internal Apply relation contributions and relation-targeted aliases on a prepared copy before authorization and compilation. */
+/** @internal Route relation contributions, qualified fields and aliases on a prepared copy before authorization and compilation. */
 final class ProjectionAliases
 {
 	public static function needsRouting(SelectQuery|RelationRef $level): bool
@@ -154,6 +154,11 @@ final class ProjectionAliases
 	private static function targetsRelation(SelectQuery|RelationRef $level, SelectionItem $item): bool
 	{
 		$expression = $item->getExpression();
+		if ($expression instanceof FieldRef) {
+			$source = $expression->getSource();
+
+			return $source instanceof RelationRef && $source->isUnder($level);
+		}
 		if (! $expression instanceof AliasedExpression || $expression->kind() !== AliasKind::Path) {
 			return false;
 		}
@@ -175,8 +180,12 @@ final class ProjectionAliases
 	private static function routeItem(SelectQuery|RelationRef $target, SelectionItem $item): void
 	{
 		$level = $target;
-		$alias = $tail = $item->getSelectionKey();
+		$item->assertSource($target);
 		$field = $item->getFieldRef();
+		$expression = $item->getExpression();
+		$alias = $tail = $expression instanceof FieldRef
+			? implode('.', array_slice($expression->getPath(), count($target->getPath())))
+			: $item->getSelectionKey();
 		do {
 			[$name, $tail] = explode('.', $tail, 2);
 			$child = $level->findRelationRef($name) ?? $level->relation($name);

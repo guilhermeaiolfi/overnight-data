@@ -424,10 +424,11 @@ final class SqlQueryExecutionTest extends TestCase
 		$rows = $query->fetchAll();
 
 		self::assertSame([
-			['author.name' => 'Graph'],
-			['author.name' => 'Hello'],
-			['author.name' => 'World'],
+			['author' => ['name' => 'Graph']],
+			['author' => ['name' => 'Hello']],
+			['author' => ['name' => 'World']],
 		], $rows);
+		self::assertSame($rows, iterator_to_array($query->iterate(), false));
 	}
 
 	public function testNestedDerivedUsesCanonicalOutputColumnNames(): void
@@ -601,14 +602,14 @@ final class SqlQueryExecutionTest extends TestCase
 		$users = $this->database->query($this->registry->getCollection('users'));
 
 		$rows = $users
-			->select($users->id, $users->posts->title)
+			->select($users->id, $users->posts->title->as('postTitle'))
 			->orderBy($users->id->asc(), $users->posts->title->asc())
 			->fetchAll();
 
 		self::assertSame([
-			['id' => 1, 'posts.title' => 'Hello'],
-			['id' => 1, 'posts.title' => 'World'],
-			['id' => 2, 'posts.title' => 'Graph'],
+			['id' => 1, 'postTitle' => 'Hello'],
+			['id' => 1, 'postTitle' => 'World'],
+			['id' => 2, 'postTitle' => 'Graph'],
 		], $rows);
 	}
 
@@ -632,14 +633,14 @@ final class SqlQueryExecutionTest extends TestCase
 		$users = $this->database->query($this->registry->getCollection('users'));
 
 		$rows = $users
-			->select($users->posts->title)
+			->select($users->posts->title->as('postTitle'))
 			->where(x()->eq($users->posts->published, true))
 			->orderBy($users->posts->title->asc())
 			->fetchAll();
 
 		self::assertSame([
-			['posts.title' => 'Graph'],
-			['posts.title' => 'Hello'],
+			['postTitle' => 'Graph'],
+			['postTitle' => 'Hello'],
 		], $rows);
 	}
 

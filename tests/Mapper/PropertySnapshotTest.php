@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Mapper;
 
-use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\Hidden;
 use ON\Data\Mapper\Attribute\MapTo;
 use ON\Data\Mapper\ConversionGateway;
@@ -14,8 +13,6 @@ use ON\Data\Mapper\Mapping;
 use ON\Data\Mapper\MappingBranch;
 use ON\Data\Mapper\MappingOptions;
 use ON\Data\Mapper\PropertySnapshot;
-use ON\Data\Schema\ObjectSelection;
-use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 
@@ -35,13 +32,8 @@ final class PropertySnapshotTest extends TestCase
 		(new PropertySnapshot())->read($dto);
 	}
 
-	public function testOnlyDeclaredGroupsTraverseNestedProperties(): void
+	public function testDottedPathsTraverseMappedPropertiesAndRespectVisibility(): void
 	{
-		$definitions = new Definitions();
-		$definitions->collection('users')->primaryKey('id')
-			->field('id', 'int')->end()->field('name', 'string')->end()->field('email', 'string');
-		$users = $definitions->build()->getCollection('users');
-		$schema = new RepresentationSchema($users, [new ObjectSelection('info', 'name', 'email')]);
 		$info = new class () {
 			#[MapTo('name')]
 			public ?string $displayName = null;
@@ -49,16 +41,14 @@ final class PropertySnapshotTest extends TestCase
 			#[Hidden]
 			public string $email = 'private@example.test';
 		};
-		$dto = (object) ['info' => $info, 'info.name' => 'literal', 'info.email' => 'other'];
+		$dto = (object) ['info' => $info];
 		$reader = new PropertySnapshot();
 
-		self::assertSame('literal', $reader->read($dto)['info.name']);
-		$values = $reader->read($dto, $schema->getGroupedPaths());
+		$values = $reader->read($dto, ['info.name', 'info.email']);
 		self::assertArrayHasKey('info.name', $values);
 		self::assertNull($values['info.name']);
 		self::assertArrayNotHasKey('info.email', $values);
 		self::assertSame($info, $values['info']);
-		self::assertSame('literal', $dto->{'info.name'});
 	}
 
 	public function testShallowReadsKeepIdentityAndSnapshotEachObjectOncePerOperation(): void

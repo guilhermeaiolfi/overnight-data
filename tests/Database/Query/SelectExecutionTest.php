@@ -88,11 +88,22 @@ final class SelectExecutionTest extends TestCase
 		self::assertSame(['writer' => ['code' => 1, 'manager' => ['display' => 'GRACE']]], $query->fetchOne(10));
 	}
 
-	public function testAnAliasDoesNotChangeOtherFlatJoinColumns(): void
+	public function testRelationFieldsAndPresentationAliasesNestIndependently(): void
 	{
 		$query = $this->runtime()->query($this->registry->getCollection('posts'));
 		$query->select($query->author->name, $query->id->as('post.id'));
-		self::assertSame(['author.name' => 'ADA', 'post' => ['id' => 10]], $query->fetchOne(10));
+		self::assertSame(['post' => ['id' => 10], 'author' => ['name' => 'ADA']], $query->fetchOne(10));
+	}
+
+	public function testQualifiedDescendantsAreRelativeToTheirSelectionLevel(): void
+	{
+		$query = $this->runtime()->query($this->registry->getCollection('posts'));
+		$query->select('id', $query->author->manager->name);
+		$query->author->select('name', $query->author->manager->id);
+		self::assertSame([
+			'id' => 10,
+			'author' => ['name' => 'ADA', 'manager' => ['name' => 'GRACE', 'id' => 2]],
+		], $query->fetchOne(10));
 	}
 
 	public function testPresentationPathsHaveTheSameShapeWhenStreamedOrFetched(): void
@@ -188,7 +199,7 @@ final class SelectExecutionTest extends TestCase
 		self::assertSame([
 			'id' => 10,
 			'declared_name' => 'ADA',
-			'author.name' => 'ADA',
+			'author' => ['name' => 'ADA'],
 		], $query->fetchOne());
 	}
 
@@ -209,10 +220,10 @@ final class SelectExecutionTest extends TestCase
 			->orderBy($ranked->field('id')->asc());
 
 		self::assertSame([
-			['id' => 11, 'post.published' => 0, 'row.position' => 1],
-			['id' => 12, 'post.published' => 1, 'row.position' => 1],
+			['id' => 11, 'post' => ['published' => 0], 'row' => ['position' => 1]],
+			['id' => 12, 'post' => ['published' => 1], 'row' => ['position' => 1]],
 		], $query->fetchAll());
-		self::assertSame(['id' => 11, 'post.published' => 0, 'row.position' => 1], $query->fetchOne());
+		self::assertSame(['id' => 11, 'post' => ['published' => 0], 'row' => ['position' => 1]], $query->fetchOne());
 		self::assertNull($query->getLimit());
 		self::assertNull($query->limit(0)->fetchOne());
 	}

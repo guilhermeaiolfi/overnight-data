@@ -6,15 +6,12 @@ namespace Tests\ON\Data\ORM\Representation\Schema;
 
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\Query\Expression\AliasedExpression;
 use function ON\Data\Query\query;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Record\RelationCoverage;
-use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ExpressionNode;
-use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
 use PHPUnit\Framework\TestCase;
@@ -144,7 +141,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		self::assertSame(['company'], $schema->getField('name')->getSourcePath());
 
 		$companyIdPath = $this->implicitSourceFieldPath($schema, ['company'], 'id');
-		self::assertSame('company.id', $companyIdPath);
+		self::assertStringNotContainsString('.', $companyIdPath);
 		self::assertTrue($schema->getField($companyIdPath)->isImplicit());
 		self::assertCount(2, $query->getSelections()->getAll());
 		$companySource = $this->sourceAt($schema->getSources(), ['company']);
@@ -175,7 +172,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		$schemaQuery = query($users, fn (SelectQuery $query) => $query
 			->select($query->id, $query->company->name->as('name')));
 		$schema = $this->compiler->compile($schemaQuery);
-		self::assertSame('company.id', $this->implicitSourceFieldPath($schema, ['company'], 'id'));
+		self::assertStringNotContainsString('.', $this->implicitSourceFieldPath($schema, ['company'], 'id'));
 		self::assertCount(2, $schemaQuery->getSelections()->getAll());
 
 		$resultQuery = query($users, fn (SelectQuery $query) => $query
@@ -260,7 +257,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		self::assertSame(['manager'], $schema->getField('managerName')->getSourcePath());
 
 		self::assertCount(2, $query->getSelections()->getAll());
-		self::assertSame('manager.id', $this->implicitSourceFieldPath($schema, ['manager'], 'id'));
+		self::assertStringNotContainsString('.', $this->implicitSourceFieldPath($schema, ['manager'], 'id'));
 	}
 
 	public function testInternalIdentityFieldPathsDoNotCollideWithVisibleAliases(): void
@@ -268,16 +265,16 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		$registry = $this->makeRegistryWithCompany();
 		$users = $registry->getCollection('users');
 		$query = query($users, fn (SelectQuery $query) => $query
-			->select($query->company->name->as('company_name')));
+			->select($query->company->name->as('__company_id')));
 
 		$schema = $this->compiler->compile($query);
-
-		self::assertTrue($schema->hasField('company_name'));
-		self::assertTrue($schema->hasField('company.id'));
-		self::assertTrue($schema->getField('company.id')->isImplicit());
-		self::assertSame('id', $schema->getField('company.id')->getFieldName());
-		self::assertSame(['company'], $schema->getField('company.id')->getSourcePath());
-		self::assertSame('company.id', $this->implicitSourceFieldPath($schema, ['company'], 'id'));
+		$identity = $this->implicitSourceFieldPath($schema, ['company'], 'id');
+		self::assertNotSame('__company_id', $identity);
+		self::assertStringNotContainsString('.', $identity);
+		self::assertSame('name', $schema->getField('__company_id')->getFieldName());
+		self::assertTrue($schema->getField($identity)->isImplicit());
+		self::assertSame('id', $schema->getField($identity)->getFieldName());
+		self::assertSame(['company'], $schema->getField($identity)->getSourcePath());
 		self::assertCount(1, $query->getSelections()->getAll());
 	}
 
@@ -333,9 +330,10 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		self::assertSame(['author'], $postsSchema->getField('authorName')->getSourcePath());
 		self::assertSame('users', $postsSchema->getField('authorName')->getCollectionName());
 		self::assertTrue($postsSchema->getField('authorName')->shouldSkipWhenMissing());
-		self::assertTrue($postsSchema->hasField('author.id'));
-		self::assertTrue($postsSchema->getField('author.id')->isImplicit());
-		self::assertSame(['author'], $postsSchema->getField('author.id')->getSourcePath());
+		$authorId = $postsSchema->getSource(['author'])->getBinding('id');
+		self::assertTrue($authorId->isImplicit());
+		self::assertStringNotContainsString('.', $authorId->getPath());
+		self::assertSame(['author'], $authorId->getSourcePath());
 	}
 
 	public function testCompilesNestedAliasedExpressionsOnRelationLevel(): void
@@ -546,7 +544,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		self::assertTrue($postsSchema->hasField('user_id'));
 		self::assertTrue($postsSchema->hasField('x'));
 		self::assertSame(['company'], $postsSchema->getField('x')->getSourcePath());
-		self::assertSame('company.id', $this->implicitSourceFieldPath($postsSchema, ['company'], 'id'));
+		self::assertStringNotContainsString('.', $this->implicitSourceFieldPath($postsSchema, ['company'], 'id'));
 	}
 
 	public function testIgnoresUnsupportedExpressions(): void
@@ -758,51 +756,11 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		return $this->makeDefinitionsWithCompany()->build();
 	}
 
-	public function testGroupedDescendantAndLiteralDottedSelectionConflictInBothOrders(): void
+	public function testExplicitRootFieldIsDeduplicatedWithWildcard(): void
 	{
-		$registry = $this->makeRegistry();
-		$users = $registry->getCollection('users');
-
-		// Duplicate top-level flat selection continues to deduplicate cleanly.
-		$dedup = query($users, static fn (SelectQuery $query) => $query->select($query->all(), $query->name));
-		$dedupSchema = $this->compiler->compile($dedup);
-		self::assertTrue($dedupSchema->hasField('name'));
-
-		foreach ([true, false] as $groupedFirst) {
-			$query = query($users, static function (SelectQuery $query) use ($groupedFirst): void {
-				$grouped = new ObjectSelection('details', 'name');
-				$literal = AliasedExpression::label($query->name, 'details.name');
-				$query->select(...($groupedFirst ? [$grouped, $literal] : [$literal, $grouped]));
-			});
-
-			try {
-				$this->compiler->compile($query);
-				self::fail('Expected grouped/literal dotted conflict to throw InvalidSchemaException.');
-			} catch (InvalidSchemaException $error) {
-				self::assertStringContainsString('details.name', $error->getMessage());
-			}
-		}
-
-		$definitions = new Definitions();
-		$dotted = $definitions->collection('dotted_users')->primaryKey('id');
-		$dotted->field('id', 'int')->end();
-		$dotted->field('details.name', 'string')->end();
-		$dottedUsers = $definitions->build()->getCollection('dotted_users');
-
-		foreach ([true, false] as $groupedFirst) {
-			$query = query($dottedUsers, static function (SelectQuery $query) use ($groupedFirst): void {
-				$grouped = $query->field('details.name')->as('details.name');
-				$literal = $query->field('details.name');
-				$query->select(...($groupedFirst ? [$grouped, $literal] : [$literal, $grouped]));
-			});
-
-			try {
-				$this->compiler->compile($query);
-				self::fail('Expected grouped/literal dotted field conflict to throw InvalidSchemaException.');
-			} catch (InvalidSchemaException $error) {
-				self::assertStringContainsString('details.name', $error->getMessage());
-			}
-		}
+		$users = $this->makeRegistry()->getCollection('users');
+		$query = query($users, static fn (SelectQuery $query) => $query->select($query->all(), $query->name));
+		self::assertTrue($this->compiler->compile($query)->hasField('name'));
 	}
 
 	private function makeDefinitionsWithCompany(): Definitions
