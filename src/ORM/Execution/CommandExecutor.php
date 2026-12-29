@@ -304,7 +304,7 @@ final class CommandExecutor
 		$this->assertAgreements($col, $resolvedValues, $cmd->agreements());
 
 		$record = $cmd->record();
-		$identity = $updateIdentity ?? $record?->key()?->getValues() ?? [];
+		$identity = $updateIdentity ?? ($record !== null ? $this->attempt->provisionalKey($record)?->getValues() : null) ?? [];
 		foreach ($identity as $pkCol => $pkVal) {
 			if (array_key_exists($pkCol, $resolvedValues) && $resolvedValues[$pkCol] !== $pkVal) {
 				throw new LogicException(sprintf(

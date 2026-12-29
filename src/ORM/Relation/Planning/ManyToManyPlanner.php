@@ -9,6 +9,7 @@ use function array_diff_key;
 use function array_flip;
 use function array_key_exists;
 use function array_keys;
+use function array_map;
 use function array_replace;
 use function array_values;
 use function count;
@@ -42,6 +43,12 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 	{
 		if (! $relation instanceof M2MRelation) {
 			throw new RuntimeException('ManyToManyPlanner requires M2MRelation.');
+		}
+
+		$owner = $attempt->canonical($mutation->owner);
+		$targets = array_map($attempt->canonical(...), $mutation->targets);
+		if ($owner !== $mutation->owner || $targets !== $mutation->targets) {
+			$mutation = new RelationMutation($mutation->action, $owner, $targets, $mutation->payload, $mutation->source);
 		}
 
 		$realized = $mutation->contribution($relation);
@@ -109,7 +116,9 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		$target = $mutation->targets[0] ?? throw new RuntimeException('M2M unlink requires a target.');
 		[$joinMap] = $this->mergeEndpointRefs($relation, $mutation->owner, $target, $attempt, requireConfirmed: true);
 
-		$pivot = $realized instanceof RelationLink ? $realized->occurrence : null;
+		$pivot = $realized instanceof RelationLink && $realized->occurrence !== null
+			? $attempt->canonical($realized->occurrence)
+			: null;
 		if ($pivot !== null) {
 			$pivotKey = $attempt->provisionalKey($pivot);
 			if ($pivot->collection !== $through || $pivotKey === null || $attempt->findMatchingUnique($through, $pivotKey->getValues()) !== $pivot) {

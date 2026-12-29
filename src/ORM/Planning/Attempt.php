@@ -1271,7 +1271,9 @@ final class Attempt
 		$a = $this->resolvePendingValue($a);
 		$b = $this->resolvePendingValue($b);
 		if ($a instanceof ValueRef || $b instanceof ValueRef) {
-			return $a instanceof ValueRef && $b instanceof ValueRef && $a->equals($b);
+			return $a instanceof ValueRef && $b instanceof ValueRef
+				&& $a->fieldName() === $b->fieldName()
+				&& $this->canonical($a->record) === $this->canonical($b->record);
 		}
 
 		return $identity ? (is_int($a) || is_string($a)) && $a === $b : fieldValuesEqual($a, $b);
@@ -1297,7 +1299,8 @@ final class Attempt
 
 		for ($i = count($this->commands) - 1; $i >= 0; $i--) {
 			$cmd = $this->commands[$i];
-			if ($cmd->isFrozen() || $cmd->record() !== $record || ! $cmd->values->has($field)
+			$cmdRecord = $cmd->record();
+			if ($cmd->isFrozen() || $cmdRecord === null || $this->canonical($cmdRecord) !== $record || ! $cmd->values->has($field)
 				|| ($cmd->kind !== ChangeOperation::Create && $cmd->kind !== ChangeOperation::Update)) {
 				continue;
 			}

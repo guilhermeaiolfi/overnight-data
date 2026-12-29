@@ -237,7 +237,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 				return false;
 			}
 			if ($nextVal instanceof ValueRef) {
-				if ($nextVal->record !== $owner) {
+				if ($attempt->canonical($nextVal->record) !== $owner) {
 					$differsFromOwner = true;
 				}
 			} elseif ($nextVal !== $ownerVal) {

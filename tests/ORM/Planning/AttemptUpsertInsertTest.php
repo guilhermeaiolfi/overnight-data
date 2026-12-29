@@ -2054,6 +2054,152 @@ final class AttemptUpsertInsertTest extends TestCase
 		self::assertSame(RelationLoadKnowledge::Unknown, $store->coverage($itemsCol, ['owner_id'], [2]));
 	}
 
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testRequiredHasManyReplaceRejectsOmittedChildWhenReassignedToAliasedOwnerRef(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE owners (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE)');
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL)');
+		$db->sql("INSERT INTO owners (id, code) VALUES (1, 'o1')");
+		$db->sql('INSERT INTO posts (id, owner_id) VALUES (10, 1)');
+
+		$definitions = new Definitions();
+		$owners = $definitions->collection('owners')->primaryKey('id');
+		$owners->field('id', 'int')->autoIncrement(true);
+		$owners->field('code', 'string');
+		$owners->unique('code');
+		$owners->hasMany('posts', 'posts')->innerKey('id')->outerKey('owner_id')->nullable(false)->exclusive(false);
+		$posts = $definitions->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->field('owner_id', 'int');
+		$registry = $definitions->build();
+
+		$ownersCol = $registry->getCollection('owners');
+		$postsCol = $registry->getCollection('posts');
+		$session = new Session($db, $registry);
+		$owner = $session->load($ownersCol, ['id' => 1, 'code' => 'o1']);
+		$post = $session->load($postsCol, ['id' => 10, 'owner_id' => 1]);
+		$session->records()->markCoverage($postsCol, ['owner_id'], [1], RelationLoadKnowledge::Full);
+		$session->forCollection($ownersCol)->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning): void {
+			if ($change->operation === ChangeOperation::Create && ($record = $change->record()) !== null) {
+				$planning->primaryCommandFor($record)?->ignoreIfExists(true);
+			}
+		});
+		$scheduled = false;
+		$session->forCollection($ownersCol)->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($owner, $post, &$scheduled): void {
+			if (! $scheduled && $outcome->command->kind === ChangeOperation::Create && ($alias = $outcome->command->record()) !== null) {
+				$scheduled = true;
+				$after->schedule(ChangeSet::update($post)->set(['owner_id' => $alias->ref('id')]));
+				$rel = ChangeSet::relational($owner);
+				$rel->replace('posts', []);
+				$after->schedule($rel);
+			}
+		});
+
+		$session->create(['code' => 'o1'], $ownersCol);
+
+		try {
+			$session->flush();
+			self::fail('Expected required HasMany replace omitting reassigned-to-same-owner alias to throw.');
+		} catch (RuntimeException $e) {
+			self::assertStringContainsString('cannot replace targets by nulling foreign keys', $e->getMessage());
+		}
+		self::assertTrue($scheduled);
+		self::assertSame([['id' => 10, 'owner_id' => 1]], $db->fetchAll('SELECT id, owner_id FROM posts'));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testManyToManyUnlinkByOccurrenceAcceptsProvisionalPivotAlias(bool $preloadPivot): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE people (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE person_tag (id INTEGER PRIMARY KEY AUTOINCREMENT, person_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, UNIQUE(person_id, tag_id))');
+		$db->sql('INSERT INTO people VALUES (1)');
+		$db->sql('INSERT INTO tags VALUES (10)');
+		$db->sql('INSERT INTO person_tag (id, person_id, tag_id) VALUES (7, 1, 10)');
+
+		$definitions = new Definitions();
+		$people = $definitions->collection('people')->primaryKey('id');
+		$people->field('id', 'int');
+		$definitions->collection('tags')->primaryKey('id')->field('id', 'int');
+		$pivot = $definitions->collection('person_tag')->primaryKey('id');
+		$pivot->field('id', 'int')->autoIncrement(true);
+		$pivot->field('person_id', 'int');
+		$pivot->field('tag_id', 'int');
+		$pivot->unique(['person_id', 'tag_id']);
+		$people->manyToMany('tags', 'tags')->innerKey('id')->outerKey('id')
+			->through('person_tag')->innerKey('person_id')->outerKey('tag_id');
+		$registry = $definitions->build();
+
+		$peopleCol = $registry->getCollection('people');
+		$tagsCol = $registry->getCollection('tags');
+		$pivotCol = $registry->getCollection('person_tag');
+		$session = new Session($db, $registry);
+		$person = $session->load($peopleCol, ['id' => 1]);
+		$tag = $session->load($tagsCol, ['id' => 10]);
+		if ($preloadPivot) {
+			$session->load($pivotCol, ['id' => 7, 'person_id' => 1, 'tag_id' => 10]);
+		}
+		$session->forCollection($pivotCol)->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning): void {
+			if ($change->operation === ChangeOperation::Create && ($record = $change->record()) !== null) {
+				$planning->primaryCommandFor($record)?->ignoreIfExists(true);
+			}
+		});
+		$unlinked = false;
+		$session->forCollection($pivotCol)->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($person, $tag, &$unlinked): void {
+			if (! $unlinked && $outcome->command->kind === ChangeOperation::Create && ($alias = $outcome->command->record()) !== null) {
+				$unlinked = true;
+				$rel = ChangeSet::relational($person);
+				$rel->unlink('tags', $tag, occurrence: $alias);
+				$after->schedule($rel);
+			}
+		});
+
+		$session->create(['person_id' => 1, 'tag_id' => 10], $pivotCol);
+		self::assertTrue($session->flush());
+		self::assertTrue($unlinked);
+		self::assertSame([], $db->fetchAll('SELECT * FROM person_tag'));
+	}
+
+	public function testUpsertInsertCoalescingResolvesPendingUpdateTargetingAliasedRecord(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('name', 'string');
+		$items->unique('name');
+		$tags = $definitions->collection('tags')->primaryKey('id');
+		$tags->field('id', 'int')->autoIncrement(true);
+		$tags->field('item_name', 'string');
+		$tags->unique('item_name');
+		$registry = $definitions->build();
+
+		$itemsCol = $registry->getCollection('items');
+		$tagsCol = $registry->getCollection('tags');
+		$store = new RecordStore();
+		$canonical = $store->ingest($itemsCol, ['id' => 1, 'name' => 'old']);
+
+		$attempt = new Attempt(new DateTimeImmutable(), $store);
+		$alias = new Record($itemsCol);
+		$ignored = Command::fromChangeSet(ChangeSet::create($alias)->set(['name' => 'old']))->ignoreIfExists(true);
+		$ignored->freeze();
+		$attempt->recordOutcome(new Outcome($ignored, affectedRows: 0, matchedRows: 1, rows: [['id' => 1, 'name' => 'old']]));
+		self::assertSame($canonical, $attempt->canonical($alias));
+
+		$attempt->addCommand(Command::fromChangeSet(ChangeSet::update($alias)->set(['name' => 'new'])));
+
+		$cmdByRef = $attempt->upsertInsertCommand($tagsCol, ['item_name' => $alias->ref('name')]);
+		$cmdByNew = $attempt->upsertInsertCommand($tagsCol, ['item_name' => 'new']);
+		$cmdByOld = $attempt->upsertInsertCommand($tagsCol, ['item_name' => 'old']);
+
+		self::assertNotNull($cmdByRef);
+		self::assertSame($cmdByRef, $cmdByNew);
+		self::assertNotSame($cmdByRef, $cmdByOld);
+	}
+
 	private function pivotCollection(): CollectionInterface
 	{
 		$definitions = new Definitions();

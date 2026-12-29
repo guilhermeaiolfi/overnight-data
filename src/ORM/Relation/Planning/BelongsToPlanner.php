@@ -7,6 +7,7 @@ namespace ON\Data\ORM\Relation\Planning;
 use function array_fill_keys;
 use function array_key_exists;
 use function array_keys;
+use function array_map;
 use function count;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\RelationInterface;
@@ -27,6 +28,12 @@ final readonly class BelongsToPlanner implements RelationPlannerInterface
 	{
 		if (! $relation instanceof BelongsToRelation) {
 			throw new RuntimeException('BelongsToPlanner requires BelongsToRelation.');
+		}
+
+		$owner = $attempt->canonical($mutation->owner);
+		$targets = array_map($attempt->canonical(...), $mutation->targets);
+		if ($owner !== $mutation->owner || $targets !== $mutation->targets) {
+			$mutation = new RelationMutation($mutation->action, $owner, $targets, $mutation->payload, $mutation->source);
 		}
 
 		$fk = foreignKeyFieldMap($relation, onOwner: true);
