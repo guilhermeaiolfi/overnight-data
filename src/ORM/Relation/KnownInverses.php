@@ -7,6 +7,7 @@ namespace ON\Data\ORM\Relation;
 use function array_combine;
 use function array_diff;
 use function array_keys;
+use function array_map;
 use function array_values;
 use function count;
 use function in_array;
@@ -48,6 +49,7 @@ final class KnownInverses
 			if ($owner === null) {
 				continue;
 			}
+			$owner = $attempt->canonical($owner);
 			foreach ($change->relations() as $delta) {
 				$sources[spl_object_id($delta)] = $owner;
 				$explicit[spl_object_id($owner)][$delta->relation][] = $delta;
@@ -69,7 +71,7 @@ final class KnownInverses
 				}
 				foreach (self::inverseLinks($relation, $onOwner, $owner, $delta, $command, $attempt) as [$inverse, $name, $action, $target]) {
 					$ownerId = spl_object_id($inverse);
-					if (self::contains($explicit[$ownerId][$name] ?? [], $action, $target)) {
+					if (self::contains($explicit[$ownerId][$name] ?? [], $action, $target, $attempt)) {
 						continue;
 					}
 					$change = $observations[$ownerId] ??= ChangeSet::relational($inverse, Origin::Inferred);
@@ -114,6 +116,9 @@ final class KnownInverses
 				return;
 			}
 			$target = $delta instanceof RelationLink ? $delta->target : ($delta->targets[0] ?? null);
+			if ($target !== null) {
+				$target = $attempt->canonical($target);
+			}
 			$old = self::previousOwner($owner, $parents, $fk, $target, $attempt);
 			if ($delta instanceof RelationLink && $delta->action === 'unlink') {
 				if ($old !== null && $old !== $target) {
@@ -142,8 +147,9 @@ final class KnownInverses
 			// Replace coletivo só permite observar membros que a sessão já conhece.
 			$tuple = extractKeyTuple(array_values($fk), $attempt->fields($owner));
 			if ($delta instanceof RelationReplace && $tuple !== null && $belongsTo !== []) {
+				$keptTargets = array_map($attempt->canonical(...), $delta->targets);
 				foreach ($attempt->findBy($children, array_keys($fk), $tuple) as $member) {
-					if (! in_array($member, $delta->targets, true)) {
+					if (! in_array($member, $keptTargets, true)) {
 						foreach ($belongsTo as $name) {
 							yield [$member, $name, 'unlink', $owner];
 						}
@@ -153,6 +159,7 @@ final class KnownInverses
 
 			return;
 		}
+		$child = $attempt->canonical($child);
 
 		$old = self::previousOwner($child, $parents, $fk, $owner, $attempt);
 		if ($delta instanceof RelationLink && $delta->action === 'unlink') {
@@ -240,14 +247,14 @@ final class KnownInverses
 		}
 	}
 
-	private static function contains(array $deltas, string $action, Record $target): bool
+	private static function contains(array $deltas, string $action, Record $target, Attempt $attempt): bool
 	{
 		foreach ($deltas as $delta) {
 			if ($delta instanceof RelationLink) {
-				if ($delta->action === $action && $delta->target === $target) {
+				if ($delta->action === $action && $attempt->canonical($delta->target) === $target) {
 					return true;
 				}
-			} elseif (in_array($target, $delta->targets, true) === ($action === 'link')) {
+			} elseif (in_array($target, array_map($attempt->canonical(...), $delta->targets), true) === ($action === 'link')) {
 				return true;
 			}
 		}

@@ -13,7 +13,6 @@ use function array_keys;
 use function array_map;
 use function count;
 use function intdiv;
-use function is_array;
 use function is_int;
 use function is_string;
 use LogicException;
@@ -313,8 +312,10 @@ final class RecordPublication
 	public function findExistingByUniqueKey(CollectionInterface $col, array $resolved): ?array
 	{
 		$table = $col->getTable();
+		$pkCols = $this->storage->columns($col, collectionPrimaryKey($col));
+		$matched = null;
 		foreach ($col->getUniqueKeyColumns() as $uk) {
-			$select = $this->database->table($table)->select('*')->limit(1);
+			$select = $this->database->table($table)->select('*')->limit(2);
 			$complete = true;
 			foreach ($uk as $c) {
 				if (! array_key_exists($c, $resolved) || $resolved[$c] === null) {
@@ -327,13 +328,37 @@ final class RecordPublication
 			if (! $complete) {
 				continue;
 			}
-			$row = $select->fetchOne();
-			if (is_array($row)) {
-				return $row;
+			$rows = $select->fetchAll();
+			if (count($rows) > 1) {
+				throw new RuntimeException("Ignored INSERT on '{$col->getName()}' matched multiple existing rows for declared unique key.");
+			}
+			if ($rows === []) {
+				continue;
+			}
+			$row = $rows[0];
+			if ($matched === null) {
+				$matched = $row;
+
+				continue;
+			}
+			if ($pkCols !== []) {
+				$same = true;
+				foreach ($pkCols as $pkCol) {
+					if (! array_key_exists($pkCol, $matched) || ! array_key_exists($pkCol, $row) || $matched[$pkCol] !== $row[$pkCol]) {
+						$same = false;
+
+						break;
+					}
+				}
+			} else {
+				$same = $matched === $row;
+			}
+			if (! $same) {
+				throw new RuntimeException("Ignored INSERT on '{$col->getName()}' matched conflicting existing rows across declared unique keys.");
 			}
 		}
 
-		return null;
+		return $matched;
 	}
 
 	/**

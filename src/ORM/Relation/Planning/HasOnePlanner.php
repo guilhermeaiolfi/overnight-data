@@ -33,8 +33,8 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 			throw new RelationPersistenceException("HasOne relation '{$relation->getName()}' accepts at most one target.");
 		}
 
-		$owner = $mutation->owner;
-		$target = $mutation->targets[0] ?? null;
+		$owner = $attempt->canonical($mutation->owner);
+		$target = isset($mutation->targets[0]) ? $attempt->canonical($mutation->targets[0]) : null;
 		if ($target === null && $mutation->action !== 'replace') {
 			throw new RelationPersistenceException("HasOne relation '{$relation->getName()}' requires a target for {$mutation->action}.");
 		}

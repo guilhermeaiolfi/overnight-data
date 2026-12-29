@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Relation;
 
+use function array_map;
 use function array_slice;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Hook\HookRegistry;
@@ -83,6 +84,7 @@ final class RelationDispatcher
 				if ($owner === null) {
 					continue;
 				}
+				$owner = $attempt->canonical($owner);
 				foreach ($change->relations() as $delta) {
 					$matches = match ($phase) {
 						'unlink' => $delta instanceof RelationLink && $delta->action === 'unlink',
@@ -98,9 +100,9 @@ final class RelationDispatcher
 					}
 					$rel = $owner->collection->getRelation($delta->relation);
 					$mutation = match (true) {
-						$delta instanceof RelationReplace => RelationMutation::replace($owner, $delta->targets, $delta),
-						$delta->action === 'link' => RelationMutation::link($owner, $delta->target, source: $delta),
-						default => RelationMutation::unlink($owner, $delta->target, $delta),
+						$delta instanceof RelationReplace => RelationMutation::replace($owner, array_map($attempt->canonical(...), $delta->targets), $delta),
+						$delta->action === 'link' => RelationMutation::link($owner, $attempt->canonical($delta->target), source: $delta),
+						default => RelationMutation::unlink($owner, $attempt->canonical($delta->target), $delta),
 					};
 
 					if ($delta instanceof RelationReplace && $delta->submissionPhase !== null) {
@@ -135,6 +137,12 @@ final class RelationDispatcher
 				$relation->getName(),
 				$relation::class,
 			));
+
+		$owner = $attempt->canonical($mutation->owner);
+		$targets = array_map($attempt->canonical(...), $mutation->targets);
+		if ($owner !== $mutation->owner || $targets !== $mutation->targets) {
+			$mutation = new RelationMutation($mutation->action, $owner, $targets, $mutation->payload, $mutation->source);
+		}
 
 		$planner->plan($relation, $mutation, $attempt);
 	}

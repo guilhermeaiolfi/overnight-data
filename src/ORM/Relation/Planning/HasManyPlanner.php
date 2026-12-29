@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Relation\Planning;
 
 use function array_key_exists;
 use function array_keys;
+use function array_map;
 use function array_values;
 use function count;
 use function in_array;
@@ -45,6 +46,12 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$realized = $mutation->contribution($relation);
 		$exclusive = $relation->isExclusive();
 		$nullable = $relation->isNullable();
+
+		$owner = $attempt->canonical($mutation->owner);
+		$targets = array_map($attempt->canonical(...), $mutation->targets);
+		if ($owner !== $mutation->owner || $targets !== $mutation->targets) {
+			$mutation = new RelationMutation($mutation->action, $owner, $targets, $mutation->payload, $mutation->source);
+		}
 
 		if ($mutation->action === 'replace') {
 			$this->planReplace($relation, $mutation, $fk, $exclusive, $nullable, $realized, $attempt);

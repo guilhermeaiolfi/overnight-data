@@ -1866,6 +1866,194 @@ final class AttemptUpsertInsertTest extends TestCase
 		self::assertSame([$itemRec], $observed['confirmed']);
 	}
 
+	#[RequiresPhpExtension('pdo_sqlite')]
+	#[TestWith([true, false])]
+	#[TestWith([true, true])]
+	#[TestWith([false, false])]
+	#[TestWith([false, true])]
+	public function testIgnoredInsertRejectsAmbiguousMatchesAcrossDeclaredUniqueKeys(bool $codeFirst, bool $preload): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, slug TEXT NOT NULL UNIQUE)');
+		$db->sql("INSERT INTO items (id, code, slug) VALUES (1, 'A', 'one'), (2, 'B', 'two')");
+
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int')->autoIncrement(true);
+		$items->field('code', 'string');
+		$items->field('slug', 'string');
+		foreach ($codeFirst ? ['code', 'slug'] : ['slug', 'code'] as $uniqueField) {
+			$items->unique($uniqueField);
+		}
+		$registry = $definitions->build();
+
+		$itemsCol = $registry->getCollection('items');
+		$session = new Session($db, $registry);
+		if ($preload) {
+			$session->load($itemsCol, ['id' => 1, 'code' => 'A', 'slug' => 'one']);
+			$session->load($itemsCol, ['id' => 2, 'code' => 'B', 'slug' => 'two']);
+		}
+		$session->forCollection($itemsCol)->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning): void {
+			if ($change->operation === ChangeOperation::Create && ($record = $change->record()) !== null) {
+				$planning->primaryCommandFor($record)?->ignoreIfExists(true);
+			}
+		});
+
+		$dto = (object) ['id' => null, 'code' => 'A', 'slug' => 'two'];
+		$session->create($dto, $itemsCol);
+
+		try {
+			$session->flush();
+			self::fail('Expected ambiguous ignored INSERT to throw RuntimeException.');
+		} catch (RuntimeException $e) {
+			self::assertStringContainsString('conflicting existing rows', $e->getMessage());
+		}
+		self::assertSame([
+			['id' => 1, 'code' => 'A', 'slug' => 'one'],
+			['id' => 2, 'code' => 'B', 'slug' => 'two'],
+		], $db->fetchAll('SELECT id, code, slug FROM items ORDER BY id'));
+
+		$okSession = new Session($db, $registry);
+		if ($preload) {
+			$okSession->load($itemsCol, ['id' => 1, 'code' => 'A', 'slug' => 'one']);
+			$okSession->load($itemsCol, ['id' => 2, 'code' => 'B', 'slug' => 'two']);
+		}
+		$okSession->forCollection($itemsCol)->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning): void {
+			if ($change->operation === ChangeOperation::Create && ($record = $change->record()) !== null) {
+				$planning->primaryCommandFor($record)?->ignoreIfExists(true);
+			}
+		});
+		$intent = $okSession->create((object) ['id' => null, 'code' => 'A', 'slug' => 'one'], $itemsCol);
+		self::assertTrue($okSession->flush());
+		self::assertSame(['id' => 1], $intent->key()->getValues());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testScheduledRelationPlannersResolveProvisionalAliasesFromAfterHook(): void
+	{
+		// HasOne unlink using provisional ignored-insert record from ExecutionHook::After.
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE users (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER UNIQUE, bio TEXT NOT NULL UNIQUE)');
+		$db->sql('INSERT INTO users VALUES (1)');
+		$db->sql("INSERT INTO profiles VALUES (10, 1, 'old')");
+
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id');
+		$users->field('id', 'int');
+		$users->hasOne('profile', 'profiles')->innerKey('id')->outerKey('user_id')->nullable(true);
+		$profiles = $definitions->collection('profiles')->primaryKey('id');
+		$profiles->field('id', 'int')->autoIncrement(true);
+		$profiles->field('user_id', 'int')->nullable(true);
+		$profiles->field('bio', 'string');
+		$profiles->unique('user_id');
+		$profiles->unique('bio');
+		$registry = $definitions->build();
+
+		$usersCol = $registry->getCollection('users');
+		$profilesCol = $registry->getCollection('profiles');
+		$session = new Session($db, $registry);
+		$user = $session->load($usersCol, ['id' => 1]);
+		$session->load($profilesCol, ['id' => 10, 'user_id' => 1, 'bio' => 'old']);
+		$session->records()->markCoverage($profilesCol, ['user_id'], [1], RelationLoadKnowledge::Full);
+		$session->forCollection($profilesCol)->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning): void {
+			if ($change->operation === ChangeOperation::Create && ($record = $change->record()) !== null) {
+				$planning->primaryCommandFor($record)?->ignoreIfExists(true);
+			}
+		});
+		$unlinked = false;
+		$session->forCollection($profilesCol)->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($user, &$unlinked): void {
+			if (! $unlinked && $outcome->command->kind === ChangeOperation::Create && ($record = $outcome->command->record()) !== null) {
+				$unlinked = true;
+				$change = ChangeSet::relational($user);
+				$change->unlink('profile', $record);
+				$after->schedule($change);
+			}
+		});
+		$session->create(['user_id' => 1, 'bio' => 'old'], $profilesCol);
+		self::assertTrue($session->flush());
+		self::assertTrue($unlinked);
+		self::assertSame([['id' => 10, 'user_id' => null, 'bio' => 'old']], $db->fetchAll('SELECT id, user_id, bio FROM profiles'));
+
+		// Required non-exclusive HasMany replace retaining the provisional alias.
+		$db2 = Database::sqliteMemory();
+		$db2->sql('CREATE TABLE owners (id INTEGER PRIMARY KEY)');
+		$db2->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, slug TEXT NOT NULL UNIQUE)');
+		$db2->sql('INSERT INTO owners VALUES (1)');
+		$db2->sql("INSERT INTO posts VALUES (10, 1, 'alpha')");
+
+		$defs2 = new Definitions();
+		$owners = $defs2->collection('owners')->primaryKey('id');
+		$owners->field('id', 'int');
+		$owners->hasMany('posts', 'posts')->innerKey('id')->outerKey('owner_id')->nullable(false)->exclusive(false);
+		$posts = $defs2->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int')->autoIncrement(true);
+		$posts->field('owner_id', 'int');
+		$posts->field('slug', 'string');
+		$posts->unique('slug');
+		$reg2 = $defs2->build();
+
+		$ownersCol = $reg2->getCollection('owners');
+		$postsCol = $reg2->getCollection('posts');
+		$session2 = new Session($db2, $reg2);
+		$owner = $session2->load($ownersCol, ['id' => 1]);
+		$session2->load($postsCol, ['id' => 10, 'owner_id' => 1, 'slug' => 'alpha']);
+		$session2->records()->markCoverage($postsCol, ['owner_id'], [1], RelationLoadKnowledge::Full);
+		$session2->forCollection($postsCol)->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning): void {
+			if ($change->operation === ChangeOperation::Create && ($record = $change->record()) !== null) {
+				$planning->primaryCommandFor($record)?->ignoreIfExists(true);
+			}
+		});
+		$replaced = false;
+		$session2->forCollection($postsCol)->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($owner, &$replaced): void {
+			if (! $replaced && $outcome->command->kind === ChangeOperation::Create && ($record = $outcome->command->record()) !== null) {
+				$replaced = true;
+				$change = ChangeSet::relational($owner);
+				$change->replace('posts', [$record]);
+				$after->schedule($change);
+			}
+		});
+		$session2->create(['owner_id' => 1, 'slug' => 'alpha'], $postsCol);
+		self::assertTrue($session2->flush());
+		self::assertTrue($replaced);
+		self::assertSame([['id' => 10, 'owner_id' => 1, 'slug' => 'alpha']], $db2->fetchAll('SELECT id, owner_id, slug FROM posts'));
+		self::assertSame(RelationLoadKnowledge::Full, $session2->records()->coverage($postsCol, ['owner_id'], [1]));
+	}
+
+	public function testRemovingUnrelatedOwnerDoesNotInvalidatePendingCoverageEffectOffset(): void
+	{
+		$definitions = new Definitions();
+		$owners = $definitions->collection('owners')->primaryKey('id');
+		$owners->field('id', 'int');
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('owner_id', 'int');
+		$registry = $definitions->build();
+
+		$ownersCol = $registry->getCollection('owners');
+		$itemsCol = $registry->getCollection('items');
+		$store = new RecordStore();
+		$ownerA = $store->ingest($ownersCol, ['id' => 1]);
+		$ownerB = $store->ingest($ownersCol, ['id' => 2]);
+		$childB = $store->ingest($itemsCol, ['id' => 20, 'owner_id' => 2]);
+
+		$attempt = new Attempt(new DateTimeImmutable(), $store);
+		$attempt->markCoverageOnCommit($itemsCol, ['owner_id'], [1], RelationLoadKnowledge::Full, owner: $ownerA);
+		$attempt->completeRound();
+
+		$attempt->markCoverageOnCommit($itemsCol, ['owner_id'], [2], RelationLoadKnowledge::Full, owner: $ownerB);
+		$attempt->stageRemoval($childB, 'evict');
+		$attempt->stageRemoval($ownerA, 'remove');
+		$attempt->completeRound();
+
+		self::assertSame(RelationLoadKnowledge::Unknown, $attempt->coverage($itemsCol, ['owner_id'], [2]));
+
+		$publication = new RecordPublication(Database::sqliteMemory(), $attempt, new StorageValues(ConversionGateway::createDefault()));
+		$publication->publish();
+
+		self::assertSame(RelationLoadKnowledge::Unknown, $store->coverage($itemsCol, ['owner_id'], [2]));
+	}
+
 	private function pivotCollection(): CollectionInterface
 	{
 		$definitions = new Definitions();

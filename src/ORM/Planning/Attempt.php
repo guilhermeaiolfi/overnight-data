@@ -73,7 +73,7 @@ final class Attempt
 	private array $aliases = [];
 
 	/**
-	 * @var list<
+	 * @var array<int,
 	 *     array{type: 'ingest', record: Record, values: array<string, mixed>}
 	 *     |array{type: 'remove', record: Record}
 	 *     |array{type: 'evict', record: Record, fields: array<string, mixed>, confirmed: array<string, mixed>}
@@ -84,6 +84,8 @@ final class Attempt
 	 * >
 	 */
 	private array $effects = [];
+
+	private int $nextEffectSeq = 0;
 
 	/** @var array<int, true> Records whose planned writes assume a newly inserted row. */
 	private array $mustInsert = [];
@@ -119,6 +121,8 @@ final class Attempt
 
 	public function addUnlinkCommand(Command $command, Record $owner, string $name, Record $target): void
 	{
+		$owner = $this->canonical($owner);
+		$target = $this->canonical($target);
 		$this->addCommand($command);
 		$this->unlinkCommands[spl_object_id($command)] = [$owner, $name, $target];
 		$this->unlinksByEndpoint[spl_object_id($owner)][$name][spl_object_id($target)] = $command;
@@ -126,6 +130,8 @@ final class Attempt
 
 	public function unlinkCommandFor(Record $owner, string $name, Record $target): ?Command
 	{
+		$owner = $this->canonical($owner);
+		$target = $this->canonical($target);
 		$command = $this->unlinksByEndpoint[spl_object_id($owner)][$name][spl_object_id($target)] ?? null;
 
 		return $command !== null && ! $command->isFrozen() ? $command : null;
@@ -139,7 +145,7 @@ final class Attempt
 			$link = $this->unlinkCommands[spl_object_id($outcome->command)] ?? null;
 			if ($link !== null && $outcome->applied()) {
 				[$owner, $name, $target] = $link;
-				$removed[spl_object_id($owner)][$name][spl_object_id($target)] = true;
+				$removed[spl_object_id($this->canonical($owner))][$name][spl_object_id($this->canonical($target))] = true;
 			}
 		}
 
@@ -394,7 +400,7 @@ final class Attempt
 			'values' => $values,
 			'coverage' => $coverage,
 			'after' => $afterCommands,
-			'effectStart' => count($this->effects),
+			'effectStart' => $this->nextEffectSeq,
 			'owner' => $owner,
 		];
 	}
@@ -421,7 +427,7 @@ final class Attempt
 			return;
 		}
 		$remaining = [];
-		$effectCount = count($this->effects);
+		$effectEnd = $this->nextEffectSeq;
 		foreach ($this->roundCoverageMarks as $mark) {
 			if ($executed !== null) {
 				foreach ($mark['after'] as $dep) {
@@ -450,8 +456,13 @@ final class Attempt
 				$resolved[] = $v;
 			}
 			$encoded = RecordStore::encodeTuple($resolved);
-			for ($i = $mark['effectStart']; $i < $effectCount; $i++) {
-				$effect = $this->effects[$i];
+			foreach ($this->effects as $seq => $effect) {
+				if ($seq < $mark['effectStart']) {
+					continue;
+				}
+				if ($seq >= $effectEnd) {
+					break;
+				}
 				if ($effect['type'] === 'evict' && $effect['record']->collection === $mark['collection']) {
 					foreach ([$effect['fields'], $effect['confirmed']] as $candidateFields) {
 						$tuple = extractKeyTuple($mark['columns'], $candidateFields);
@@ -461,7 +472,7 @@ final class Attempt
 					}
 				}
 			}
-			$this->effects[] = [
+			$this->effects[$this->nextEffectSeq++] = [
 				'type' => 'mark_coverage',
 				'col' => $mark['collection'],
 				'sliceCols' => $mark['columns'],
@@ -477,7 +488,7 @@ final class Attempt
 	public function invalidateFields(CollectionInterface $collection, array $fields): void
 	{
 		if ($fields !== []) {
-			$this->effects[] = ['type' => 'invalidate_fields', 'col' => $collection, 'fields' => $fields];
+			$this->effects[$this->nextEffectSeq++] = ['type' => 'invalidate_fields', 'col' => $collection, 'fields' => $fields];
 		}
 	}
 
@@ -695,7 +706,7 @@ final class Attempt
 
 		$rec = $replacement->record();
 		if ($rec !== null) {
-			$this->primaryCommands[spl_object_id($rec)] = $replacement;
+			$this->primaryCommands[spl_object_id($this->canonical($rec))] = $replacement;
 		}
 		$this->participate($replacement->collection());
 		$this->replacedStrategies[$srcOid] = true;
@@ -733,11 +744,13 @@ final class Attempt
 	/** Devolve o Command primário de $record nesta tentativa se existir. */
 	public function primaryCommandFor(Record $record): ?Command
 	{
-		if ($this->planningPrimary?->record() === $record) {
+		$target = $this->canonical($record);
+		if ($this->planningPrimary !== null && ($planningRecord = $this->planningPrimary->record()) !== null
+			&& $this->canonical($planningRecord) === $target) {
 			return $this->planningPrimary;
 		}
 
-		return $this->primaryCommands[spl_object_id($record)] ?? null;
+		return $this->primaryCommands[spl_object_id($target)] ?? null;
 	}
 
 	/** @internal A later replacement must write its own link after intervening mutations. */
@@ -764,7 +777,7 @@ final class Attempt
 		$this->participate($command->collection());
 		$rec = $command->record();
 		if ($rec !== null) {
-			$oid = spl_object_id($rec);
+			$oid = spl_object_id($this->canonical($rec));
 			if (! isset($this->primaryCommands[$oid]) || $this->primaryCommands[$oid]->isFrozen()) {
 				$this->primaryCommands[$oid] = $command;
 			}
@@ -795,21 +808,23 @@ final class Attempt
 	/** @internal Inclui CREATEs congelados enquanto a rodada ainda está em preparação. */
 	public function hasPendingCreate(Record $record): bool
 	{
-		return ($this->pendingCreates[spl_object_id($record)] ?? 0) > 0;
+		return ($this->pendingCreates[spl_object_id($this->canonical($record))] ?? 0) > 0;
 	}
 
 	/** @internal True when an open-round Create for $record is guaranteed to insert a new row. */
 	public function expectsNewInsert(Record $record): bool
 	{
-		if (! $this->hasPendingCreate($record)) {
+		$target = $this->canonical($record);
+		if (! $this->hasPendingCreate($target)) {
 			return false;
 		}
 		foreach ($this->commands as $cmd) {
-			if (! $cmd->isFrozen() && $cmd->kind === ChangeOperation::Create && $cmd->record() === $record) {
+			$cmdRecord = $cmd->record();
+			if (! $cmd->isFrozen() && $cmd->kind === ChangeOperation::Create && $cmdRecord !== null && $this->canonical($cmdRecord) === $target) {
 				if ($cmd->ignoresIfExists()) {
 					return false;
 				}
-				$this->mustInsert[spl_object_id($record)] = true;
+				$this->mustInsert[spl_object_id($cmdRecord)] = true;
 
 				return true;
 			}
@@ -821,7 +836,7 @@ final class Attempt
 	private function adjustPendingCreates(Command $command, int $delta): void
 	{
 		if ($command->kind === ChangeOperation::Create && ($record = $command->record()) !== null) {
-			$id = spl_object_id($record);
+			$id = spl_object_id($this->canonical($record));
 			$this->pendingCreates[$id] = ($this->pendingCreates[$id] ?? 0) + $delta;
 		}
 	}
@@ -1008,11 +1023,12 @@ final class Attempt
 			'masked' => [],
 			'state' => $type === 'remove' ? 'removed' : 'evicted',
 		];
-		$this->effects[] = $effect;
-		$this->effects = array_values(array_filter(
-			$this->effects,
-			static fn (array $item): bool => $item['type'] !== 'mark_coverage' || ! in_array($target, $item['refs'], true),
-		));
+		$this->effects[$this->nextEffectSeq++] = $effect;
+		foreach ($this->effects as $seq => $item) {
+			if ($item['type'] === 'mark_coverage' && in_array($target, $item['refs'], true)) {
+				unset($this->effects[$seq]);
+			}
+		}
 		$this->roundCoverageMarks = array_values(array_filter(
 			$this->roundCoverageMarks,
 			function (array $mark) use ($target): bool {
@@ -1033,19 +1049,19 @@ final class Attempt
 	/** @internal */
 	public function invalidateCollection(CollectionInterface $collection): void
 	{
-		$this->effects[] = ['type' => 'invalidate_collection', 'col' => $collection];
+		$this->effects[$this->nextEffectSeq++] = ['type' => 'invalidate_collection', 'col' => $collection];
 	}
 
 	/** @internal @param list<string> $columns @param list<int|string> $values */
 	public function invalidateSlice(CollectionInterface $collection, array $columns, array $values): void
 	{
-		$this->effects[] = ['type' => 'invalidate_slice', 'col' => $collection, 'sliceCols' => $columns, 'sliceVals' => $values];
+		$this->effects[$this->nextEffectSeq++] = ['type' => 'invalidate_slice', 'col' => $collection, 'sliceCols' => $columns, 'sliceVals' => $values];
 	}
 
 	/** @internal @return list<array{type: 'ingest', record: Record, values: array<string, mixed>}|array{type: 'remove', record: Record}|array{type: 'evict', record: Record, fields: array<string, mixed>, confirmed: array<string, mixed>}|array{type: 'invalidate_collection', col: CollectionInterface}|array{type: 'invalidate_slice', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>}|array{type: 'invalidate_fields', col: CollectionInterface, fields: list<string>}|array{type: 'mark_coverage', col: CollectionInterface, sliceCols: list<string>, sliceVals: list<int|string>, coverage: RelationCoverage, refs: list<Record>}> */
 	public function stagedEffects(): array
 	{
-		return $this->effects;
+		return array_values($this->effects);
 	}
 
 	/** @internal @return array<int, Record> Provisional record object ID => canonical record. */
@@ -1060,6 +1076,7 @@ final class Attempt
 		$this->changes = [];
 		$this->aliases = [];
 		$this->effects = [];
+		$this->nextEffectSeq = 0;
 		$this->roundCoverageMarks = [];
 		$this->mustInsert = [];
 	}
@@ -1101,9 +1118,14 @@ final class Attempt
 		return $entry['observed'][$field];
 	}
 
-	private function canonical(Record $record): Record
+	/** Resolves a provisional ignored-insert record to its canonical record in this attempt. */
+	public function canonical(Record $record): Record
 	{
-		return $this->aliases[spl_object_id($record)] ?? $record;
+		while (isset($this->aliases[spl_object_id($record)])) {
+			$record = $this->aliases[spl_object_id($record)];
+		}
+
+		return $record;
 	}
 
 	/**
@@ -1139,7 +1161,7 @@ final class Attempt
 			'masked' => array_diff_key(($alive ? $previous['masked'] : []) + $masked, $values),
 			'state' => $created || ($alive && $previous['state'] === 'created') ? 'created' : 'updated',
 		];
-		$this->effects[] = ['type' => 'ingest', 'record' => $record, 'values' => $values];
+		$this->effects[$this->nextEffectSeq++] = ['type' => 'ingest', 'record' => $record, 'values' => $values];
 	}
 
 	/** @return array{0: array<string, mixed>, 1: array<string, true>} */
