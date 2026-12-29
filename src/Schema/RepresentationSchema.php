@@ -4,7 +4,16 @@ declare(strict_types=1);
 
 namespace ON\Data\Schema;
 
+use function array_key_exists;
+use function array_key_last;
+use function array_pop;
+use function array_slice;
+use function count;
+use function explode;
+use function implode;
 use InvalidArgumentException;
+use function is_array;
+use function is_string;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\RelationInterface;
@@ -12,6 +21,9 @@ use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Support\ValueComparison;
+use function spl_object_id;
+use function sprintf;
+use function str_contains;
 
 /**
  * Path + persistence provenance graph for one representation shape: a root
@@ -20,14 +32,9 @@ use ON\Data\Support\ValueComparison;
  * Nested relations and flat `sourcePath` fields live on the same graph.
  * Attach binds {@see getSources()} then walks {@see getRelations()}.
  *
- * Query assemble uses {@see getPublicScalarPaths()} as the path spine when a
- * fetch schema is compiled for row assemble (Public fields + expressions;
- * Implicit paths excluded).
- *
  * Durable model compiled from queries or built manually; consumed by Session
- * sync/adoption and by Query assemble. Lives outside ORM so Query assemble can
- * depend on it without importing ORM (fetch still uses LoadBranch; selections
- * stay on SelectionList).
+ * sync/adoption and by Query execution. Lives outside ORM so Query can depend
+ * on it without importing ORM.
  */
 final class RepresentationSchema implements RepresentationNodeInterface
 {
@@ -35,37 +42,14 @@ final class RepresentationSchema implements RepresentationNodeInterface
 	private const SEALED = 1;
 	private const RESOLVED = 2;
 
-	/** @var array<string, RepresentationNodeInterface|array<string, mixed>> Top-level nodes and open presentation groups. */
-	private array $nodes = [];
+	/** @var array<string, RepresentationNodeInterface|array<string, mixed>>|null Open tree containing non-ObjectNode leaves and nested group arrays. */
+	private ?array $openTree = [];
+	/** @var array<string, ObjectNode> Previously compiled groups eligible for identity reuse while open. */
+	private array $reusableObjects = [];
+	private ?RepresentationIndex $index = null;
 	private int $state = self::OPEN;
-	/** @var array<string, RepresentationNodeInterface>|null */
-	private ?array $bindings = null;
-	/** @var array<string, non-empty-list<string>>|null */
-	private ?array $groupedPaths = null;
-	/** @var list<array{string, ?non-empty-list<string>, bool}>|null Ordered public value placements: [path, groupedSegments, isObject]. */
-	private ?array $publicPlacements = null;
-	/** @var list<ComputedNode>|null */
-	private ?array $computedNodes = null;
 	/** @var list<RepresentationSource>|null */
 	private ?array $sourcesCache = null;
-
-	/** @var array<string, array{int|string, string}>|null */
-	private ?array $fieldBindings = null;
-
-	/** @return array<string, array{int|string, string}> Public path to structural source and logical field. */
-	public function fieldBindings(): array
-	{
-		if ($this->fieldBindings === null) {
-			$this->fieldBindings = [];
-			foreach ($this->getBindings() as $path => $node) {
-				if ($node instanceof FieldNode && $node->isPublic()) {
-					$this->fieldBindings[$path] = [$node->getSourcePathKey(), $node->getFieldName()];
-				}
-			}
-		}
-
-		return $this->fieldBindings;
-	}
 	private bool $readOnly = false;
 	/** @var list<string> */
 	private readonly array $representedPath;
@@ -109,10 +93,11 @@ final class RepresentationSchema implements RepresentationNodeInterface
 	private function bindChildren(array $children): void
 	{
 		$context = new SelectionContext($this->collection, $this->origin);
+		$nodes = [];
 		foreach ($children as $key => $selection) {
 			$as = is_string($key) ? $key : null;
 			if (is_string($selection) || $selection instanceof FieldInterface) {
-				$this->insert($context->field($selection, $as));
+				$nodes[] = $context->field($selection, $as);
 
 				continue;
 			}
@@ -123,26 +108,34 @@ final class RepresentationSchema implements RepresentationNodeInterface
 			if (! $selection instanceof SelectionInterface) {
 				throw new InvalidSchemaException("Expected a logical field, relation or selection at '{$key}'.");
 			}
-			$this->addSelection($selection, $as);
+			$itemContext = $as === null ? $context : new SelectionContext($this->collection, $this->origin, as: $as);
+			foreach ($itemContext->compileSelection($selection) as $node) {
+				$nodes[] = $node;
+			}
+		}
+		if ($nodes !== []) {
+			$this->insertAll($nodes);
 		}
 		$this->finishProjection();
 	}
 
-	/** Resolve a selection request in this schema's context and attach its validated nodes. */
+	/** Resolve a selection request in this schema's context and attach its validated nodes atomically. */
 	public function addSelection(SelectionInterface $selection, ?string $path = null): void
 	{
 		$this->assertMutable();
 		$context = new SelectionContext($this->collection, $this->origin, as: $path);
-		foreach ($context->compileSelection($selection) as $node) {
-			$this->insert($node);
-		}
+		$this->insertAll($context->compileSelection($selection));
 	}
 
 	public static function forPrimaryKey(CollectionInterface $collection): self
 	{
 		$schema = new self($collection);
+		$fields = [];
 		foreach ($collection->getPrimaryKey() as $fieldName) {
-			$schema->insert(new FieldNode($fieldName, $collection, $fieldName));
+			$fields[] = new FieldNode($fieldName, $collection, $fieldName);
+		}
+		if ($fields !== []) {
+			$schema->insertAll($fields);
 		}
 
 		return $schema;
@@ -180,20 +173,23 @@ final class RepresentationSchema implements RepresentationNodeInterface
 				continue;
 			}
 			$visited[$id] = true;
-			if ($schema->getDeferredRelations() !== []) {
-				throw new InvalidSchemaException('Read-only representation schemas cannot be used for writes.');
-			}
 			$relations = [];
-			foreach ($schema->getRelations() as $relation) {
-				if (! $relation->isVisible()) {
+			foreach ($schema->getRelationNodes() as $node) {
+				if ($node instanceof DeferredRelationNode) {
 					throw new InvalidSchemaException('Read-only representation schemas cannot be used for writes.');
 				}
-				$definitionId = spl_object_id($relation->getDefinition());
+				if (! $node instanceof RelationNode) {
+					continue;
+				}
+				if (! $node->isVisible()) {
+					throw new InvalidSchemaException('Read-only representation schemas cannot be used for writes.');
+				}
+				$definitionId = spl_object_id($node->getDefinition());
 				if (isset($relations[$definitionId])) {
-					$duplicate ??= $relation->getRelationName();
+					$duplicate ??= $node->getRelationName();
 				}
 				$relations[$definitionId] = true;
-				$pending[] = $relation->getRelatedSchema();
+				$pending[] = $node->getRelatedSchema();
 			}
 		}
 
@@ -208,13 +204,24 @@ final class RepresentationSchema implements RepresentationNodeInterface
 	/** @internal Start a level with the same scalar bindings. New relations may change implicit key paths. */
 	public function copyScalarSelections(): self
 	{
-		$this->index();
+		$index = $this->compileIndex();
 		$copy = new self($this->collection, origin: $this->origin);
-		$copy->nodes = array_filter(
-			$this->nodes,
-			static fn (RepresentationNodeInterface|array $node): bool => $node instanceof ValueNodeInterface && ! ($node instanceof FieldNode && $node->isImplicit()),
-		);
 		$copy->readOnly = $this->readOnly;
+		foreach ($index->bindings as $path => $node) {
+			if ($node instanceof ObjectNode) {
+				$copy->reusableObjects[$path] = $node;
+			}
+		}
+
+		$nodes = [];
+		foreach ($index->publicNodes as $node) {
+			if ($node instanceof ValueNodeInterface) {
+				$nodes[] = $node;
+			}
+		}
+		if ($nodes !== []) {
+			$copy->insertAll($nodes);
+		}
 
 		return $copy;
 	}
@@ -225,11 +232,18 @@ final class RepresentationSchema implements RepresentationNodeInterface
 		if ($fields === []) {
 			return $this;
 		}
-		$extended = clone $this;
-		$extended->state = self::OPEN;
-		foreach ($fields as $field) {
-			$extended->insert($field);
+		if ($this->openTree === null) {
+			$nextIndex = $this->compileIndex()->withAdditionalFields(...$fields);
+			$extended = clone $this;
+			$extended->index = $nextIndex;
+			$extended->sourcesCache = null;
+			$extended->state = self::SEALED;
+
+			return $extended;
 		}
+
+		$extended = clone $this;
+		$extended->insertAll($fields);
 		$extended->seal();
 
 		return $extended;
@@ -243,71 +257,59 @@ final class RepresentationSchema implements RepresentationNodeInterface
 	public function insert(RepresentationNodeInterface $node, ?array $segments = null): void
 	{
 		$this->assertMutable();
-		if ($node instanceof self) {
-			throw new InvalidSchemaException('Cannot insert a RepresentationSchema directly as a child node.');
-		}
-		if ($node instanceof ObjectNode) {
-			$prefix = $segments ?? [$node->getPath()];
-			if ($node->children === []) {
-				$this->descend($prefix);
-			}
-			foreach ($node->children as $name => $child) {
-				$this->insert($child, [...$prefix, $name]);
-			}
-
-			return;
-		}
-
-		$grouped = $segments !== null && count($segments) > 1;
-		$path = $segments === null ? $node->getPath() : implode('.', $segments);
-		if ($path === '' || ($grouped && ! $node instanceof ValueNodeInterface)) {
-			throw new InvalidSchemaException($path === '' ? 'A representation node needs a non-empty path.' : "Node '{$path}' cannot be nested inside a presentation group.");
-		}
-		if ($segments !== null && $node->getPath() !== $path) {
-			throw new InvalidSchemaException("Node path '{$node->getPath()}' does not match insertion path '{$path}'.");
-		}
-		$leaf = $segments === null ? $path : $segments[array_key_last($segments)];
-		if ($segments !== null && ($leaf === '' || str_contains($leaf, '.'))) {
-			throw new InvalidSchemaException("Invalid presentation segment '{$leaf}'.");
-		}
-
-		$parent = &$this->nodes;
-		if ($grouped) {
-			if (array_key_exists($path, $this->nodes)) {
-				throw new InvalidSchemaException(sprintf("Representation schema already contains path '%s'.", $path));
-			}
-			$parent = &$this->descend(array_slice($segments, 0, -1));
-		} elseif (str_contains($path, '.') && $this->hasPath($path)) {
-			throw new InvalidSchemaException(sprintf("Representation schema already contains path '%s'.", $path));
-		}
-		if (array_key_exists($leaf, $parent)) {
-			throw new InvalidSchemaException(
-				is_array($parent[$leaf]) || $parent[$leaf] instanceof ObjectNode
-					? "Conflicting dotted-key path '{$path}'."
-					: sprintf("Representation schema already contains path '%s'.", $path),
-			);
-		}
-
-		$parent[$leaf] = $node;
-		$this->invalidateIndex();
+		$ops = [];
+		$this->flattenOperations($node, $segments, $ops);
+		$this->commitOperations($ops);
 	}
 
-	/** @internal Match a wildcard against a top-level field without indexing an unfinished projection. */
-	public function findDirectField(string $path): ?FieldNode
+	/**
+	 * Insert multiple nodes atomically. If any node conflicts, the schema stays unchanged.
+	 *
+	 * @internal
+	 * @param list<RepresentationNodeInterface> $nodes
+	 */
+	public function insertAll(array $nodes): void
 	{
-		$node = $this->nodes[$path] ?? null;
+		$this->assertMutable();
+		$ops = [];
+		foreach ($nodes as $node) {
+			$this->flattenOperations($node, null, $ops);
+		}
+		$this->commitOperations($ops);
+	}
 
-		return $node instanceof FieldNode ? $node : null;
+	/** Return a node by path without compiling the full index for open non-group lookups. */
+	public function find(string $path): ?RepresentationNodeInterface
+	{
+		if ($this->index !== null) {
+			return $this->index->bindings[$path] ?? null;
+		}
+
+		$open = $this->findOpenNode($path);
+		if ($open === null || $open instanceof RepresentationNodeInterface) {
+			return $open;
+		}
+
+		return $this->compileIndex()->bindings[$path] ?? null;
+	}
+
+	public function hasPath(string $path): bool
+	{
+		if ($this->index !== null) {
+			return isset($this->index->bindings[$path]);
+		}
+
+		return $this->findOpenNode($path) !== null;
 	}
 
 	public function hasField(string $path): bool
 	{
-		return ($this->getBindings()[$path] ?? null) instanceof FieldNode;
+		return $this->find($path) instanceof FieldNode;
 	}
 
 	public function getField(string $path): FieldNode
 	{
-		$node = $this->getBindings()[$path] ?? null;
+		$node = $this->find($path);
 		if (! $node instanceof FieldNode) {
 			throw new InvalidSchemaException(sprintf("Representation schema does not contain field path '%s'.", $path));
 		}
@@ -315,116 +317,30 @@ final class RepresentationSchema implements RepresentationNodeInterface
 		return $node;
 	}
 
-	/**
-	 * @return list<FieldNode>
-	 */
-	public function getFields(): array
-	{
-		return array_values(array_filter($this->getBindings(), static fn (RepresentationNodeInterface $node): bool => $node instanceof FieldNode));
-	}
-
-	/**
-	 * Fields matching a predicate, in insertion order.
-	 *
-	 * @param callable(FieldNode): bool $predicate
-	 * @return list<FieldNode>
-	 */
-	public function filterFields(callable $predicate): array
+	/** @return list<FieldNode> */
+	public function getFields(?RepresentationFieldRole $role = null, ?bool $writable = null): array
 	{
 		$fields = [];
-
-		foreach ($this->getFields() as $field) {
-			if (! $predicate($field)) {
+		foreach ($this->compileIndex()->bindings as $node) {
+			if (! $node instanceof FieldNode) {
 				continue;
 			}
-
-			$fields[] = $field;
+			if ($role !== null && $node->getRole() !== $role) {
+				continue;
+			}
+			if ($writable !== null && $node->isWritable() !== $writable) {
+				continue;
+			}
+			$fields[] = $node;
 		}
 
 		return $fields;
 	}
 
-	/**
-	 * @return list<FieldNode>
-	 */
-	public function getFieldsByRole(RepresentationFieldRole $role): array
+	/** @return array<string, array{int|string, string}> Public path to structural source and logical field. */
+	public function getFieldBindings(): array
 	{
-		return $this->filterFields(
-			static fn (FieldNode $field): bool => $field->getRole() === $role,
-		);
-	}
-
-	/**
-	 * @return list<FieldNode>
-	 */
-	public function getPublicFields(): array
-	{
-		return $this->getFieldsByRole(RepresentationFieldRole::Public);
-	}
-
-	/**
-	 * @return list<FieldNode>
-	 */
-	public function getImplicitFields(): array
-	{
-		return $this->getFieldsByRole(RepresentationFieldRole::Implicit);
-	}
-
-	/**
-	 * Ordered field paths with this role (expressions and relations omitted).
-	 *
-	 * @return list<string>
-	 */
-	public function getFieldPathsByRole(RepresentationFieldRole $role): array
-	{
-		return $this->fieldPaths($this->getFieldsByRole($role));
-	}
-
-	/**
-	 * Ordered public scalar paths at this level (Public fields + expressions).
-	 * Excludes Implicit paths and relation containers.
-	 *
-	 * @return list<string>
-	 */
-	public function getPublicScalarPaths(): array
-	{
-		$paths = [];
-		foreach ($this->getNodes() as $node) {
-			if (! $node instanceof ValueNodeInterface) {
-				continue;
-			}
-			$paths[] = $node->getPath();
-		}
-
-		return $paths;
-	}
-
-	/**
-	 * Ordered Implicit scalar paths at this level (identity backfill, not public paths).
-	 *
-	 * @return list<string>
-	 */
-	public function getImplicitScalarPaths(): array
-	{
-		return $this->getFieldPathsByRole(RepresentationFieldRole::Implicit);
-	}
-
-	/**
-	 * @return list<FieldNode>
-	 */
-	public function getWritableFieldSchemas(): array
-	{
-		return $this->filterFields(
-			static fn (FieldNode $fieldSchema): bool => $fieldSchema->isWritable(),
-		);
-	}
-
-	/**
-	 * @param list<string> $sourcePath
-	 */
-	public function getFieldForSource(array $sourcePath, string $fieldName): ?FieldNode
-	{
-		return $this->getSource($sourcePath)?->getBinding($fieldName);
+		return $this->compileIndex()->fieldBindings;
 	}
 
 	/** @param list<string> $sourcePath */
@@ -439,22 +355,14 @@ final class RepresentationSchema implements RepresentationNodeInterface
 		return null;
 	}
 
-	/**
-	 * @param list<string> $sourcePath
-	 */
-	public function hasFieldForSource(array $sourcePath, string $fieldName): bool
-	{
-		return $this->getFieldForSource($sourcePath, $fieldName) instanceof FieldNode;
-	}
-
 	public function hasRelation(string $path): bool
 	{
-		return ($this->nodes[$path] ?? null) instanceof RelationNode;
+		return $this->findTopLevel($path) instanceof RelationNode;
 	}
 
 	public function getRelation(string $path): RelationNode
 	{
-		$node = $this->nodes[$path] ?? null;
+		$node = $this->findTopLevel($path);
 		if (! $node instanceof RelationNode) {
 			throw new InvalidSchemaException(sprintf("Representation schema does not contain relation path '%s'.", $path));
 		}
@@ -462,22 +370,27 @@ final class RepresentationSchema implements RepresentationNodeInterface
 		return $node;
 	}
 
-	/**
-	 * @return list<RelationNode>
-	 */
+	/** @return list<RelationNode> */
 	public function getRelations(): array
 	{
-		return array_values(array_filter($this->nodes, static fn (RepresentationNodeInterface|array $node): bool => $node instanceof RelationNode));
+		$relations = [];
+		foreach ($this->topLevelNodes() as $node) {
+			if ($node instanceof RelationNode) {
+				$relations[] = $node;
+			}
+		}
+
+		return $relations;
 	}
 
 	public function hasDeferredRelation(string $path): bool
 	{
-		return ($this->nodes[$path] ?? null) instanceof DeferredRelationNode;
+		return $this->findTopLevel($path) instanceof DeferredRelationNode;
 	}
 
 	public function getDeferredRelation(string $path): DeferredRelationNode
 	{
-		$node = $this->nodes[$path] ?? null;
+		$node = $this->findTopLevel($path);
 		if (! $node instanceof DeferredRelationNode) {
 			throw new InvalidSchemaException(sprintf("Representation schema does not contain deferred relation path '%s'.", $path));
 		}
@@ -485,32 +398,43 @@ final class RepresentationSchema implements RepresentationNodeInterface
 		return $node;
 	}
 
-	/**
-	 * @return list<DeferredRelationNode>
-	 */
+	/** @return list<DeferredRelationNode> */
 	public function getDeferredRelations(): array
 	{
-		return array_values(array_filter($this->nodes, static fn (RepresentationNodeInterface|array $node): bool => $node instanceof DeferredRelationNode));
+		$relations = [];
+		foreach ($this->topLevelNodes() as $node) {
+			if ($node instanceof DeferredRelationNode) {
+				$relations[] = $node;
+			}
+		}
+
+		return $relations;
 	}
 
 	/**
 	 * @internal
-	 *
 	 * @return list<AbstractRelationNode>
 	 */
 	public function getRelationNodes(): array
 	{
-		return array_values(array_filter($this->nodes, static fn (RepresentationNodeInterface|array $node): bool => $node instanceof AbstractRelationNode));
+		$relations = [];
+		foreach ($this->topLevelNodes() as $node) {
+			if ($node instanceof AbstractRelationNode) {
+				$relations[] = $node;
+			}
+		}
+
+		return $relations;
 	}
 
 	public function hasExpression(string $path): bool
 	{
-		return ($this->getBindings()[$path] ?? null) instanceof ExpressionNode;
+		return $this->find($path) instanceof ExpressionNode;
 	}
 
 	public function getExpression(string $path): ExpressionNode
 	{
-		$node = $this->getBindings()[$path] ?? null;
+		$node = $this->find($path);
 		if (! $node instanceof ExpressionNode) {
 			throw new InvalidSchemaException(sprintf("Representation schema does not contain expression path '%s'.", $path));
 		}
@@ -518,22 +442,27 @@ final class RepresentationSchema implements RepresentationNodeInterface
 		return $node;
 	}
 
-	/**
-	 * @return list<ExpressionNode>
-	 */
+	/** @return list<ExpressionNode> */
 	public function getExpressions(): array
 	{
-		return array_values(array_filter($this->getBindings(), static fn (RepresentationNodeInterface $node): bool => $node instanceof ExpressionNode));
+		$expressions = [];
+		foreach ($this->compileIndex()->bindings as $node) {
+			if ($node instanceof ExpressionNode) {
+				$expressions[] = $node;
+			}
+		}
+
+		return $expressions;
 	}
 
 	public function hasComputed(string $path): bool
 	{
-		return ($this->getBindings()[$path] ?? null) instanceof ComputedNode;
+		return $this->find($path) instanceof ComputedNode;
 	}
 
 	public function getComputed(string $path): ComputedNode
 	{
-		$node = $this->getBindings()[$path] ?? null;
+		$node = $this->find($path);
 		if (! $node instanceof ComputedNode) {
 			throw new InvalidSchemaException(sprintf("Representation schema does not contain computed path '%s'.", $path));
 		}
@@ -544,9 +473,7 @@ final class RepresentationSchema implements RepresentationNodeInterface
 	/** @return list<ComputedNode> */
 	public function getComputedNodes(): array
 	{
-		$this->index();
-
-		return $this->computedNodes ?? [];
+		return $this->compileIndex()->computedNodes;
 	}
 
 	/**
@@ -555,11 +482,9 @@ final class RepresentationSchema implements RepresentationNodeInterface
 	 * @internal
 	 * @return list<array{string, ?non-empty-list<string>, bool}>
 	 */
-	public function publicPlacements(): array
+	public function getPublicPlacements(): array
 	{
-		$this->index();
-
-		return $this->publicPlacements ?? [];
+		return $this->compileIndex()->publicPlacements;
 	}
 
 	/**
@@ -573,84 +498,32 @@ final class RepresentationSchema implements RepresentationNodeInterface
 		return $this->sourcesCache ??= RepresentationSource::fromRepresentationSchema($this);
 	}
 
-	/**
-	 * Walk nested related schemas by relation-name segments from this root.
-	 *
-	 * @param list<string> $path
-	 */
-	public function findRelatedSchemaAt(array $path): ?self
-	{
-		$current = $this;
-
-		foreach ($path as $segment) {
-			if (! $current->hasRelation($segment)) {
-				return null;
-			}
-
-			$current = $current->getRelation($segment)->getRelatedSchema();
-		}
-
-		return $current;
-	}
-
-	public function hasPath(string $path): bool
-	{
-		return isset($this->getBindings()[$path]);
-	}
-
-	/**
-	 * @return list<string>
-	 */
-	public function getPaths(): array
-	{
-		return array_keys($this->nodes);
-	}
-
 	/** @return array<string, RepresentationNodeInterface> Selected children in presentation order, excluding implicit keys. */
 	public function getNodes(): array
 	{
-		$this->index();
-
-		/** @var array<string, RepresentationNodeInterface> $nodes */
-		$nodes = $this->nodes;
-
-		return array_filter($nodes, static fn (RepresentationNodeInterface $node): bool => ! $node instanceof FieldNode || $node->isPublic());
+		return $this->compileIndex()->publicNodes;
 	}
 
 	/** @return array<string, RepresentationNodeInterface> All bindings, including implicit keys and grouped children. */
 	public function getBindings(): array
 	{
-		$this->index();
-
-		return $this->bindings ?? [];
+		return $this->compileIndex()->bindings;
 	}
 
 	/** @return array<string, non-empty-list<string>> */
 	public function getGroupedPaths(): array
 	{
-		$this->index();
-
-		return $this->groupedPaths ?? [];
-	}
-
-	/** @return array<string, non-empty-list<string>> */
-	public function getGroupedFieldPaths(): array
-	{
-		return array_filter($this->getGroupedPaths(), $this->hasField(...), ARRAY_FILTER_USE_KEY);
+		return $this->compileIndex()->groupedPaths;
 	}
 
 	/** @return array<string, non-empty-list<string>> */
 	public function getGroupedValuePaths(): array
 	{
-		return array_filter(
-			$this->getGroupedPaths(),
-			fn (string $path): bool => $this->hasField($path) || $this->hasComputed($path),
-			ARRAY_FILTER_USE_KEY,
-		);
+		return $this->compileIndex()->groupedValuePaths;
 	}
 
 	/** @return array<string, mixed> */
-	public function rootValues(array $properties): array
+	public function getRootValues(array $properties): array
 	{
 		$values = $this->getSource($this->representedPath)?->writeValues($properties) ?? [];
 		foreach ($this->getComputedNodes() as $computed) {
@@ -681,126 +554,17 @@ final class RepresentationSchema implements RepresentationNodeInterface
 		return $values;
 	}
 
-	/**
-	 * @param non-empty-list<string> $segments
-	 * @return array<string, mixed>
-	 */
-	private function &descend(array $segments): array
-	{
-		$prefix = '';
-		foreach ($segments as $i => $segment) {
-			if ($segment === '' || str_contains($segment, '.')) {
-				throw new InvalidSchemaException("Invalid presentation segment '{$segment}'.");
-			}
-			$prefix = $i === 0 ? $segment : $prefix . '.' . $segment;
-			if ($i > 0 && isset($this->nodes[$prefix])) {
-				throw new InvalidSchemaException("Representation schema already contains path '{$prefix}'.");
-			}
-		}
-
-		// Opening a group changes the tree even if a later child is rejected.
-		$this->invalidateIndex();
-		$cursor = &$this->nodes;
-		foreach ($segments as $i => $segment) {
-			if (! array_key_exists($segment, $cursor)) {
-				if ($i === 0) {
-					$member = ($this->origin ?? $this->collection)->resolveMember($segment);
-					if ($member instanceof ResolvedMember && $member->member instanceof RelationInterface) {
-						throw new InvalidSchemaException("Presentation group '{$segment}' conflicts with relation '{$segment}'.");
-					}
-				}
-				$cursor[$segment] = [];
-			} elseif ($cursor[$segment] instanceof ObjectNode) {
-				$cursor[$segment] = $cursor[$segment]->children;
-			} elseif (! is_array($cursor[$segment])) {
-				$prefix = implode('.', array_slice($segments, 0, $i + 1));
-
-				throw new InvalidSchemaException("Conflicting dotted-key path '{$prefix}'.");
-			}
-			$cursor = &$cursor[$segment];
-		}
-
-		return $cursor;
-	}
-
-	private function invalidateIndex(): void
-	{
-		$this->bindings = $this->groupedPaths = $this->publicPlacements = $this->computedNodes = $this->sourcesCache = $this->fieldBindings = null;
-	}
-
-	private function index(): void
-	{
-		if ($this->bindings !== null) {
-			return;
-		}
-		$bindings = $grouped = $placements = $computed = [];
-		$this->nodes = $this->materialize($this->nodes, [], $bindings, $grouped, $placements, $computed);
-		$this->bindings = $bindings;
-		$this->groupedPaths = $grouped;
-		$this->publicPlacements = $placements;
-		$this->computedNodes = $computed;
-	}
-
-	/**
-	 * @param array<string, RepresentationNodeInterface|array<string, mixed>> $entries
-	 * @param list<string> $prefix
-	 * @param array<string, RepresentationNodeInterface> $bindings
-	 * @param array<string, non-empty-list<string>> $grouped
-	 * @param list<array{string, ?non-empty-list<string>, bool}> $placements
-	 * @param list<ComputedNode> $computed
-	 * @return array<string, RepresentationNodeInterface>
-	 */
-	private function materialize(array $entries, array $prefix, array &$bindings, array &$grouped, array &$placements, array &$computed): array
-	{
-		$nodes = [];
-		foreach ($entries as $name => $entry) {
-			$segments = [...$prefix, $name];
-			$path = $prefix === [] ? $name : implode('.', $segments);
-			$groupedSegments = $prefix !== [] ? $segments : null;
-			if ($groupedSegments !== null) {
-				$grouped[$path] = $groupedSegments;
-			}
-			if (is_array($entry)) {
-				$bindings[$path] = null;
-				$placements[] = [$path, $groupedSegments, true];
-				/** @var array<string, ValueNodeInterface> $children */
-				$children = $this->materialize($entry, $segments, $bindings, $grouped, $placements, $computed);
-				$entry = new ObjectNode($path, $children);
-			} elseif ($entry instanceof ObjectNode) {
-				$bindings[$path] = $entry;
-				$placements[] = [$path, $groupedSegments, true];
-				foreach ($entry->descendants() as $childPath => $child) {
-					$childSegments = explode('.', $childPath);
-					$bindings[$childPath] = $child;
-					$grouped[$childPath] = $childSegments;
-					if ($child instanceof ComputedNode) {
-						$computed[] = $child;
-					}
-					if ($child->isPublic()) {
-						$placements[] = [$childPath, $childSegments, $child instanceof ObjectNode];
-					}
-				}
-			} elseif ($entry instanceof ValueNodeInterface) {
-				if ($entry instanceof ComputedNode) {
-					$computed[] = $entry;
-				}
-				if ($entry->isPublic()) {
-					$placements[] = [$path, $groupedSegments, false];
-				}
-			}
-			assert($entry instanceof RepresentationNodeInterface);
-			$nodes[$name] = $bindings[$path] = $entry;
-		}
-
-		return $nodes;
-	}
-
-	/** @internal A frozen, manually assembled schema can still have custom field rules. */
+	/** @internal A frozen, manually assembled schema and its nested relation schemas become immutable. */
 	public function seal(): void
 	{
-		if ($this->state === self::OPEN) {
-			$this->state = self::SEALED;
+		if ($this->state !== self::OPEN) {
+			return;
 		}
+		$index = $this->compileIndex();
+		$this->openTree = null;
+		$this->reusableObjects = [];
+		$this->state = self::SEALED;
+		$this->sealNestedSchemas($index);
 	}
 
 	/** @internal Only the selection resolvers complete a projection, after resolving its children. */
@@ -808,7 +572,11 @@ final class RepresentationSchema implements RepresentationNodeInterface
 	{
 		$this->assertMutable();
 		SchemaFields::assembleIdentities($this);
+		$index = $this->compileIndex();
+		$this->openTree = null;
+		$this->reusableObjects = [];
 		$this->state = self::RESOLVED;
+		$this->sealNestedSchemas($index);
 	}
 
 	/** @internal */
@@ -817,24 +585,271 @@ final class RepresentationSchema implements RepresentationNodeInterface
 		return $this->state === self::RESOLVED;
 	}
 
+	private function sealNestedSchemas(RepresentationIndex $index): void
+	{
+		foreach ($index->nodes as $node) {
+			if ($node instanceof RelationNode) {
+				$node->getRelatedSchema()->seal();
+			}
+		}
+	}
+
+	/**
+	 * @param non-empty-list<string>|null $segments
+	 * @param list<array{0: 'group', 1: non-empty-list<string>}|array{0: 'leaf', 1: RepresentationNodeInterface, 2: non-empty-list<string>|null}> $ops
+	 */
+	private function flattenOperations(RepresentationNodeInterface $node, ?array $segments, array &$ops): void
+	{
+		if ($node instanceof self) {
+			throw new InvalidSchemaException('Cannot insert a RepresentationSchema directly as a child node.');
+		}
+		if ($node instanceof ObjectNode) {
+			$prefix = $segments ?? [$node->getPath()];
+			$ops[] = ['group', $prefix];
+			foreach ($node->children as $name => $child) {
+				$this->flattenOperations($child, [...$prefix, $name], $ops);
+			}
+
+			return;
+		}
+
+		$ops[] = ['leaf', $node, $segments];
+	}
+
+	/**
+	 * Stage all operations against touched top-level branches and commit once on success.
+	 *
+	 * @param list<array{0: 'group', 1: non-empty-list<string>}|array{0: 'leaf', 1: RepresentationNodeInterface, 2: non-empty-list<string>|null}> $ops
+	 */
+	private function commitOperations(array $ops): void
+	{
+		if ($ops === []) {
+			return;
+		}
+		$openTree = $this->openTree ?? throw new InvalidSchemaException('Compiled representation schemas are immutable.');
+		/** @var array<string, RepresentationNodeInterface|array<string, mixed>> $staged */
+		$staged = [];
+
+		$hasTop = static function (string $key) use (&$staged, $openTree): bool {
+			return array_key_exists($key, $staged) || array_key_exists($key, $openTree);
+		};
+		$getTop = static function (string $key) use (&$staged, $openTree): RepresentationNodeInterface|array|null {
+			return array_key_exists($key, $staged)
+				? $staged[$key]
+				: ($openTree[$key] ?? null);
+		};
+		$hasPath = static function (string $path) use ($hasTop, $getTop): bool {
+			if ($hasTop($path)) {
+				return true;
+			}
+			if (! str_contains($path, '.')) {
+				return false;
+			}
+			$segments = explode('.', $path);
+			$current = $getTop($segments[0]);
+			if (! is_array($current)) {
+				return false;
+			}
+			$last = count($segments) - 1;
+			for ($i = 1; $i <= $last; ++$i) {
+				$segment = $segments[$i];
+				if (! array_key_exists($segment, $current)) {
+					return false;
+				}
+				if ($i === $last) {
+					return true;
+				}
+				$current = $current[$segment];
+				if (! is_array($current)) {
+					return false;
+				}
+			}
+
+			return false;
+		};
+
+		/**
+		 * @param non-empty-list<string> $segments
+		 * @return array<string, mixed>
+		 */
+		$descend = function &(array $segments) use (&$staged, $openTree, $hasTop): array {
+			$prefix = '';
+			foreach ($segments as $i => $segment) {
+				if ($segment === '' || str_contains($segment, '.')) {
+					throw new InvalidSchemaException("Invalid presentation segment '{$segment}'.");
+				}
+				$prefix = $i === 0 ? $segment : $prefix . '.' . $segment;
+				if ($i > 0 && $hasTop($prefix)) {
+					throw new InvalidSchemaException("Representation schema already contains path '{$prefix}'.");
+				}
+			}
+
+			$topKey = $segments[0];
+			if (! $hasTop($topKey)) {
+				$member = ($this->origin ?? $this->collection)->resolveMember($topKey);
+				if ($member instanceof ResolvedMember && $member->member instanceof RelationInterface) {
+					throw new InvalidSchemaException("Presentation group '{$topKey}' conflicts with relation '{$topKey}'.");
+				}
+				$staged[$topKey] = [];
+			} elseif (! array_key_exists($topKey, $staged)) {
+				$existing = $openTree[$topKey];
+				if (! is_array($existing)) {
+					throw new InvalidSchemaException("Conflicting dotted-key path '{$topKey}'.");
+				}
+				$staged[$topKey] = $existing;
+			} elseif (! is_array($staged[$topKey])) {
+				throw new InvalidSchemaException("Conflicting dotted-key path '{$topKey}'.");
+			}
+
+			/** @var array<string, mixed> $cursor */
+			$cursor = &$staged[$topKey];
+			$count = count($segments);
+			$prefix = $topKey;
+			for ($i = 1; $i < $count; ++$i) {
+				$segment = $segments[$i];
+				$prefix .= '.' . $segment;
+				if (! array_key_exists($segment, $cursor)) {
+					$cursor[$segment] = [];
+				} elseif (! is_array($cursor[$segment])) {
+					throw new InvalidSchemaException("Conflicting dotted-key path '{$prefix}'.");
+				}
+				/** @var array<string, mixed> $next */
+				$next = &$cursor[$segment];
+				$cursor = &$next;
+				unset($next);
+			}
+
+			return $cursor;
+		};
+
+		foreach ($ops as $op) {
+			if ($op[0] === 'group') {
+				$descend($op[1]);
+
+				continue;
+			}
+
+			$node = $op[1];
+			$segments = $op[2];
+			$grouped = $segments !== null && count($segments) > 1;
+			$path = $segments === null ? $node->getPath() : implode('.', $segments);
+			if ($path === '' || ($grouped && ! $node instanceof ValueNodeInterface)) {
+				throw new InvalidSchemaException($path === '' ? 'A representation node needs a non-empty path.' : "Node '{$path}' cannot be nested inside a presentation group.");
+			}
+			if ($segments !== null && $node->getPath() !== $path) {
+				throw new InvalidSchemaException("Node path '{$node->getPath()}' does not match insertion path '{$path}'.");
+			}
+			$leaf = $segments === null ? $path : $segments[array_key_last($segments)];
+			if ($segments !== null && ($leaf === '' || str_contains($leaf, '.'))) {
+				throw new InvalidSchemaException("Invalid presentation segment '{$leaf}'.");
+			}
+
+			if ($grouped) {
+				if ($hasTop($path)) {
+					throw new InvalidSchemaException(sprintf("Representation schema already contains path '%s'.", $path));
+				}
+				/** @var non-empty-list<string> $groupPrefix */
+				$groupPrefix = array_slice($segments, 0, -1);
+				$parent = &$descend($groupPrefix);
+				if (array_key_exists($leaf, $parent)) {
+					throw new InvalidSchemaException(
+						is_array($parent[$leaf])
+							? "Conflicting dotted-key path '{$path}'."
+							: sprintf("Representation schema already contains path '%s'.", $path),
+					);
+				}
+				$parent[$leaf] = $node;
+				unset($parent);
+
+				continue;
+			}
+
+			if (str_contains($path, '.') && $hasPath($path)) {
+				throw new InvalidSchemaException(sprintf("Representation schema already contains path '%s'.", $path));
+			}
+			if ($hasTop($leaf)) {
+				throw new InvalidSchemaException(
+					is_array($getTop($leaf))
+						? "Conflicting dotted-key path '{$path}'."
+						: sprintf("Representation schema already contains path '%s'.", $path),
+				);
+			}
+			$staged[$leaf] = $node;
+		}
+
+		foreach ($staged as $topKey => $branch) {
+			$this->openTree[$topKey] = $branch;
+		}
+		$this->invalidateIndex();
+	}
+
+	/** @return RepresentationNodeInterface|array<string, mixed>|null */
+	private function findOpenNode(string $path): RepresentationNodeInterface|array|null
+	{
+		$openTree = $this->openTree;
+		if ($openTree === null) {
+			return null;
+		}
+		if (array_key_exists($path, $openTree)) {
+			return $openTree[$path];
+		}
+		if (! str_contains($path, '.')) {
+			return null;
+		}
+		$segments = explode('.', $path);
+		$current = $openTree[$segments[0]] ?? null;
+		if (! is_array($current)) {
+			return null;
+		}
+		$last = count($segments) - 1;
+		for ($i = 1; $i <= $last; ++$i) {
+			$segment = $segments[$i];
+			if (! array_key_exists($segment, $current)) {
+				return null;
+			}
+			$value = $current[$segment];
+			if ($i === $last) {
+				/** @var RepresentationNodeInterface|array<string, mixed> $value */
+				return $value;
+			}
+			if (! is_array($value)) {
+				return null;
+			}
+			$current = $value;
+		}
+
+		return null;
+	}
+
+	/** @return RepresentationNodeInterface|array<string, mixed>|null */
+	private function findTopLevel(string $path): RepresentationNodeInterface|array|null
+	{
+		return $this->index !== null
+			? ($this->index->nodes[$path] ?? null)
+			: ($this->openTree[$path] ?? null);
+	}
+
+	/** @return array<string, RepresentationNodeInterface|array<string, mixed>> */
+	private function topLevelNodes(): array
+	{
+		return $this->index !== null ? $this->index->nodes : ($this->openTree ?? []);
+	}
+
+	private function invalidateIndex(): void
+	{
+		$this->index = null;
+		$this->sourcesCache = null;
+	}
+
+	private function compileIndex(): RepresentationIndex
+	{
+		return $this->index ??= RepresentationIndex::build($this->openTree ?? [], $this->reusableObjects);
+	}
+
 	private function assertMutable(): void
 	{
 		if ($this->state !== self::OPEN) {
 			throw new InvalidSchemaException('Compiled representation schemas are immutable.');
 		}
-	}
-
-	/**
-	 * @param list<FieldNode> $fields
-	 * @return list<string>
-	 */
-	private function fieldPaths(array $fields): array
-	{
-		$paths = [];
-		foreach ($fields as $field) {
-			$paths[] = $field->getPath();
-		}
-
-		return $paths;
 	}
 }

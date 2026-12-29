@@ -31,7 +31,9 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\RelationNode;
+use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\ValueNodeInterface;
 use ON\Data\Support\ServiceResolverInterface;
 use function sort;
 use function spl_object_id;
@@ -780,8 +782,8 @@ final class Reconciler
 		}
 		$visited[$candidateId][$expectedId] = true;
 
-		$fields = $expected->getPublicFields();
-		if (count($candidate->getPublicFields()) !== count($fields)) {
+		$fields = $expected->getFields(RepresentationFieldRole::Public);
+		if (count($candidate->getFields(RepresentationFieldRole::Public)) !== count($fields)) {
 			return false;
 		}
 		foreach ($fields as $field) {
@@ -837,10 +839,10 @@ final class Reconciler
 	{
 		// Manual adoption or application-added properties may diverge from the schema.
 		$properties = $reader->read($candidate);
-		$paths = array_fill_keys($expected->getPublicScalarPaths(), true);
-		foreach ($expected->getRelations() as $relation) {
-			if ($relation->isVisible()) {
-				$paths[$relation->getPath()] = true;
+		$paths = [];
+		foreach ($expected->getNodes() as $path => $node) {
+			if ($node instanceof ValueNodeInterface || ($node instanceof RelationNode && $node->isVisible())) {
+				$paths[$path] = true;
 			}
 		}
 

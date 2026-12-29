@@ -15,5 +15,5 @@ interface ValueNodeInterface extends RepresentationNodeInterface
 	 *
 	 * @return iterable<FieldNode>
 	 */
-	public function inputFields(): iterable;
+	public function getInputFields(): iterable;
 }

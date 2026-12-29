@@ -40,7 +40,7 @@ interface SelectionInterface
 }
 ```
 
-`SelectionContext` exposes `collection()`, `field($source, as: ...)`, `object($name, $children)`, `relation($relation, $children, as: ...)`, and `computed($computed)` scoped to the active collection, relation origin, group prefix, and optional caller alias. Every emitted node is verified against collection definitions to enforce provenance, permissions, and collision rules.
+`SelectionContext` exposes `getCollection()`, `getOrigin()`, `field($source, as: ...)`, `object($name, $children)`, `relation($relation, $children, as: ...)`, and `computed($computed)` scoped to the active collection, relation origin, group prefix, and optional caller alias. Every emitted node is verified against collection definitions to enforce provenance, permissions, and collision rules.
 
 For PHP computed values, extend `abstract readonly class ON\Data\Schema\Computed` (which implements `SelectionInterface` via `$context->computed($this)`). Declare `name()`, `inputs()` (a list of logical field specs or a map of evaluator keys to logical field specs, including exposed relation fields and flat to-one paths), and `get(array $values): mixed`. All inputs are fetched privately and authorized before evaluation; inputs are never exposed publicly unless selected separately.
 
@@ -151,14 +151,16 @@ Use logical names or field definitions for fields. `RelationSelection`, `ObjectS
 
 | Helper | Meaning |
 |---|---|
-| `getPaths()` | All paths (fields + relations + expressions), ordered |
-| `getPublicScalarPaths()` | Public fields + expressions (assemble), path order |
-| `getImplicitScalarPaths()` | Implicit field paths (PK backfill), field order |
-| `getFields()` / `getRelations()` / `getDeferredRelations()` / `getExpressions()` | By kind |
-| `getPublicFields()` / `getImplicitFields()` / `getFieldsByRole()` | Fields by `RepresentationFieldRole` |
-| `getFieldPathsByRole()` | Field paths by role (no expressions / relations) |
-| `filterFields($predicate)` | Custom field subset |
-| `getWritableFieldSchemas()` | By writability |
+| `find($path)` / `hasPath($path)` | Lookup any node by path without compiling the full index for open non-group paths |
+| `getNodes()` | Selected top-level public children in presentation order (excluding implicit keys) |
+| `getBindings()` | All bindings in preorder (groups before children), including implicit keys and grouped descendants |
+| `getFieldBindings()` | Public field paths mapped to `[sourceKey, fieldName]` |
+| `getFields(?$role, ?$writable)` | Composable field filter by `RepresentationFieldRole` and/or writability |
+| `getRelations()` / `getDeferredRelations()` / `getExpressions()` / `getComputedNodes()` | Nodes by kind |
+| `getGroupedPaths()` / `getGroupedValuePaths()` | Explicit path segment lists for grouped nodes and grouped values |
+| `getRootValues($properties)` | Extract writable root logical assignments (including decomposed writable `ComputedNode`s) |
+
+Value nodes implement `ValueNodeInterface::getInputFields()`, and `ObjectNode::getDescendants()` yields nested descendants.
 
 ---
 

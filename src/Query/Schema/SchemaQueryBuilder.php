@@ -27,6 +27,7 @@ use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationNode;
+use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\RepresentationNodeInterface;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SelectionContext;
@@ -226,7 +227,7 @@ final class SchemaQueryBuilder
 
 	private static function containsExpression(ObjectNode $node): bool
 	{
-		foreach ($node->descendants() as $child) {
+		foreach ($node->getDescendants() as $child) {
 			if ($child instanceof ExpressionNode) {
 				return true;
 			}
@@ -379,7 +380,7 @@ final class SchemaQueryBuilder
 
 	private static function validateFields(SelectQuery|RelationRef $level, RepresentationSchema $schema): void
 	{
-		foreach ($schema->getPublicFields() as $field) {
+		foreach ($schema->getFields(RepresentationFieldRole::Public) as $field) {
 			$ref = self::schemaFieldRef($level, $field);
 			$mapped = QueryRepresentationSchemaCompiler::bindReference($level, $ref, $field->getPath());
 			if ($mapped->getCollection() !== $field->getCollection()

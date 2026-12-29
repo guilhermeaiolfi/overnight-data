@@ -120,7 +120,7 @@ final class RelationFieldTest extends TestCase
 			],
 		]);
 		self::assertSame('', $schema->getPath());
-		self::assertSame(['id', 'author', 'tags'], $schema->getPaths());
+		self::assertSame(['id', 'author', 'tags'], array_keys($schema->getNodes()));
 		self::assertTrue($schema->getRelation('author')->isSingle());
 		self::assertTrue($schema->getRelation('tags')->isMany());
 		$rank = $schema->getRelation('tags')->getRelatedSchema()->getField('rank');
@@ -832,7 +832,7 @@ final class RelationFieldTest extends TestCase
 		$query = $session->query($registry->getCollection('posts'));
 		$query->select(new ObjectSelection('details', 'id'), $query->authorId->as('details.code'));
 		$schema = $query->getRepresentationSchema();
-		self::assertSame(['details'], $schema->getPaths());
+		self::assertSame(['details'], array_keys($schema->getNodes()));
 		self::assertSame(['id', 'code'], array_keys($schema->getNodes()['details']->children));
 		$expected = ['details' => ['id' => 1, 'code' => 20]];
 		self::assertSame($expected, $query->fetchOne(1));

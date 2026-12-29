@@ -53,7 +53,7 @@ final class PropertySnapshotTest extends TestCase
 		$reader = new PropertySnapshot();
 
 		self::assertSame('literal', $reader->read($dto)['info.name']);
-		$values = $reader->read($dto, $schema->getGroupedFieldPaths());
+		$values = $reader->read($dto, $schema->getGroupedValuePaths());
 		self::assertArrayHasKey('info.name', $values);
 		self::assertNull($values['info.name']);
 		self::assertArrayNotHasKey('info.email', $values);

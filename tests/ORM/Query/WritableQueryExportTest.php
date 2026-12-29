@@ -90,8 +90,8 @@ final class WritableQueryExportTest extends TestCase
 		self::assertInstanceOf(TrackedRepresentation::class, $state);
 
 		$schema = $state->schema;
-		self::assertTrue($schema->hasFieldForSource([], 'id'));
-		self::assertTrue($schema->hasFieldForSource([], 'name'));
+		self::assertTrue($schema->getSource([])?->hasField('id') ?? false);
+		self::assertTrue($schema->getSource([])?->hasField('name') ?? false);
 		self::assertFalse($schema->hasField('postCount'));
 		self::assertFalse($state->getRootRecord()->has('postCount'));
 		self::assertTrue($state->representation->has('postCount'));
@@ -115,7 +115,7 @@ final class WritableQueryExportTest extends TestCase
 		$states = $this->representationStates($session, $rows[0], $rows[1]);
 
 		self::assertCount(2, $states);
-		self::assertSame($states[0]->schema->getPaths(), $states[1]->schema->getPaths());
+		self::assertSame(array_keys($states[0]->schema->getBindings()), array_keys($states[1]->schema->getBindings()));
 	}
 
 	public function testEachRootObjectGetsItsOwnRepresentationState(): void

@@ -102,7 +102,7 @@ final readonly class ComputedNode implements ValueNodeInterface
 	}
 
 	/** @return iterable<FieldNode> */
-	public function inputFields(): iterable
+	public function getInputFields(): iterable
 	{
 		return array_values($this->inputs);
 	}

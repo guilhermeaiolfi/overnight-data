@@ -1227,7 +1227,7 @@ final class SelectQuery implements QuerySourceInterface
 				}
 				$changed = true;
 			} elseif ($expression instanceof ObjectNode && ProjectionMode::isSql($expression)) {
-				foreach ($expression->descendants() as $leaf) {
+				foreach ($expression->getDescendants() as $leaf) {
 					if ($leaf instanceof FieldNode) {
 						$items[] = $item->withExpression(
 							SchemaQueryBuilder::schemaFieldRef($this, $leaf)->as($leaf->getPath()),

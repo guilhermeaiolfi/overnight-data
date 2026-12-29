@@ -83,8 +83,8 @@ final readonly class RepresentationAttacher
 		$computedValues = [];
 		if ($confirmedRow !== []) {
 			// A manually supplied DTO can already contain edits relative to this confirmed row.
-			$fieldBindings = $schema->fieldBindings();
-			foreach ($schema->fieldBindings() as $path => [$source, $field]) {
+			$fieldBindings = $schema->getFieldBindings();
+			foreach ($schema->getFieldBindings() as $path => [$source, $field]) {
 				if ($source === $key && array_key_exists($field, $confirmedRow)) {
 					$properties[$path] = $confirmedRow[$field];
 
@@ -399,7 +399,7 @@ final readonly class RepresentationAttacher
 		if ($source === null || ! $source->getCollection()->hasPrimaryKey()) {
 			return false;
 		}
-		$visible = $reader->read($child, $childSchema->getGroupedFieldPaths());
+		$visible = $reader->read($child, $childSchema->getGroupedValuePaths());
 		$pkFields = $source->getCollection()->getPrimaryKey();
 		$pkPaths = $source->getPrimaryKeyPaths();
 		$present = 0;
@@ -427,7 +427,7 @@ final readonly class RepresentationAttacher
 	private function adoptedFieldBindings(RepresentationSchema $schema, array $sources): array
 	{
 		$bindings = [];
-		foreach ($schema->fieldBindings() as $path => [$sourceKey, $field]) {
+		foreach ($schema->getFieldBindings() as $path => [$sourceKey, $field]) {
 			$source = $sources[$sourceKey] ?? null;
 			if (
 				$source !== null

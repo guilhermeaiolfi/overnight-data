@@ -11,6 +11,8 @@ use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Record\RelationCoverage;
+use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
 use PHPUnit\Framework\TestCase;
@@ -54,8 +56,8 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		self::assertTrue($schema->hasField('name'));
 		self::assertTrue($schema->hasExpression('idSquared'));
 		self::assertFalse($schema->getExpression('idSquared')->isWritable());
-		self::assertContains('idSquared', $schema->getPaths());
-		self::assertSame(['name', 'idSquared'], $schema->getPublicScalarPaths());
+		self::assertTrue($schema->hasPath('idSquared'));
+		self::assertSame(['name', 'idSquared'], array_keys($schema->getNodes()));
 	}
 
 	public function testUsesAliasAsRepresentationPathWhenSelectedFieldIsAliased(): void
@@ -85,10 +87,10 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		self::assertFalse($schema->getField('id')->shouldSkipWhenMissing());
 		self::assertTrue($schema->getField('name')->isWritable());
 		self::assertTrue($schema->getField('name')->isPublic());
-		self::assertSame(['name'], $schema->getPublicScalarPaths());
-		self::assertSame(['id'], $schema->getImplicitScalarPaths());
-		self::assertSame([$schema->getField('name')], $schema->getPublicFields());
-		self::assertSame([$schema->getField('id')], $schema->getImplicitFields());
+		self::assertSame(['name'], array_keys($schema->getNodes()));
+		self::assertSame(['id'], array_map(static fn (FieldNode $f): string => $f->getPath(), $schema->getFields(RepresentationFieldRole::Implicit)));
+		self::assertSame([$schema->getField('name')], $schema->getFields(RepresentationFieldRole::Public));
+		self::assertSame([$schema->getField('id')], $schema->getFields(RepresentationFieldRole::Implicit));
 	}
 
 	public function testSupportsCompositePrimaryKeys(): void
@@ -352,8 +354,8 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 		self::assertTrue($postsSchema->hasField('title'));
 		self::assertTrue($postsSchema->hasExpression('headlineBang'));
 		self::assertFalse($postsSchema->getExpression('headlineBang')->isWritable());
-		self::assertContains('headlineBang', $postsSchema->getPaths());
-		self::assertSame(['title', 'headlineBang'], $postsSchema->getPublicScalarPaths());
+		self::assertTrue($postsSchema->hasPath('headlineBang'));
+		self::assertSame(['title', 'headlineBang'], array_keys($postsSchema->getNodes()));
 	}
 
 	public function testUnqualifiedRelationCoverageIsFull(): void
@@ -644,7 +646,7 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 	 */
 	private function implicitSourceFieldPath(RepresentationSchema $schema, array $sourcePath, string $fieldName): string
 	{
-		foreach ($schema->getImplicitFields() as $field) {
+		foreach ($schema->getFields(RepresentationFieldRole::Implicit) as $field) {
 			if ($field->getFieldName() === $fieldName && $field->getSourcePath() === $sourcePath) {
 				return $field->getPath();
 			}

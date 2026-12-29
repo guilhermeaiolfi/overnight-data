@@ -14,7 +14,7 @@ use OutOfBoundsException;
 /**
  * Immutable projection view for one occurrence of a {@see Record}.
  *
- * Holds observed field bindings (structurally shared with {@see RepresentationSchema::fieldBindings()}
+ * Holds observed field bindings (structurally shared with {@see RepresentationSchema::getFieldBindings()}
  * on complete rows), source records by path key, SQL expressions / confirmed computations, and
  * occurrence-specific relation slices without mutating or attaching WeakMaps to {@see Record}.
  */

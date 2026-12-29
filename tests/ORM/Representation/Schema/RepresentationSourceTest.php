@@ -90,7 +90,7 @@ final class RepresentationSourceTest extends TestCase
 		self::assertSame([$first, $second], $source->getFields());
 		self::assertSame($first, $source->getBinding('name'));
 		self::assertSame('name', $source->getFieldPath('name'));
-		self::assertSame($first, $schema->getFieldForSource([], 'name'));
+		self::assertSame($first, $schema->getSource([])?->getBinding('name'));
 	}
 
 	public function testPrimaryKeyPlacePathsFollowFirstBindingInKeyOrder(): void

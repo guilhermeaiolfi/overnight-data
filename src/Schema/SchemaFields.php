@@ -101,70 +101,68 @@ final class SchemaFields
 	{
 		$path = $schema->getOrigin()?->getRelationPath();
 		$represented = $schema->getRepresentedPath();
-		self::addIdentity($schema, $schema->getCollection(), $represented, $path?->resultLinks() ?? []);
+		$sources = $schema->getSources();
+		$existing = [];
+		foreach ($sources as $source) {
+			$sourceKey = $source->getPathKey();
+			foreach ($source->getFields() as $field) {
+				$existing[$sourceKey][$field->getFieldName()] = true;
+			}
+		}
+
+		$reserved = [];
+		$toInsert = [];
+		$queue = static function (CollectionInterface $collection, array $sourcePath, array $links) use ($schema, $represented, &$existing, &$reserved, &$toInsert): void {
+			if (! $collection->hasPrimaryKey()) {
+				return;
+			}
+			$sourceKey = FieldNode::sourcePathKey($sourcePath);
+			$isRepresented = $represented === $sourcePath;
+			foreach ($collection->getPrimaryKey() as $fieldName) {
+				if (isset($existing[$sourceKey][$fieldName])) {
+					continue;
+				}
+				$base = $isRepresented ? $fieldName : implode('.', [...$sourcePath, $fieldName]);
+				$identityPath = $base;
+				$n = 2;
+				while (isset($reserved[$identityPath]) || $schema->hasPath($identityPath)) {
+					$identityPath = $base . '_' . $n++;
+				}
+				$existing[$sourceKey][$fieldName] = true;
+				$reserved[$identityPath] = true;
+				$toInsert[] = new FieldNode(
+					$identityPath,
+					$collection,
+					$fieldName,
+					writable: false,
+					sourcePath: $sourcePath,
+					role: RepresentationFieldRole::Implicit,
+					sourceLinks: $links,
+					origin: $schema->getOrigin(),
+				);
+			}
+		};
+
+		$queue($schema->getCollection(), $represented, $path?->resultLinks() ?? []);
 		// A managed computation needs the same source identity as a selected flat field.
 		// Only the identity is indexed. The dependencies stay private to the computation.
 		foreach ($schema->getComputedNodes() as $node) {
 			foreach ([$node->getInputs(), $node->getOutputs()] as $fields) {
 				foreach ($fields as $field) {
 					if ($field->getSelectionPath()) {
-						self::addIdentity($schema, $field->getCollection(), $field->getSourcePath(), $field->getSourceLinks());
+						$queue($field->getCollection(), $field->getSourcePath(), $field->getSourceLinks());
 					}
 				}
 			}
 		}
-		foreach ($schema->getSources() as $source) {
+		foreach ($sources as $source) {
 			if ($source->isFlat()) {
-				self::addIdentity($schema, $source->getCollection(), $source->getPath(), $source->getSourceLinks());
+				$queue($source->getCollection(), $source->getPath(), $source->getSourceLinks());
 			}
 		}
-	}
 
-	/**
-	 * @param list<string> $sourcePath
-	 * @param list<RelationInterface> $links
-	 */
-	private static function addIdentity(RepresentationSchema $schema, CollectionInterface $collection, array $sourcePath, array $links): void
-	{
-		if (! $collection->hasPrimaryKey()) {
-			return;
+		if ($toInsert !== []) {
+			$schema->insertAll($toInsert);
 		}
-		foreach ($collection->getPrimaryKey() as $fieldName) {
-			if ($schema->hasFieldForSource($sourcePath, $fieldName)) {
-				continue;
-			}
-			$represented = $schema->getRepresentedPath() === $sourcePath;
-			$schema->insert(new FieldNode(
-				self::identityPath($schema, $represented ? [] : $sourcePath, $fieldName),
-				$collection,
-				$fieldName,
-				writable: false,
-				sourcePath: $sourcePath,
-				role: RepresentationFieldRole::Implicit,
-				sourceLinks: $links,
-				origin: $schema->getOrigin(),
-			));
-		}
-	}
-
-	/**
-	 * @param list<string> $sourcePath
-	 */
-	private static function identityPath(RepresentationSchema $schema, array $sourcePath, string $fieldName): string
-	{
-		$path = $sourcePath === []
-			? $fieldName
-			: implode('.', [...$sourcePath, $fieldName]);
-
-		if (! $schema->hasPath($path)) {
-			return $path;
-		}
-
-		$n = 2;
-		do {
-			$fallback = $path . '_' . $n++;
-		} while ($schema->hasPath($fallback));
-
-		return $fallback;
 	}
 }

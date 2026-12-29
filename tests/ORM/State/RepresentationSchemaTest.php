@@ -10,10 +10,13 @@ use function ON\Data\Query\x;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\SelectionContext;
+use ON\Data\Schema\SelectionInterface;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\ORM\Support\OrmFixture;
@@ -41,7 +44,7 @@ final class RepresentationSchemaTest extends TestCase
 		$schema->insert($relation);
 		$schema->insert($email);
 
-		self::assertSame(['name', 'posts', 'email'], $schema->getPaths());
+		self::assertSame(['name', 'posts', 'email'], array_keys($schema->getNodes()));
 		self::assertTrue($schema->hasPath('name'));
 		self::assertTrue($schema->hasPath('posts'));
 		self::assertFalse($schema->hasPath('missing'));
@@ -65,7 +68,7 @@ final class RepresentationSchemaTest extends TestCase
 
 		self::assertTrue($schema->hasExpression('lineTotal'));
 		self::assertTrue($schema->hasPath('lineTotal'));
-		self::assertSame(['name', 'lineTotal'], $schema->getPaths());
+		self::assertSame(['name', 'lineTotal'], array_keys($schema->getNodes()));
 		self::assertFalse($schema->getExpression('lineTotal')->isWritable());
 
 		$this->expectException(InvalidSchemaException::class);
@@ -125,7 +128,7 @@ final class RepresentationSchemaTest extends TestCase
 		$schema->insert($writable);
 		$schema->insert($this->fieldSchema('upperName', false));
 
-		self::assertSame([$writable], $schema->getWritableFieldSchemas());
+		self::assertSame([$writable], $schema->getFields(writable: true));
 	}
 
 	public function testRelationSchemasAreNotReturnedByFieldFilters(): void
@@ -137,7 +140,7 @@ final class RepresentationSchemaTest extends TestCase
 		$schema->insert($readOnly);
 		$schema->insert($this->relationSchema('posts'));
 
-		self::assertSame([$writable], $schema->getWritableFieldSchemas());
+		self::assertSame([$writable], $schema->getFields(writable: true));
 	}
 
 	public function testFieldInsertionOrderIsPreserved(): void
@@ -168,19 +171,13 @@ final class RepresentationSchemaTest extends TestCase
 		));
 
 		self::assertSame([$name, $id, $email], $schema->getFields());
-		self::assertSame([$name, $email], $schema->getPublicFields());
-		self::assertSame([$id], $schema->getImplicitFields());
-		self::assertSame([$name, $email], $schema->getFieldsByRole(RepresentationFieldRole::Public));
-		self::assertSame(['name', 'email'], $schema->getFieldPathsByRole(RepresentationFieldRole::Public));
-		self::assertSame(['id'], $schema->getFieldPathsByRole(RepresentationFieldRole::Implicit));
-		self::assertSame(['name', 'email', 'lineTotal'], $schema->getPublicScalarPaths());
-		self::assertSame(['id'], $schema->getImplicitScalarPaths());
-		self::assertSame(
-			[$email],
-			$schema->filterFields(static fn (FieldNode $field): bool => $field->getPath() === 'email'),
-		);
-		self::assertSame(['name', 'id', 'email', 'posts', 'lineTotal'], $schema->getPaths());
+		self::assertSame([$name, $email], $schema->getFields(RepresentationFieldRole::Public));
+		self::assertSame([$id], $schema->getFields(RepresentationFieldRole::Implicit));
+		self::assertSame([$name, $email], $schema->getFields(RepresentationFieldRole::Public));
+		self::assertSame(['name', 'email'], array_map(static fn (FieldNode $field): string => $field->getPath(), $schema->getFields(RepresentationFieldRole::Public)));
+		self::assertSame(['id'], array_map(static fn (FieldNode $field): string => $field->getPath(), $schema->getFields(RepresentationFieldRole::Implicit)));
 		self::assertSame(['name', 'email', 'posts', 'lineTotal'], array_keys($schema->getNodes()));
+		self::assertSame(['name', 'id', 'email', 'posts', 'lineTotal'], array_keys($schema->getBindings()));
 	}
 
 	public function testFlatHeterogeneousFieldsCanTargetCollectionsOtherThanRoot(): void
@@ -194,8 +191,8 @@ final class RepresentationSchemaTest extends TestCase
 		$schema->insert($foreign);
 
 		self::assertSame('users', $schema->getCollectionName());
-		self::assertSame($root, $schema->getFieldForSource([], 'name'));
-		self::assertSame($foreign, $schema->getFieldForSource(['company'], 'title'));
+		self::assertSame($root, $schema->getSource([])?->getBinding('name'));
+		self::assertSame($foreign, $schema->getSource(['company'])?->getBinding('title'));
 	}
 
 	public function testFindsStructuralFieldForSourcePathAndField(): void
@@ -205,9 +202,9 @@ final class RepresentationSchemaTest extends TestCase
 		$schema = new RepresentationSchema($users);
 		$schema->insert($field);
 
-		self::assertSame($field, $schema->getFieldForSource([], 'name'));
-		self::assertTrue($schema->hasFieldForSource([], 'name'));
-		self::assertFalse($schema->hasFieldForSource([], 'email'));
+		self::assertSame($field, $schema->getSource([])?->getBinding('name'));
+		self::assertTrue($schema->getSource([])?->hasField('name') ?? false);
+		self::assertFalse($schema->getSource([])?->hasField('email') ?? false);
 	}
 
 	public function testSameTerminalCollectionFieldsStayDistinctBySourcePath(): void
@@ -219,11 +216,11 @@ final class RepresentationSchemaTest extends TestCase
 		$schema->insert($rootName);
 		$schema->insert($managerName);
 
-		self::assertSame($rootName, $schema->getFieldForSource([], 'name'));
-		self::assertSame($managerName, $schema->getFieldForSource(['manager'], 'name'));
+		self::assertSame($rootName, $schema->getSource([])?->getBinding('name'));
+		self::assertSame($managerName, $schema->getSource(['manager'])?->getBinding('name'));
 		self::assertNotSame(
-			$schema->getFieldForSource([], 'name'),
-			$schema->getFieldForSource(['manager'], 'name'),
+			$schema->getSource([])?->getBinding('name'),
+			$schema->getSource(['manager'])?->getBinding('name'),
 		);
 	}
 
@@ -280,7 +277,7 @@ final class RepresentationSchemaTest extends TestCase
 			self::fail('A group or leaf must not shadow an existing flat literal dotted path.');
 		} catch (InvalidSchemaException $error) {
 			self::assertStringContainsString('details.name', $error->getMessage());
-			self::assertSame(['details.name'], $flatFirst->getPaths());
+			self::assertSame(['details.name'], array_keys($flatFirst->getNodes()));
 		}
 
 		$groupFirst = new RepresentationSchema($users);
@@ -324,6 +321,143 @@ final class RepresentationSchemaTest extends TestCase
 		$this->expectExceptionMessage("Conflicting structural links at path 'alias'.");
 
 		$schema->getSources();
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testAtomicAddSelectionLeavesSchemaUnchangedOnFailure(bool $inspectBetween): void
+	{
+		$schema = new RepresentationSchema($this->users());
+		$schema->addSelection(new ObjectSelection('card', 'name'));
+		if ($inspectBetween) {
+			self::assertSame(['card', 'card.name'], array_keys($schema->getBindings()));
+		}
+
+		try {
+			$schema->addSelection(new ObjectSelection('card', 'id', 'name'));
+			self::fail('Expected duplicate card.name to be rejected.');
+		} catch (InvalidSchemaException $error) {
+			self::assertStringContainsString('card.name', $error->getMessage());
+		}
+
+		self::assertSame(['card', 'card.name'], array_keys($schema->getBindings()));
+		self::assertFalse($schema->hasPath('card.id'));
+		self::assertTrue($schema->hasField('card.name'));
+	}
+
+	public function testAtomicInsertObjectNodeCustomSelectionAndWithAdditionalFields(): void
+	{
+		$users = $this->users();
+		$schema = new RepresentationSchema($users);
+		$schema->addSelection(new ObjectSelection('card', 'name'));
+
+		try {
+			$schema->insert(new ObjectNode('card', [
+				'id' => new FieldNode('card.id', $users, 'id'),
+				'name' => new FieldNode('card.name', $users, 'name'),
+			]));
+			self::fail('Expected ObjectNode collision to be rejected atomically.');
+		} catch (InvalidSchemaException) {
+			self::assertSame(['card', 'card.name'], array_keys($schema->getBindings()));
+			self::assertFalse($schema->hasPath('card.id'));
+		}
+
+		try {
+			$schema->addSelection(new class () implements SelectionInterface {
+				public function compile(SelectionContext $context): array
+				{
+					return [
+						$context->field('email', 'extra'),
+						$context->object('card', ['id', 'name']),
+					];
+				}
+			});
+			self::fail('Expected multi-output selection collision to be rejected atomically.');
+		} catch (InvalidSchemaException) {
+			self::assertSame(['card', 'card.name'], array_keys($schema->getBindings()));
+			self::assertFalse($schema->hasPath('extra'));
+			self::assertFalse($schema->hasPath('card.id'));
+		}
+
+		$schema->seal();
+
+		try {
+			$schema->withAdditionalFields(
+				new FieldNode('extra', $users, 'email'),
+				new FieldNode('card', $users, 'name'),
+			);
+			self::fail('Expected withAdditionalFields() collision against ObjectNode.');
+		} catch (InvalidSchemaException $error) {
+			self::assertStringContainsString("Conflicting dotted-key path 'card'", $error->getMessage());
+			self::assertSame(['card', 'card.name'], array_keys($schema->getBindings()));
+		}
+
+		$extended = $schema->withAdditionalFields(new FieldNode('extra', $users, 'email'));
+		self::assertSame(['card', 'card.name'], array_keys($schema->getBindings()));
+		self::assertSame(['card', 'card.name', 'extra'], array_keys($extended->getBindings()));
+	}
+
+	public function testSealAndFinishProjectionRecursivelyFreezeNestedSchemas(): void
+	{
+		$sealed = new RepresentationSchema($this->users());
+		$sealedChild = new RepresentationSchema($this->posts());
+		$sealedChild->insert(new FieldNode('title', $this->posts(), 'title'));
+		$sealed->insert(new RelationNode('posts', $this->users(), 'posts', $sealedChild));
+		$sealed->seal();
+
+		try {
+			$sealedChild->insert(new FieldNode('id', $this->posts(), 'id'));
+			self::fail('Expected sealed nested schema to be immutable.');
+		} catch (InvalidSchemaException $error) {
+			self::assertStringContainsString('immutable', $error->getMessage());
+		}
+
+		$resolved = new RepresentationSchema($this->users());
+		$resolvedChild = new RepresentationSchema($this->posts());
+		$resolvedChild->insert(new FieldNode('title', $this->posts(), 'title'));
+		$resolved->insert(new RelationNode('posts', $this->users(), 'posts', $resolvedChild));
+		$resolved->finishProjection();
+
+		try {
+			$resolvedChild->insert(new FieldNode('id', $this->posts(), 'id'));
+			self::fail('Expected nested schema frozen by finishProjection() to be immutable.');
+		} catch (InvalidSchemaException $error) {
+			self::assertStringContainsString('immutable', $error->getMessage());
+		}
+	}
+
+	public function testWideDottedLabelsAndDeepGroupsPreserveOrderAndReads(): void
+	{
+		$users = $this->users();
+		$schema = new RepresentationSchema($users);
+		$expectedKeys = [];
+
+		for ($i = 0; $i < 210; ++$i) {
+			$path = "col_{$i}.field_{$i}";
+			$schema->insert(new FieldNode($path, $users, 'name'));
+			$expectedKeys[] = $path;
+		}
+
+		$segments = [];
+		for ($depth = 0; $depth < 12; ++$depth) {
+			$segments[] = "g{$depth}";
+			$expectedKeys[] = implode('.', $segments);
+		}
+		$segments[] = 'leaf';
+		$leafPath = implode('.', $segments);
+		$expectedKeys[] = $leafPath;
+		$schema->insert(new FieldNode($leafPath, $users, 'email'), $segments);
+
+		self::assertTrue($schema->hasPath('col_0.field_0'));
+		self::assertTrue($schema->hasPath('col_209.field_209'));
+		self::assertTrue($schema->hasPath($leafPath));
+		self::assertFalse($schema->hasPath('col_0'));
+
+		$firstBindings = array_keys($schema->getBindings());
+		self::assertSame($expectedKeys, $firstBindings);
+		self::assertSame($firstBindings, array_keys($schema->getBindings()));
+		self::assertSame($segments, $schema->getGroupedValuePaths()[$leafPath]);
+		self::assertArrayNotHasKey('col_0.field_0', $schema->getGroupedPaths());
 	}
 
 	private function fieldSchema(

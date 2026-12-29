@@ -145,7 +145,7 @@ final class FluentSelectionTest extends TestCase
 		$users->select(new class () implements SelectionInterface {
 			public function compile(SelectionContext $context): array
 			{
-				return [(new SelectionContext($context->collection()))->field('id')];
+				return [(new SelectionContext($context->getCollection()))->field('id')];
 			}
 		});
 	}
@@ -175,14 +175,14 @@ final class FluentSelectionTest extends TestCase
 			InvalidSchemaException::class,
 			static fn () => $users->select('email', $users->selection(new FluentAuditFields())->as('audit')),
 		);
-		self::assertSame(['id'], $users->getRepresentationSchema()->getPublicScalarPaths());
+		self::assertSame(['id'], array_keys($users->getRepresentationSchema()->getNodes()));
 
 		// Aliasing zero-output selection rejected atomically
 		$this->assertThrows(
 			InvalidSchemaException::class,
 			static fn () => $users->select('email', $users->selection(new FluentOptionalPhone(false))->as('phone')),
 		);
-		self::assertSame(['id'], $users->getRepresentationSchema()->getPublicScalarPaths());
+		self::assertSame(['id'], array_keys($users->getRepresentationSchema()->getNodes()));
 	}
 
 	public function testReselectReplacesSelectionsWhilePreservingConstraintsOnRootAndRelation(): void

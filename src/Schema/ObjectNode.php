@@ -18,12 +18,12 @@ final readonly class ObjectNode implements ValueNodeInterface
 	}
 
 	/** @return iterable<string, ValueNodeInterface> */
-	public function descendants(): iterable
+	public function getDescendants(): iterable
 	{
 		foreach ($this->children as $name => $child) {
 			yield $this->path . '.' . $name => $child;
 			if ($child instanceof self) {
-				yield from $child->descendants();
+				yield from $child->getDescendants();
 			}
 		}
 	}
@@ -61,7 +61,7 @@ final readonly class ObjectNode implements ValueNodeInterface
 	}
 
 	/** @return iterable<FieldNode> */
-	public function inputFields(): iterable
+	public function getInputFields(): iterable
 	{
 		return [];
 	}

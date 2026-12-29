@@ -63,7 +63,7 @@ final class TrackedRepresentation
 			$computed,
 		);
 
-		foreach ($schema->fieldBindings() as $path => [$source]) {
+		foreach ($schema->getFieldBindings() as $path => [$source]) {
 			if (isset($recordsBySourceKey[$source]) && array_key_exists($path, $properties)) {
 				$this->fieldBaseline[$path] = $properties[$path];
 			}

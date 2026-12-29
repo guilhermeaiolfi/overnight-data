@@ -176,7 +176,7 @@ final class DerivedOutputColumns
 		}
 
 		$paths = [];
-		foreach ($node->descendants() as $path => $child) {
+		foreach ($node->getDescendants() as $path => $child) {
 			if (! $child instanceof ObjectNode || $child->children === []) {
 				$paths[] = $path;
 			}

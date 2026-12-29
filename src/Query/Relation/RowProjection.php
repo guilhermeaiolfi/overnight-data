@@ -21,7 +21,7 @@ final readonly class RowProjection
 		$slots = [];
 		$fields = $columns->fields();
 		$bindings = $schema->getBindings();
-		foreach ($schema->publicPlacements() as [$path, $segments, $group]) {
+		foreach ($schema->getPublicPlacements() as [$path, $segments, $group]) {
 			$node = $bindings[$path];
 			$inputs = [];
 			if ($group) {

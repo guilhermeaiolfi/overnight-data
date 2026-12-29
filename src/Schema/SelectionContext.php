@@ -45,12 +45,12 @@ final readonly class SelectionContext
 		}
 	}
 
-	public function collection(): CollectionInterface
+	public function getCollection(): CollectionInterface
 	{
 		return $this->collection;
 	}
 
-	public function origin(): ?RelationInterface
+	public function getOrigin(): ?RelationInterface
 	{
 		return $this->origin;
 	}

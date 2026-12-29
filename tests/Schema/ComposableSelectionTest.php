@@ -49,34 +49,34 @@ final class ComposableSelectionTest extends TestCase
 
 		$id = $schema->getField('id');
 		self::assertTrue($id->isPublic());
-		self::assertSame([$id], iterator_to_array($id->inputFields(), false));
+		self::assertSame([$id], iterator_to_array($id->getInputFields(), false));
 
 		$card = $schema->getNodes()['card'];
 		self::assertInstanceOf(ObjectNode::class, $card);
 		self::assertTrue($card->isPublic());
-		self::assertSame([], iterator_to_array($card->inputFields(), false));
+		self::assertSame([], iterator_to_array($card->getInputFields(), false));
 
 		$display = $schema->getComputed('card.display');
 		self::assertSame('card.display', $display->getPath());
 		self::assertTrue($display->isPublic());
 		self::assertFalse($display->isWritable());
-		self::assertCount(2, iterator_to_array($display->inputFields(), false));
-		foreach ($display->inputFields() as $input) {
+		self::assertCount(2, iterator_to_array($display->getInputFields(), false));
+		foreach ($display->getInputFields() as $input) {
 			self::assertFalse($input->isPublic());
 			self::assertFalse($input->isWritable());
 		}
 
 		$contact = $card->children['contact'];
 		self::assertInstanceOf(ObjectNode::class, $contact);
-		self::assertSame([], iterator_to_array($contact->inputFields(), false));
+		self::assertSame([], iterator_to_array($contact->getInputFields(), false));
 
 		$expr = new ExpressionNode('calc', new stdClass());
 		self::assertTrue($expr->isPublic());
-		self::assertSame([], iterator_to_array($expr->inputFields(), false));
+		self::assertSame([], iterator_to_array($expr->getInputFields(), false));
 
 		$implicit = new FieldNode('id', $users, 'id', writable: false, role: RepresentationFieldRole::Implicit);
 		self::assertFalse($implicit->isPublic());
-		self::assertSame([$implicit], iterator_to_array($implicit->inputFields(), false));
+		self::assertSame([$implicit], iterator_to_array($implicit->getInputFields(), false));
 	}
 
 	public function testComposableSelectionsCompileAndExecuteAcrossSchemaAndQuery(): void
@@ -149,8 +149,8 @@ final class ComposableSelectionTest extends TestCase
 		self::assertSame(['name', 'lineTotal'], array_keys($itemSchema->getNodes()));
 		self::assertFalse($itemSchema->hasField('quantity'));
 		self::assertFalse($itemSchema->hasField('price'));
-		self::assertArrayNotHasKey('quantity', $itemSchema->fieldBindings());
-		self::assertArrayNotHasKey('price', $itemSchema->fieldBindings());
+		self::assertArrayNotHasKey('quantity', $itemSchema->getFieldBindings());
+		self::assertArrayNotHasKey('price', $itemSchema->getFieldBindings());
 
 		$lineTotal = $itemSchema->getComputed('lineTotal');
 		self::assertSame(['units', 'price'], array_keys($lineTotal->getInputs()));
@@ -371,7 +371,7 @@ final class ComposableSelectionTest extends TestCase
 
 		$schema = $query->getRepresentationSchema();
 		self::assertSame(['fullName'], array_keys($schema->getNodes()));
-		self::assertSame(['id'], $schema->getImplicitScalarPaths());
+		self::assertSame(['id'], array_map(static fn (FieldNode $f): string => $f->getPath(), $schema->getFields(RepresentationFieldRole::Implicit)));
 
 		$row = $query->fetchOne(1);
 		self::assertSame(['fullName' => 'Ada Lovelace'], $row);
@@ -452,7 +452,7 @@ final class ComposableSelectionTest extends TestCase
 			new class () implements SelectionInterface {
 				public function compile(SelectionContext $context): array
 				{
-					return [new FieldNode('id', $context->collection(), 'id', writable: false, role: RepresentationFieldRole::Implicit)];
+					return [new FieldNode('id', $context->getCollection(), 'id', writable: false, role: RepresentationFieldRole::Implicit)];
 				}
 			},
 		]));

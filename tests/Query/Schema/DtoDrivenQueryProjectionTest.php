@@ -21,7 +21,9 @@ use function ON\Data\Query\query;
 use ON\Data\Query\Schema\ClassRepresentationSchemaCompiler;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationFieldRole;
+use ON\Data\Schema\ValueNodeInterface;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
@@ -45,8 +47,14 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$schema = (new ClassRepresentationSchemaCompiler())->compile($users, DtoUserCard::class);
 
 		self::assertNotNull($schema);
-		self::assertSame(['id', 'name', 'companyName', 'countryCode'], $schema->getPublicScalarPaths());
-		self::assertSame(['company.id', 'company.country.id'], $schema->getImplicitScalarPaths());
+		self::assertSame(
+			['id', 'name', 'companyName', 'countryCode'],
+			array_keys(array_filter($schema->getNodes(), static fn ($node): bool => $node instanceof ValueNodeInterface)),
+		);
+		self::assertSame(
+			['company.id', 'company.country.id'],
+			array_map(static fn (FieldNode $f): string => $f->getPath(), $schema->getFields(RepresentationFieldRole::Implicit)),
+		);
 
 		$companyName = $schema->getField('companyName');
 		self::assertSame('companies', $companyName->getCollectionName());
@@ -61,8 +69,11 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		self::assertTrue($schema->hasRelation('posts'));
 		$postsRelation = $schema->getRelation('posts');
 		self::assertFalse($postsRelation->requiresQueryConstraints());
-		self::assertSame(['id', 'title', 'authorName'], $postsRelation->getRelatedSchema()->getPublicScalarPaths());
-		self::assertSame(['author.id'], $postsRelation->getRelatedSchema()->getImplicitScalarPaths());
+		self::assertSame(['id', 'title', 'authorName'], array_keys($postsRelation->getRelatedSchema()->getNodes()));
+		self::assertSame(
+			['author.id'],
+			array_map(static fn (FieldNode $f): string => $f->getPath(), $postsRelation->getRelatedSchema()->getFields(RepresentationFieldRole::Implicit)),
+		);
 
 		self::assertFalse($schema->hasPath('internalTag'));
 		self::assertFalse($schema->hasPath('selected'));
@@ -88,10 +99,13 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$schema = (new ClassRepresentationSchemaCompiler())->compile($users, DtoUserWithRawPosts::class);
 
 		self::assertNotNull($schema);
-		self::assertSame(['id'], $schema->getPublicScalarPaths());
+		self::assertSame(
+			['id'],
+			array_keys(array_filter($schema->getNodes(), static fn ($node): bool => $node instanceof ValueNodeInterface)),
+		);
 		self::assertSame(
 			['id', 'userId', 'title', 'published'],
-			$schema->getRelation('posts')->getRelatedSchema()->getPublicScalarPaths(),
+			array_keys($schema->getRelation('posts')->getRelatedSchema()->getNodes()),
 		);
 	}
 
@@ -209,7 +223,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$query = $runtime->query($posts);
 		$rows = $query->to(DtoPostWithAuthors::class)->orderBy($query->id->asc())->fetchAll();
 
-		self::assertSame(['id', 'name'], $query->getRepresentationSchema()->getRelation('authors')->getRelatedSchema()->getPublicScalarPaths());
+		self::assertSame(['id', 'name'], array_keys($query->getRepresentationSchema()->getRelation('authors')->getRelatedSchema()->getNodes()));
 		self::assertCount(3, $rows);
 		self::assertInstanceOf(DtoPostWithAuthors::class, $rows[0]);
 		self::assertCount(1, $rows[0]->authors);
@@ -227,7 +241,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$posts = $definitions->build()->getCollection('posts');
 		$query = $runtime->query($posts)->to(DtoPostWithUnionAuthors::class);
 
-		self::assertSame(['id', 'name'], $query->getRepresentationSchema()->getRelation('authors')->getRelatedSchema()->getPublicScalarPaths());
+		self::assertSame(['id', 'name'], array_keys($query->getRepresentationSchema()->getRelation('authors')->getRelatedSchema()->getNodes()));
 		$post = $query->fetchOne(10);
 		self::assertInstanceOf(DtoPostWithUnionAuthors::class, $post);
 		self::assertIsArray($post->authors);
@@ -248,7 +262,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$runtime = SqlRuntimeFactory::fromDatabase($database, gateway: $gateway);
 		$query = $runtime->query($users)->to(DtoUserWithUntypedPosts::class);
 
-		self::assertSame(['id', 'title', 'authorName'], $query->getRepresentationSchema()->getRelation('posts')->getRelatedSchema()->getPublicScalarPaths());
+		self::assertSame(['id', 'title', 'authorName'], array_keys($query->getRepresentationSchema()->getRelation('posts')->getRelatedSchema()->getNodes()));
 		$user = $query->fetchOne(1);
 		self::assertInstanceOf(DtoUserWithUntypedPosts::class, $user);
 		self::assertInstanceOf(DtoPostRow::class, $user->posts[0]);
@@ -265,7 +279,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$defaultQuery = $runtime->query($users)->to(DtoUserWithPhpDocPosts::class);
 		self::assertSame(
 			['id', 'userId', 'title', 'published'],
-			$defaultQuery->getRepresentationSchema()->getRelation('posts')->getRelatedSchema()->getPublicScalarPaths(),
+			array_keys($defaultQuery->getRepresentationSchema()->getRelation('posts')->getRelatedSchema()->getNodes()),
 		);
 		$defaultUser = $defaultQuery->fetchOne(1);
 		self::assertInstanceOf(DtoUserWithPhpDocPosts::class, $defaultUser);
@@ -279,7 +293,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		$optInQuery = $optInDatabase->query($users)->to(DtoUserWithPhpDocPosts::class);
 		self::assertSame(
 			['id', 'title', 'authorName'],
-			$optInQuery->getRepresentationSchema()->getRelation('posts')->getRelatedSchema()->getPublicScalarPaths(),
+			array_keys($optInQuery->getRepresentationSchema()->getRelation('posts')->getRelatedSchema()->getNodes()),
 		);
 		$optInUser = $optInQuery->fetchOne(1);
 		self::assertInstanceOf(DtoUserWithPhpDocPosts::class, $optInUser);
@@ -490,7 +504,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 		self::assertSame('Ada', $iterated[0]->name);
 
 		$schema = $query->getRepresentationSchema();
-		self::assertSame(['id', 'name'], $schema->getPublicScalarPaths());
+		self::assertSame(['id', 'name'], array_keys($schema->getNodes()));
 		self::assertSame(RepresentationFieldRole::Public, $schema->getField('id')->getRole());
 
 		$patch = new DtoUserSummary();

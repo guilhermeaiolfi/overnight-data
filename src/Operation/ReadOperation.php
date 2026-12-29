@@ -105,9 +105,9 @@ final class ReadOperation
 				if (! $node instanceof ValueNodeInterface) {
 					continue;
 				}
-				$leaves = $node instanceof ObjectNode ? $node->descendants() : [$node];
+				$leaves = $node instanceof ObjectNode ? $node->getDescendants() : [$node];
 				foreach ($leaves as $leaf) {
-					foreach ($leaf->inputFields() as $field) {
+					foreach ($leaf->getInputFields() as $field) {
 						$owner = $field->getCollection();
 						$name = $field->getFieldName();
 						$selectionPath = $field->getSelectionPath();

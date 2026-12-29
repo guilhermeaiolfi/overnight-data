@@ -536,7 +536,7 @@ final class Synchronizer
 			if ($targetRec === null) {
 				continue;
 			}
-			if ($tracked->schema->hasFieldForSource($sourcePath, $fieldNode->getFieldName())) {
+			if ($tracked->schema->getSource($sourcePath)?->hasField($fieldNode->getFieldName()) ?? false) {
 				continue;
 			}
 			if ($observedRoot !== null && $sourcePath === $representedPath) {
@@ -1182,7 +1182,7 @@ final class Synchronizer
 		$extraFields = [];
 
 		if ($schema !== null) {
-			foreach ($schema->rootValues($props) as $column => $value) {
+			foreach ($schema->getRootValues($props) as $column => $value) {
 				if (! isset($pkColSet[$column])) {
 					$scalars[$column] = $value;
 				} elseif ($value !== null) {

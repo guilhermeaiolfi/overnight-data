@@ -61,7 +61,7 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 		$viaProjection = $query->getRepresentationSchema();
 		$viaCompiler = (new QueryRepresentationSchemaCompiler())->compile($query);
 
-		self::assertSame($viaCompiler->getPaths(), $viaProjection->getPaths());
+		self::assertSame(array_keys($viaCompiler->getBindings()), array_keys($viaProjection->getBindings()));
 		self::assertSame('name', $viaProjection->getField('name')->getFieldName());
 	}
 
@@ -90,7 +90,7 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 		$session->adopt($dto, $schema);
 
 		self::assertSame($schema, $session->representations->getTracked($dto)?->schema);
-		self::assertSame(['id', 'name'], $schema->getPaths());
+		self::assertSame(['id', 'name'], array_keys($schema->getBindings()));
 	}
 
 	public function testUpdateWithoutSchemaRejectsUntrackedDto(): void

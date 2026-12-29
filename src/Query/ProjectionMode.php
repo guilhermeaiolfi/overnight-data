@@ -8,6 +8,7 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ObjectNode;
+use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\ValueNodeInterface;
 
 /** @internal Execution requirements of a routed selection. */
@@ -34,7 +35,7 @@ enum ProjectionMode
 			}
 		}
 
-		if ($managed && $query->getFetchSchema()?->getImplicitFields()) {
+		if ($managed && $query->getFetchSchema()?->getFields(RepresentationFieldRole::Implicit)) {
 			return self::Records;
 		}
 

@@ -525,7 +525,7 @@ final class WriteIntent
 			return $raw;
 		}
 
-		return $this->schema->rootValues($raw);
+		return $this->schema->getRootValues($raw);
 	}
 
 	/**

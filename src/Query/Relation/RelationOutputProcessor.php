@@ -135,7 +135,7 @@ final class RelationOutputProcessor
 		}
 
 		$public = [];
-		foreach ($representation->getSchema()->publicPlacements() as [$path, $segments, $isObject]) {
+		foreach ($representation->getSchema()->getPublicPlacements() as [$path, $segments, $isObject]) {
 			if ($isObject) {
 				$value = [];
 			} elseif (! $representation->has($path)) {
@@ -331,7 +331,7 @@ final class RelationOutputProcessor
 		$omitted = $cached[1] ?? [];
 		$sources = $shared === null ? $links : $links + $shared;
 
-		$fieldBindings = $managed ? [] : ($projectScalars ? $schema->fieldBindings() : []);
+		$fieldBindings = $managed ? [] : ($projectScalars ? $schema->getFieldBindings() : []);
 		$rawValues = [];
 		$computed = [];
 		if ($managed && $shared === null) {
@@ -420,7 +420,7 @@ final class RelationOutputProcessor
 				}
 				$sources = $links === [] ? $resolved : $links + $resolved;
 			}
-			$fieldBindings = $projectScalars ? $schema->fieldBindings() : [];
+			$fieldBindings = $projectScalars ? $schema->getFieldBindings() : [];
 			foreach ($fieldBindings as $path => [$key, $field]) {
 				if (isset($omitted[$path]) || (isset($sources[$key]) && ! $sources[$key]->has($field))) {
 					unset($fieldBindings[$path]);
@@ -500,7 +500,7 @@ final class RelationOutputProcessor
 	private static function extractFlat(RepresentationSchema $schema, array $row): array
 	{
 		$sources = [];
-		$bindings = $schema->fieldBindings();
+		$bindings = $schema->getFieldBindings();
 		foreach ($schema->getSources() as $source) {
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();

@@ -53,7 +53,7 @@ final class QueryRepresentationSchemaCompiler
 		$children = [];
 		foreach ($level->getRelationRefs() as $child) {
 			$name = $child->getName();
-			if (($schema->getBindings()[$name] ?? null) instanceof ObjectNode) {
+			if ($schema->find($name) instanceof ObjectNode) {
 				throw new InvalidSchemaException("Presentation group '{$name}' conflicts with relation '{$name}'.");
 			}
 			if ($child->hasSelectedSubtree()) {
@@ -87,7 +87,7 @@ final class QueryRepresentationSchemaCompiler
 					continue;
 				}
 				$name = $child->getPath();
-				$existing = $schema->getBindings()[$name] ?? null;
+				$existing = $schema->find($name);
 				$visible = $existing instanceof AbstractRelationNode ? $existing->isVisible() : $existing !== null;
 				if (isset($promoted[$name]) || $visible) {
 					throw RelationSelectionException::ambiguousPromotion(implode('.', $level->getPath()) ?: 'root', $name);
@@ -228,7 +228,7 @@ final class QueryRepresentationSchemaCompiler
 	private function insertField(RepresentationSchema $schema, FieldNode $field, ?array $segments = null): void
 	{
 		if ($segments === null) {
-			$existing = $schema->findDirectField($field->getPath());
+			$existing = $schema->find($field->getPath());
 			if ($existing instanceof FieldNode
 				&& $existing->getCollection() === $field->getCollection()
 				&& $existing->getSourcePath() === $field->getSourcePath()

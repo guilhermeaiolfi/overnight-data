@@ -19,7 +19,9 @@ use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\Computed;
 use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\RepresentationFieldRole;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PDO;
@@ -251,7 +253,7 @@ final class OrderProductsTest extends TestCase
 		self::assertSame([], $item->getSource([])->getFields());
 		self::assertFalse($item->getSource([])->isRepresented());
 		self::assertTrue($item->getSource(['product'])->isRepresented());
-		self::assertSame(['id'], $item->getImplicitScalarPaths());
+		self::assertSame(['id'], array_map(static fn (FieldNode $f): string => $f->getPath(), $item->getFields(RepresentationFieldRole::Implicit)));
 		self::assertFalse($item->hasPath('slot'));
 		$product = ['name' => 'Keyboard'];
 		self::assertSame([[$product, $product], [$product]], array_column($orders->fetchAll(), 'products'));
@@ -608,7 +610,7 @@ final class OrderProductsTest extends TestCase
 		$rows = [];
 		foreach ($items as $item) {
 			$row = [];
-			foreach ($relation->getRelatedSchema()->getPublicFields() as $field) {
+			foreach ($relation->getRelatedSchema()->getFields(RepresentationFieldRole::Public) as $field) {
 				$record = $item;
 				foreach ($field->getSourceLinks() as $step) {
 					$next = $store->follow($record, $step->resolveSchema())['members'];
@@ -833,7 +835,7 @@ final class OrderProductsTest extends TestCase
 		$schema = $orders->getRepresentationSchema();
 		$item = $schema->getRelation('products')->getRelatedSchema();
 		self::assertSame(['product'], $item->getRepresentedPath());
-		self::assertSame(['id', 'name', 'slot', 'manufacturerId'], $item->getPublicScalarPaths());
+		self::assertSame(['id', 'name', 'slot', 'manufacturerId'], array_keys($item->getNodes()));
 		self::assertFalse($item->hasField('quantity'));
 		self::assertSame('order_items', $item->getSource([])->getCollection()->getName());
 		self::assertSame([10, 10], array_column($orders->fetchOne(1)['products'], 'id'));

@@ -51,7 +51,7 @@ final class DataRuntimeTest extends TestCase
 			->end()->build()->getCollection('users');
 
 		$query = $runtime->query($users)->to(AbstractUserDto::class);
-		self::assertSame(['id', 'name'], $query->getRepresentationSchema()->getPublicScalarPaths());
+		self::assertSame(['id', 'name'], array_keys($query->getRepresentationSchema()->getNodes()));
 
 		$rows = $query->fetchAll();
 		self::assertCount(1, $rows);
