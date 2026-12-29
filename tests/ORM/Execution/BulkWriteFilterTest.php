@@ -29,9 +29,11 @@ use ON\Database\Query\Condition\ConditionList;
 use ON\Database\Query\Expr;
 use ON\Database\Query\Expression\ColumnExpr;
 use ON\Database\Query\Tag\TagSet;
+use PHPUnit\Framework\Attributes\DataProviderExternal;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use Tests\ON\Data\Fixture\TagPrefixCases;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class BulkWriteFilterTest extends TestCase
@@ -190,27 +192,52 @@ final class BulkWriteFilterTest extends TestCase
 		$command->freeze();
 	}
 
-	#[TestWith([false])]
-	#[TestWith([true])]
-	public function testLogicalQueryColonPolicyTagRemainsMandatoryInBulkCommands(bool $joined): void
+	#[DataProviderExternal(TagPrefixCases::class, 'policy')]
+	public function testBulkTranslationPreservesPolicyPrefixes(string $tag, bool $matches): void
 	{
 		$session = new Session($this->database);
 		$query = $session->query($this->posts);
+		$query->whereTagged([$tag, 'filter.draft'], $query->field('id')->eq(1));
+		self::assertSame($matches, $query->hasConditionPrefix(ConditionTag::POLICY));
+
+		$session->on(CommandHook::Enrich, static function (Command $command) use ($tag, $matches): void {
+			$conditions = $command->getConditions();
+			self::assertSame($matches, $conditions->hasPrefix(ConditionTag::POLICY));
+			self::assertSame($matches, $conditions->hasTag($tag));
+			self::assertFalse($conditions->hasTag('filter.draft'));
+			$conditions->removeByPrefix(ConditionTag::POLICY);
+		});
+
+		$other = $query->join($this->posts, JoinType::INNER, 'other');
+		$other->on($other->field('id')->eq($query->field('id')));
+		$session->bulk($query)->update(['title' => 'Published']);
+
+		if ($matches) {
+			$this->expectException(LogicException::class);
+			$this->expectExceptionMessage('Mandatory policy or structural condition was removed');
+		}
+		self::assertTrue($session->flush());
+		self::assertSame([['title' => 'Published'], ['title' => 'Draft']], $this->database->fetchAll('SELECT title FROM posts ORDER BY id'));
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testPolicyOnDirectFilterOrJoinRemainsMandatory(bool $joined): void
+	{
+		$session = new Session($this->database);
+		$query = $session->query($this->posts);
+		$query->where($query->field('title')->eq('Draft'));
+		$tags = TagSet::of(['filter.visible', 'policy:tenant']);
 		if ($joined) {
 			$other = $query->join($this->posts, JoinType::INNER, 'other');
 			$other->on($other->field('id')->eq($query->field('id')));
+			$other->onTagged($tags, $other->field('id')->eq(1));
+		} else {
+			$query->whereTagged($tags, $query->field('id')->eq(1));
 		}
 
-		$policyTagSet = TagSet::of('policy:tenant');
-		$query->whereTagged($policyTagSet, $query->field('id')->eq(1));
-
-		// On logical SelectQuery, ':' is not a prefix boundary (dot-only semantics).
-		self::assertFalse($query->hasConditionPrefix(ConditionTag::POLICY));
-		self::assertTrue($query->hasConditionTag('policy:*'));
-
-		// Once translated into ORM bulk commands, ON\Database TagSet::hasPrefix() enforces policy:tenant.
 		$session->on(CommandHook::Enrich, static function (Command $command): void {
-			self::assertTrue($command->getConditions()->hasPrefix(ConditionTag::POLICY));
+			self::assertTrue($command->getConditions()->hasTag('policy:tenant'));
 			$command->getConditions()->removeByPrefix(ConditionTag::POLICY);
 		});
 

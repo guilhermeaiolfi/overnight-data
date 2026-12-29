@@ -9,10 +9,8 @@ use InvalidArgumentException;
 use ON\Database\Query\Tag\TagSet;
 
 /**
- * Stateless logical-query tag rules and immutable operations over {@see TagSet}.
- *
- * Enforces non-empty dot-separated segments, dot-only prefix boundaries, and provides
- * immutable set transformations not defined on {@see TagSet}.
+ * Validates logical tag segments and provides immutable transformations over {@see TagSet}.
+ * TagSet owns exact, wildcard and prefix matching.
  */
 final class QueryTags
 {
@@ -43,36 +41,17 @@ final class QueryTags
 
 	public static function matchesPrefix(string $tag, BackedEnum|string $prefix): bool
 	{
-		return self::underPrefix($tag, self::normalizeTag($prefix));
-	}
-
-	private static function underPrefix(string $tag, string $prefix): bool
-	{
-		return $tag === $prefix || str_starts_with($tag, $prefix . '.');
+		return self::hasPrefix(TagSet::of($tag), $prefix);
 	}
 
 	public static function hasPrefix(TagSet $set, BackedEnum|string $prefix): bool
 	{
-		return self::hasAnyPrefix($set, $prefix);
+		return $set->hasPrefix(self::normalizeTag($prefix));
 	}
 
 	public static function hasAnyPrefix(TagSet $set, BackedEnum|string ...$prefixes): bool
 	{
-		if ($prefixes === []) {
-			return false;
-		}
-
-		$normalizedPrefixes = array_map(self::normalizeTag(...), $prefixes);
-
-		foreach ($set->all() as $tag) {
-			foreach ($normalizedPrefixes as $prefix) {
-				if (self::underPrefix($tag, $prefix)) {
-					return true;
-				}
-			}
-		}
-
-		return false;
+		return $set->hasAnyPrefix(...array_map(self::normalizeTag(...), $prefixes));
 	}
 
 	/**
@@ -88,33 +67,45 @@ final class QueryTags
 
 	public static function without(TagSet $set, BackedEnum|string ...$patterns): ?TagSet
 	{
-		return self::excluding($set, array_map(TagSet::normalizePattern(...), $patterns), TagSet::matchesPattern(...));
+		if ($patterns === []) {
+			return $set;
+		}
+		$patterns = array_map(TagSet::normalizePattern(...), $patterns);
+
+		return self::excluding($set, static function (string $tag) use ($patterns): bool {
+			foreach ($patterns as $pattern) {
+				if (TagSet::matchesPattern($tag, $pattern)) {
+					return true;
+				}
+			}
+
+			return false;
+		});
 	}
 
 	public static function withoutPrefix(TagSet $set, BackedEnum|string ...$prefixes): ?TagSet
 	{
-		return self::excluding($set, array_map(self::normalizeTag(...), $prefixes), self::underPrefix(...));
-	}
-
-	/**
-	 * @param list<string> $patterns
-	 * @param callable(string, string): bool $matches
-	 */
-	private static function excluding(TagSet $set, array $patterns, callable $matches): ?TagSet
-	{
-		if ($patterns === []) {
+		$prefixes = array_map(self::normalizeTag(...), $prefixes);
+		if (! $set->hasAnyPrefix(...$prefixes)) {
 			return $set;
 		}
+		if (count($set->all()) === 1) {
+			return null;
+		}
 
+		// TagSet exposes prefix matching only on sets. Reuse each singleton across all prefixes.
+		return self::excluding($set, static fn (string $tag): bool => TagSet::of($tag)->hasAnyPrefix(...$prefixes));
+	}
+
+	/** @param callable(string): bool $matches */
+	private static function excluding(TagSet $set, callable $matches): ?TagSet
+	{
 		$existing = $set->all();
 		$remaining = [];
 		foreach ($existing as $tag) {
-			foreach ($patterns as $pattern) {
-				if ($matches($tag, $pattern)) {
-					continue 2;
-				}
+			if (! $matches($tag)) {
+				$remaining[] = $tag;
 			}
-			$remaining[] = $tag;
 		}
 
 		if ($remaining === []) {

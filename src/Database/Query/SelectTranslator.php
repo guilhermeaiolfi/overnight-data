@@ -51,6 +51,7 @@ use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
+use ON\Data\Query\Tag\QueryTags;
 use ON\Database\Database;
 use ON\Database\Query\Condition\ComparisonCondition as DbComparisonCondition;
 use ON\Database\Query\Condition\ComparisonOperator as DbComparisonOperator;
@@ -297,7 +298,7 @@ final class SelectTranslator
 
 		$policyTags = [];
 		foreach ($query->getJoins() as $join) {
-			if ($join->getConditions() === []) {
+			if ($join->getConditionList()->count() === 0) {
 				throw UnsupportedQueryException::forQuery($original, sprintf('Join "%s" requires at least one ON condition.', $join->getName()));
 			}
 			$alias = $join->getName();
@@ -312,8 +313,9 @@ final class SelectTranslator
 
 			$joinType = \strtoupper($join->effectiveType($scopeContext)->name);
 			$onConds = [];
-			foreach ($join->getConditions() as $cond) {
-				$onConds[] = $this->translateCondition($cond, $sourceTables);
+			foreach ($join->getConditionList() as $item) {
+				self::collectPolicyTags($item->getTagSet(), $policyTags);
+				$onConds[] = $this->translateCondition($item->getCondition(), $sourceTables);
 			}
 			foreach ($scopeContext->activeForSource($join) as $scope) {
 				self::collectPolicyTags(TagSet::of($scope->name), $policyTags);
@@ -686,12 +688,11 @@ final class SelectTranslator
 	 */
 	private static function collectPolicyTags(TagSet $tagSet, array &$policyTags): void
 	{
-		if (! $tagSet->hasTag(ConditionTag::POLICY) && ! $tagSet->hasPrefix(ConditionTag::POLICY)) {
+		if (! $tagSet->hasPrefix(ConditionTag::POLICY)) {
 			return;
 		}
 		foreach ($tagSet->all() as $tag) {
-			$single = TagSet::of($tag);
-			if ($single->hasTag(ConditionTag::POLICY) || $single->hasPrefix(ConditionTag::POLICY)) {
+			if (QueryTags::matchesPrefix($tag, ConditionTag::POLICY)) {
 				$policyTags[] = $tag;
 			}
 		}

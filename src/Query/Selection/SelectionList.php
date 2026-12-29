@@ -297,7 +297,7 @@ final class SelectionList implements IteratorAggregate, Countable
 		$normalized = QueryTags::normalizeTag($prefix);
 
 		foreach ($this->entries as $entry) {
-			if (QueryTags::hasPrefix($entry->getTagSet(), $normalized)) {
+			if ($entry->getTagSet()->hasPrefix($normalized)) {
 				return true;
 			}
 		}
@@ -325,7 +325,7 @@ final class SelectionList implements IteratorAggregate, Countable
 
 		return array_values(array_filter(
 			$this->entries,
-			static fn (SelectionItem $entry): bool => QueryTags::hasPrefix($entry->getTagSet(), $normalized),
+			static fn (SelectionItem $entry): bool => $entry->getTagSet()->hasPrefix($normalized),
 		));
 	}
 

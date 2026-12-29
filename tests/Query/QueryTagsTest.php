@@ -8,8 +8,10 @@ use InvalidArgumentException;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Tag\QueryTags;
 use ON\Database\Query\Tag\TagSet;
+use PHPUnit\Framework\Attributes\DataProviderExternal;
 use PHPUnit\Framework\TestCase;
 use Tests\ON\Data\Fixture\StatusEnum;
+use Tests\ON\Data\Fixture\TagPrefixCases;
 
 final class QueryTagsTest extends TestCase
 {
@@ -69,7 +71,19 @@ final class QueryTagsTest extends TestCase
 		QueryTags::of([]);
 	}
 
-	public function testGlobAndDotOnlyPrefixSemanticsDifferFromDatabaseColonPrefixes(): void
+	#[DataProviderExternal(TagPrefixCases::class, 'policy')]
+	public function testPrefixMatchesTagSetAndPreservesOtherTags(string $tag, bool $matches): void
+	{
+		$set = QueryTags::of([$tag, 'keep']);
+		self::assertSame($matches, $set->hasPrefix(ConditionTag::POLICY));
+		self::assertSame($matches, QueryTags::hasPrefix($set, ConditionTag::POLICY));
+		self::assertSame($matches, QueryTags::hasAnyPrefix($set, 'missing', ConditionTag::POLICY));
+		self::assertSame($matches, QueryTags::matchesPrefix($tag, ConditionTag::POLICY));
+		self::assertSame($matches ? ['keep'] : [$tag, 'keep'], QueryTags::withoutPrefix($set, 'missing', ConditionTag::POLICY)?->all());
+		self::assertSame([$tag, 'keep'], $set->all());
+	}
+
+	public function testPatternsAreDistinctFromPrefixes(): void
 	{
 		$set = QueryTags::of(['scope.on.soft_delete', 'restapi.request.filter.category', 'policy:tenant', 'facet:name']);
 
@@ -83,24 +97,17 @@ final class QueryTagsTest extends TestCase
 		self::assertFalse($set->hasTag('scoped.*'));
 		self::assertFalse($set->hasTag('scope'));
 
-		// ON\Database\Query\Tag\TagSet::hasPrefix() matches both ':' and '.' boundaries.
-		self::assertTrue($set->hasPrefix('policy'));
-		self::assertTrue($set->hasPrefix('facet'));
+		self::assertFalse($set->hasTag('facet.name'));
+		self::assertFalse($set->hasTag('facet.*'));
+		self::assertTrue(QueryTags::hasPrefix($set, 'facet'));
 
-		// QueryTags enforces strict dot-only prefix boundaries for logical queries.
 		self::assertTrue(QueryTags::hasPrefix($set, 'scope'));
 		self::assertTrue(QueryTags::hasPrefix($set, 'scope.on'));
 		self::assertTrue(QueryTags::hasPrefix($set, 'scope.on.soft_delete'));
 		self::assertTrue(QueryTags::hasPrefix($set, 'restapi.request'));
 		self::assertFalse(QueryTags::hasPrefix($set, 'scop'));
 		self::assertFalse(QueryTags::hasPrefix($set, 'restapi.req'));
-		self::assertFalse(QueryTags::hasPrefix($set, 'policy'));
-		self::assertFalse(QueryTags::hasPrefix($set, 'facet'));
-		self::assertFalse(QueryTags::matchesPrefix('policy:tenant', ConditionTag::POLICY));
-		self::assertTrue(QueryTags::matchesPrefix('policy.tenant', ConditionTag::POLICY));
-		self::assertTrue(QueryTags::matchesPrefix('policy', ConditionTag::POLICY));
-		self::assertTrue(QueryTags::hasAnyPrefix($set, 'other', 'restapi.request'));
-		self::assertFalse(QueryTags::hasAnyPrefix($set, 'policy', 'facet'));
+		self::assertFalse(QueryTags::hasAnyPrefix($set, 'missing', 'scop'));
 		self::assertFalse(QueryTags::hasAnyPrefix($set));
 
 		foreach (['.scope', 'scope.', 'scope..on', 'scope.*'] as $invalidPrefix) {
@@ -111,6 +118,15 @@ final class QueryTagsTest extends TestCase
 				$this->addToAssertionCount(1);
 			}
 		}
+	}
+
+	public function testExactAndWildcardRemovalKeepColonNamesDistinct(): void
+	{
+		$set = QueryTags::of(['facet', 'facet.color', 'facet:color', 'facets', 'facetColor']);
+
+		self::assertSame(['facet', 'facet:color', 'facets', 'facetColor'], QueryTags::without($set, 'facet.color')?->all());
+		self::assertSame(['facet:color', 'facets', 'facetColor'], QueryTags::without($set, 'facet', 'facet.*')?->all());
+		self::assertSame(['facets', 'facetColor'], QueryTags::withoutPrefix($set, 'facet')?->all());
 	}
 
 	public function testWithAddedWithoutAndWithoutPrefix(): void
@@ -139,14 +155,10 @@ final class QueryTagsTest extends TestCase
 		self::assertSame(['policy.app.tenant', 'policy:tenant'], $afterPrefix->all());
 		self::assertSame($afterPrefix, QueryTags::withoutPrefix($afterPrefix));
 
-		// Dot-only withoutPrefix removes policy.app.tenant while leaving policy:tenant untouched.
-		$afterPolicyPrefix = QueryTags::withoutPrefix($afterPrefix, ConditionTag::POLICY);
-		self::assertNotNull($afterPolicyPrefix);
-		self::assertSame(['policy:tenant'], $afterPolicyPrefix->all());
-		self::assertSame($afterPolicyPrefix, QueryTags::withoutPrefix($afterPolicyPrefix, ConditionTag::POLICY));
-
-		// Wildcard removal still removes colon-delimited tags.
-		self::assertNull(QueryTags::without($afterPolicyPrefix, 'policy:*'));
+		self::assertSame($afterPrefix, QueryTags::withoutPrefix($afterPrefix, 'missing'));
+		self::assertSame(['policy:tenant'], QueryTags::without($afterPrefix, 'policy.*')?->all());
+		self::assertSame(['policy.app.tenant'], QueryTags::without($afterPrefix, 'policy:*')?->all());
+		self::assertNull(QueryTags::withoutPrefix($afterPrefix, ConditionTag::POLICY));
 		self::assertNull(QueryTags::without($set, '*'));
 	}
 }

@@ -237,11 +237,25 @@ Those checks belong to the execution or translation boundary, not the query AST 
 
 Logical queries and ORM write commands share `ON\Database\Query\Tag\TagSet` as their immutable tag value object, while logical domain enums stay on `ON\Data\Query\Condition\ConditionTag` (`on.user`, `scope`, `policy`, `on.correlation`, `on.identity`) and `ON\Data\Query\Selection\SelectionTag` (`on.default`, `on.user`, `on.internal`).
 
-Logical query operations use `ON\Data\Query\Tag\QueryTags` on top of `TagSet`:
+Use dots for new names such as `facet.color`. Logical queries reject leading dots, trailing dots and empty dot segments (`..`) in tags, prefixes and scope names, including tags supplied in a prebuilt `TagSet`.
 
-- **Non-empty dot segments:** Stored tags and scope names reject leading `.`, trailing `.`, and `..` segments, including pre-built `TagSet` instances passed into logical query APIs.
-- **Wildcard matching:** Exact and `*` wildcard matching (`hasTag`, `hasAnyTag`, `hasAllTags`, `QueryTags::without`) comes directly from `TagSet`. `hasAllTags()` with zero patterns returns `false`.
-- **Dot-only logical prefixes vs ORM policy prefixes:** Logical query prefix helpers (`QueryTags::hasPrefix`, `withoutPrefix`, `SelectQuery::hasConditionPrefix`, `withoutConditionPrefix`, `hasSelectionPrefix`, `withoutSelectionPrefix`, and the corresponding `ConditionList`, `SelectionList`, `RelationRef`, and `Join` methods) match exact tags and `.`-delimited descendants only (`policy` matches `policy` and `policy.tenant`, not `policy:tenant` or `facet:name` for `facet`). ORM commands, `ChangeSet`, and `SelectTranslator` policy enforcement use `ON\Database\Query\Tag\TagSet::hasPrefix()`, which matches both `.` and `:` boundaries so tags such as `policy:tenant` remain enforced as mandatory policies.
+Query and ORM use the same prefix rule. A prefix matches the full name and descendants separated by either `.` or `:`. Exact names and wildcard patterns keep the two separators distinct.
+
+| Operation | Matches | Misses |
+| --- | --- | --- |
+| `hasConditionPrefix('facet')` | `facet`, `facet.color`, `facet:color` | `facets`, `facetColor` |
+| `hasConditionTag('facet.color')` | `facet.color` | `facet:color` |
+| `hasConditionTag('facet.*')` | `facet.color` | `facet`, `facet:color` |
+
+`withoutConditionPrefix('facet')` removes each matching condition, even if it has other tags. `replaceByPrefix()` replaces those conditions under the given prefix. `withoutSelectionPrefix('facet')` detaches only the matching tags and keeps a selection while any tag remains. These rules also apply to relation references and tagged join conditions.
+
+`hasTag`, `hasAnyTag` and `hasAllTags` accept exact names and `*` patterns. `hasAllTags()` with no patterns returns `false`. Scope exclusions use the same pattern matching. For example, `withoutScope('scope')` leaves `scope.published` active. Required scopes survive every exclusion.
+
+In bulk writes, predicates tagged `policy` or any descendant remain mandatory, including those on joins.
+
+### Upgrading from dot-only query prefixes
+
+If your application treated `:` as an opaque character, review prefix lookups, removals and replacements. A prefix of `facet` now includes `facet:color`. To limit removal to the previous set, use `withoutConditionTag('facet', 'facet.*')` or `withoutSelectionTag('facet', 'facet.*')`. Existing tags need no rewriting.
 
 ## Rebinding expressions
 
