@@ -76,8 +76,8 @@ final class SqlJoinExecutionTest extends TestCase
 			->fetchAll();
 
 		self::assertSame([
-			['name' => 'Ada', 'company.name' => 'Acme'],
-			['name' => 'Grace', 'company.name' => 'Acme'],
+			['name' => 'Ada', 'company' => ['name' => 'Acme']],
+			['name' => 'Grace', 'company' => ['name' => 'Acme']],
 		], $rows);
 	}
 
@@ -91,10 +91,51 @@ final class SqlJoinExecutionTest extends TestCase
 			->fetchAll();
 
 		self::assertSame([
-			['id' => 1, 'company.name' => 'Acme'],
-			['id' => 2, 'company.name' => 'Acme'],
-			['id' => 3, 'company.name' => null],
+			['id' => 1, 'company' => ['name' => 'Acme']],
+			['id' => 2, 'company' => ['name' => 'Acme']],
+			['id' => 3, 'company' => null],
 		], $rows);
+	}
+
+	public function testQualifiedFieldsDistinguishMissingCompaniesFromNullValues(): void
+	{
+		$this->pdo->exec('UPDATE companies SET name = NULL WHERE id = 1');
+		$this->pdo->exec('UPDATE users SET company_id = 999 WHERE id = 2');
+		$users = $this->database->query($this->registry->getCollection('users'));
+		$users->select('id', 'company.name')->orderBy($users->id->asc());
+
+		self::assertSame([
+			['id' => 1, 'company' => ['name' => null]],
+			['id' => 2, 'company' => null],
+			['id' => 3, 'company' => null],
+		], $users->fetchAll());
+		$rows = $users->to(stdClass::class)->fetchAll();
+		self::assertEquals((object) ['name' => null], $rows[0]->company);
+		self::assertNull($rows[1]->company);
+		self::assertNull($rows[2]->company);
+	}
+
+	public function testRelationFieldsKeepExplicitAliasesOnTheirRequestedPaths(): void
+	{
+		$users = $this->database->query($this->registry->getCollection('users'));
+		$users->select(
+			$users->company->name,
+			$users->company->name->as('companyName'),
+			$users->company->name->as('details.companyName'),
+		);
+
+		$expected = [
+			'companyName' => 'Acme',
+			'details' => ['companyName' => 'Acme'],
+			'company' => ['name' => 'Acme'],
+		];
+		self::assertSame($expected, $users->fetchOne(1));
+		self::assertSame($expected, $this->database->query($users->getRepresentationSchema())->fetchOne(1));
+		self::assertSame([
+			'companyName' => null,
+			'details' => ['companyName' => null],
+			'company' => null,
+		], $users->fetchOne(3));
 	}
 
 	public function testJoinedStarCanBeFetchedWithAndWithoutRowAssembly(): void
@@ -125,7 +166,7 @@ final class SqlJoinExecutionTest extends TestCase
 			->where(x()->eq($users->id, 1));
 
 		self::assertSame([
-			['id' => 1, 'company.id' => 1],
+			['id' => 1, 'company' => ['id' => 1]],
 		], $root->fetchAll());
 
 		$this->expectException(DuplicateDerivedOutputColumnException::class);
@@ -162,9 +203,22 @@ final class SqlJoinExecutionTest extends TestCase
 			->fetchAll();
 
 		self::assertSame([
-			['id' => 1, 'profile.bio' => 'Mathematician'],
-			['id' => 2, 'profile.bio' => 'Compiler pioneer'],
+			['id' => 1, 'profile' => ['bio' => 'Mathematician']],
+			['id' => 2, 'profile' => ['bio' => 'Compiler pioneer']],
 		], $rows);
+	}
+
+	public function testUnaliasedFieldsUseTheRelationCardinalityAndMergeWithSelectedChildren(): void
+	{
+		$users = $this->database->query($this->registry->getCollection('users'));
+		$users->select('id', $users->posts->title);
+		$users->posts->select('id')->orderBy($users->posts->id->asc());
+
+		self::assertSame([
+			'id' => 1,
+			'posts' => [['id' => 1, 'title' => 'Hello'], ['id' => 2, 'title' => 'World']],
+		], $users->fetchOne(1));
+		self::assertSame(['id' => 3, 'posts' => []], $users->fetchOne(3));
 	}
 
 	public function testHasManyJoinMultipliesRowsWithoutDeduplication(): void
@@ -172,14 +226,14 @@ final class SqlJoinExecutionTest extends TestCase
 		$users = $this->database->query($this->registry->getCollection('users'));
 
 		$rows = $users
-			->select($users->id, $users->posts->title)
+			->select($users->id, $users->posts->title->as('postTitle'))
 			->orderBy($users->id->asc(), $users->posts->title->asc())
 			->fetchAll();
 
 		self::assertSame([
-			['id' => 1, 'posts.title' => 'Hello'],
-			['id' => 1, 'posts.title' => 'World'],
-			['id' => 2, 'posts.title' => 'Graph'],
+			['id' => 1, 'postTitle' => 'Hello'],
+			['id' => 1, 'postTitle' => 'World'],
+			['id' => 2, 'postTitle' => 'Graph'],
 		], $rows);
 	}
 
@@ -366,14 +420,14 @@ final class SqlJoinExecutionTest extends TestCase
 		$articles = $this->database->query($this->registry->getCollection('articles'));
 
 		$rows = $articles
-			->select($articles->id, $articles->tags->name)
+			->select($articles->id, $articles->tags->name->as('tagName'))
 			->orderBy($articles->id->asc(), $articles->tags->name->asc())
 			->fetchAll();
 
 		self::assertSame([
-			['id' => 1, 'tags.name' => 'orm'],
-			['id' => 1, 'tags.name' => 'php'],
-			['id' => 2, 'tags.name' => 'sqlite'],
+			['id' => 1, 'tagName' => 'orm'],
+			['id' => 1, 'tagName' => 'php'],
+			['id' => 2, 'tagName' => 'sqlite'],
 		], $rows);
 	}
 
@@ -387,9 +441,9 @@ final class SqlJoinExecutionTest extends TestCase
 			->fetchAll();
 
 		self::assertSame([
-			['name' => 'Ada', 'account.name' => 'Platform'],
-			['name' => 'Grace', 'account.name' => 'Platform'],
-			['name' => 'Linus', 'account.name' => 'Infra'],
+			['name' => 'Ada', 'account' => ['name' => 'Platform']],
+			['name' => 'Grace', 'account' => ['name' => 'Platform']],
+			['name' => 'Linus', 'account' => ['name' => 'Infra']],
 		], $rows);
 	}
 
@@ -398,14 +452,14 @@ final class SqlJoinExecutionTest extends TestCase
 		$articles = $this->database->query($this->registry->getCollection('composite_articles'));
 
 		$rows = $articles
-			->select($articles->slug, $articles->tags->name)
+			->select($articles->slug, $articles->tags->name->as('tagName'))
 			->orderBy($articles->slug->asc(), $articles->tags->name->asc())
 			->fetchAll();
 
 		self::assertSame([
-			['slug' => 'joins', 'tags.name' => 'orm'],
-			['slug' => 'joins', 'tags.name' => 'php'],
-			['slug' => 'lonely', 'tags.name' => null],
+			['slug' => 'joins', 'tagName' => 'orm'],
+			['slug' => 'joins', 'tagName' => 'php'],
+			['slug' => 'lonely', 'tagName' => null],
 		], $rows);
 	}
 
@@ -414,15 +468,15 @@ final class SqlJoinExecutionTest extends TestCase
 		$users = $this->database->query($this->registry->getCollection('users'));
 
 		$rows = $users
-			->select($users->posts->title)
+			->select($users->posts->title->as('postTitle'))
 			->where(x()->eq($users->posts->published, true))
 			->orderBy($users->posts->title->asc())
 			->fetchAll();
 
 		self::assertSame([], $users->getJoins());
 		self::assertSame([
-			['posts.title' => 'Graph'],
-			['posts.title' => 'Hello'],
+			['postTitle' => 'Graph'],
+			['postTitle' => 'Hello'],
 		], $rows);
 	}
 
@@ -453,8 +507,8 @@ final class SqlJoinExecutionTest extends TestCase
 
 		self::assertSame([], $orders->getJoins());
 		self::assertSame([
-			['billingAddress.city' => 'Sao Paulo', 'shippingAddress.city' => 'Rio'],
-			['billingAddress.city' => 'Rio', 'shippingAddress.city' => 'Sao Paulo'],
+			['billingAddress' => ['city' => 'Sao Paulo'], 'shippingAddress' => ['city' => 'Rio']],
+			['billingAddress' => ['city' => 'Rio'], 'shippingAddress' => ['city' => 'Sao Paulo']],
 		], $rows);
 	}
 
@@ -1881,7 +1935,7 @@ final class SqlJoinExecutionTest extends TestCase
 		$this->expectExceptionMessage('cannot use JOIN loading');
 
 		$users
-			->select($users->latestPost->title)
+			->select($users->latestPost->title->as('latestTitle'))
 			->fetchAll();
 	}
 
@@ -1913,7 +1967,7 @@ final class SqlJoinExecutionTest extends TestCase
 		$users = $this->database->query($this->registry->getCollection('users_with_scoped_posts'));
 
 		try {
-			$users->select($users->posts->title)->fetchAll();
+			$users->select($users->posts->title->as('postTitle'))->fetchAll();
 			self::fail('Expected relation where rejection.');
 		} catch (UnsupportedQueryException $exception) {
 			self::assertStringContainsString('conditions that are not supported', $exception->getMessage());
@@ -1923,7 +1977,7 @@ final class SqlJoinExecutionTest extends TestCase
 
 		$this->expectException(UnsupportedQueryException::class);
 		$this->expectExceptionMessage('ordering that is not supported');
-		$users->select($users->posts->title)->fetchAll();
+		$users->select($users->posts->title->as('postTitle'))->fetchAll();
 	}
 
 	public function testThroughWhereIsRejected(): void
@@ -1932,7 +1986,7 @@ final class SqlJoinExecutionTest extends TestCase
 
 		$this->expectException(UnsupportedQueryException::class);
 		$this->expectExceptionMessage('through conditions that are not supported');
-		$articles->select($articles->tags->name)->fetchAll();
+		$articles->select($articles->tags->name->as('tagName'))->fetchAll();
 	}
 
 	public function testStructuredManyToManyStillRejectsUnsupportedThroughConstraints(): void
@@ -1951,7 +2005,7 @@ final class SqlJoinExecutionTest extends TestCase
 		$users = $this->database->query($corrupted->getCollection('users_missing_keys'));
 
 		try {
-			$users->select($users->posts->title)->fetchAll();
+			$users->select($users->posts->title->as('postTitle'))->fetchAll();
 			self::fail('Expected missing-key rejection.');
 		} catch (UnsupportedQueryException $exception) {
 			self::assertStringContainsString('cannot be joined because its key lists are incomplete', $exception->getMessage());
@@ -1961,14 +2015,14 @@ final class SqlJoinExecutionTest extends TestCase
 
 		$this->expectException(UnsupportedQueryException::class);
 		$this->expectExceptionMessage('is missing through metadata');
-		$articles->select($articles->tags->name)->fetchAll();
+		$articles->select($articles->tags->name->as('tagName'))->fetchAll();
 	}
 
 	public function testFailedDirectRelationResolutionLeavesNoStoredJoinsAndRetryPreservesOriginalError(): void
 	{
 		$corrupted = $this->corruptedIncompleteRelationsRegistry();
 		$users = $this->database->query($corrupted->getCollection('users_missing_keys'));
-		$users->select($users->posts->title);
+		$users->select($users->posts->title->as('postTitle'));
 
 		for ($attempt = 0; $attempt < 2; $attempt++) {
 			try {
@@ -1986,7 +2040,7 @@ final class SqlJoinExecutionTest extends TestCase
 	{
 		$corrupted = $this->corruptedIncompleteRelationsRegistry();
 		$articles = $this->database->query($corrupted->getCollection('articles_missing_through'));
-		$articles->select($articles->tags->name);
+		$articles->select($articles->tags->name->as('tagName'));
 
 		for ($attempt = 0; $attempt < 2; $attempt++) {
 			try {
@@ -2108,7 +2162,7 @@ final class SqlJoinExecutionTest extends TestCase
 			->orderBy($users->id->asc());
 
 		self::assertSame(2, $users->count());
-		self::assertSame(3, count($users->select($users->id, $users->posts->title)->fetchAll()));
+		self::assertSame(3, count($users->select($users->id, $users->posts->title->as('postTitle'))->fetchAll()));
 	}
 
 	public function testCountDeduplicatesCompositePrimaryKeysWhenJoinsMultiplyRows(): void
@@ -2121,7 +2175,7 @@ final class SqlJoinExecutionTest extends TestCase
 		self::assertSame(3, $employees->count());
 		self::assertSame(
 			5,
-			count($employees->select($employees->name, $employees->badges->badgeId)->fetchAll()),
+			count($employees->select($employees->name, $employees->badges->badgeId->as('badgeId'))->fetchAll()),
 		);
 	}
 

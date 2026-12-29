@@ -102,7 +102,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$state = $this->attachFlatProjection($object, $schema, [
 			'id' => 1,
 			'name' => 'Acme',
-			'company.id' => 5,
+			'__company_id' => 5,
 		], $session);
 
 		self::assertSame(['id' => 1], $state->getRootRecord()->getFields());
@@ -123,7 +123,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$state = $this->attachFlatProjection($object, $schema, [
 			'id' => 1,
 			'name' => 'Acme',
-			'company.id' => 5,
+			'__company_id' => 5,
 		], $session);
 
 		self::assertNotNull($session->representations->getTracked($object));
@@ -143,7 +143,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$this->attachFlatProjection($this->flatUser(1, 'Acme'), $schema, [
 			'id' => 1,
 			'name' => 'Acme',
-			'company.id' => 5,
+			'__company_id' => 5,
 		], $session);
 
 		$userRecord = $session->recordStore->find($users->getKey(1));
@@ -165,7 +165,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$state = $this->attachFlatProjection($this->flatUser(1, 'Acme'), $schema, [
 			'id' => 1,
 			'name' => 'Acme',
-			'company.id' => 5,
+			'__company_id' => 5,
 		], $session);
 
 		$idField = $state->schema->getField('id');
@@ -187,7 +187,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$state = $this->attachFlatProjection($this->flatUser(1, 'Acme'), $schema, [
 			'id' => 1,
 			'name' => 'Acme',
-			'company.id' => 5,
+			'__company_id' => 5,
 		], $session);
 
 		$userRecord = $session->recordStore->find($users->getKey(1));
@@ -216,7 +216,7 @@ final class WritableProjectionSourcesTest extends TestCase
 
 		$this->attachFlatProjection($object, $schema, [
 			'id' => 1,
-			'company.id' => 5,
+			'__company_id' => 5,
 		], $session);
 
 		$companyRecord = $session->recordStore->find($companies->getKey(5));
@@ -235,7 +235,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$session = SqliteMemoryHarness::create()->database->session();
 
 		try {
-			$this->attachFlatProjection($object, $schema, ['name' => 'Acme', 'company.id' => 5], $session);
+			$this->attachFlatProjection($object, $schema, ['name' => 'Acme', '__company_id' => 5], $session);
 			self::fail('The DTO must not supply a missing fetched identity.');
 		} catch (RuntimeException $error) {
 			self::assertStringContainsString('missing primary key identity', $error->getMessage());
@@ -255,7 +255,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$this->attachFlatProjection($this->flatUser(99, 'Object value'), $schema, [
 			'id' => 1,
 			'name' => 'Source row value',
-			'company.id' => 5,
+			'__company_id' => 5,
 		], $session);
 
 		self::assertInstanceOf(Record::class, $session->recordStore->find($users->getKey(1)));
@@ -277,7 +277,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$this->attachFlatProjection($object, $schema, [
 			'id' => 1,
 			'name' => null,
-			'company.id' => 5,
+			'__company_id' => 5,
 		], $session);
 
 		$company = $session->recordStore->find($companies->getKey(5));
@@ -302,7 +302,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$this->attachFlatProjection($this->flatUser(99, 'Acme'), $schema, [
 			'id' => null,
 			'name' => 'Acme',
-			'company.id' => 5,
+			'__company_id' => 5,
 		], SqliteMemoryHarness::create()->database->session());
 	}
 
@@ -340,7 +340,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$state = $this->attachFlatProjection($object, $schema, [
 			'id' => 1,
 			'name' => 'Acme',
-			'company.id' => 5,
+			'__company_id' => 5,
 		], $session);
 
 		self::assertNotNull($session->representations->getTracked($object));
@@ -357,7 +357,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$schema->insert(new FieldNode('name', $users, 'name', writable: true));
 		$schema->insert(new FieldNode('managerName', $users, 'name', writable: true, sourcePath: ['manager']));
 		$schema->insert(new FieldNode(
-			'manager.id',
+			'__manager_id',
 			$users,
 			'id',
 			writable: false,
@@ -376,7 +376,7 @@ final class WritableProjectionSourcesTest extends TestCase
 			'id' => 1,
 			'name' => 'Root',
 			'managerName' => 'Boss',
-			'manager.id' => 9,
+			'__manager_id' => 9,
 		], $session);
 
 		$rootRecord = $session->recordStore->find($users->getKey(1));
@@ -403,7 +403,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$schema->insert(new FieldNode('id', $users, 'id', writable: false));
 		$schema->insert(new FieldNode('managerName', $users, 'name', writable: true, sourcePath: ['manager']));
 		$schema->insert(new FieldNode(
-			'manager.id',
+			'__manager_id',
 			$users,
 			'id',
 			writable: false,
@@ -420,7 +420,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$state = $this->attachFlatProjection($object, $schema, [
 			'id' => 1,
 			'managerName' => 'Boss',
-			'manager.id' => 9,
+			'__manager_id' => 9,
 		], $session);
 
 		$idField = $state->schema->getField('id');
@@ -529,9 +529,9 @@ final class WritableProjectionSourcesTest extends TestCase
 		self::assertTrue($session->flush());
 	}
 
-	#[TestWith([true, ['id' => 1, 'name' => 'Acme', 'company.id' => 5], 5])]
+	#[TestWith([true, ['id' => 1, 'name' => 'Acme', '__company_id' => 5], 5])]
 	#[TestWith([true, ['id' => 1, 'name' => null], null])]
-	#[TestWith([false, ['id' => 1, 'name' => null, 'company.id' => 5], null])]
+	#[TestWith([false, ['id' => 1, 'name' => null, '__company_id' => 5], null])]
 	/** @param array<string, mixed> $row */
 	public function testTrackingRequiresTheSourceQualifiedIdentityPath(bool $bindIdentity, array $row, ?int $companyId): void
 	{
@@ -551,7 +551,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$schema->insert(new FieldNode('name', $companies, 'name', sourcePath: ['company']));
 		if ($bindIdentity) {
 			$schema->insert(new FieldNode(
-				'company.id',
+				'__company_id',
 				$companies,
 				'id',
 				writable: false,
@@ -624,7 +624,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$this->attachFlatProjection($this->flatUser(1, 'Acme'), $schema, [
 			'id' => 1,
 			'name' => 'Acme',
-			'company.id' => 5,
+			'__company_id' => 5,
 		], $session);
 
 		self::assertSame($existing, $session->recordStore->find($companies->getKey(5)));
@@ -667,7 +667,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$schema->insert(new FieldNode('id', $users, 'id', writable: false));
 		$schema->insert(new FieldNode('name', $companies, 'name', writable: true, sourcePath: ['company']));
 		$schema->insert(new FieldNode(
-			'company.id',
+			'__company_id',
 			$companies,
 			'id',
 			writable: false,

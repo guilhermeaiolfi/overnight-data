@@ -770,36 +770,40 @@ final class RelationFieldTest extends TestCase
 
 	#[TestWith([false])]
 	#[TestWith([true])]
-	public function testQualifiedFieldStaysFlatAcrossReadsAndFlush(bool $withTags): void
+	public function testQualifiedFieldNestsAcrossReadsAndFlush(bool $withTags): void
 	{
 		[, $session, $db, $registry] = $this->fixture();
 		$query = $session->query($registry->getCollection('posts'));
 		$query->select('id', $query->author->name, $query->authorId->as('details.reference'));
-		$expected = ['id' => 1, 'author.name' => 'Ada', 'details' => ['reference' => 20]];
+		$expected = ['id' => 1, 'details' => ['reference' => 20], 'author' => ['name' => 'Ada']];
 		if ($withTags) {
 			$query->tags->select('name');
 			$expected['tags'] = [['name' => 'PHP']];
 		}
 		self::assertSame($expected, $query->fetchOne(1));
 		$reopened = DataRuntime::fromDatabase($db)->query($query->getRepresentationSchema());
-		self::assertFalse($reopened->getRepresentationSchema()->hasRelation('author'));
+		self::assertTrue($reopened->getRepresentationSchema()->hasRelation('author'));
 		self::assertSame($expected, $reopened->fetchOne(1));
 		$post = $query->to(stdClass::class)->writable($session)->fetchOne(1);
-		self::assertSame('Ada', $post->{'author.name'});
-		self::assertObjectNotHasProperty('author', $post);
+		self::assertSame('Ada', $post->author->name);
+		self::assertObjectNotHasProperty('author.name', $post);
 		$session->flush();
 		self::assertSame(['author_id' => 20], $db->fetchOne('SELECT author_id FROM posts WHERE id=1'));
 		self::assertCount(3, $db->fetchAll('SELECT id FROM authors'));
 
 		$session->update(['id' => 20, 'name' => 'Jane'], $registry->getCollection('authors'));
 		$session->flush();
-		self::assertSame('Jane', $post->{'author.name'});
-		self::assertObjectNotHasProperty('author', $post);
+		self::assertSame('Jane', $post->author->name);
+		self::assertObjectNotHasProperty('id', $post->author);
+		$post->author->name = 'Jo';
+		self::assertTrue($session->flush());
+		self::assertSame(['name' => 'Jo'], $db->fetchOne('SELECT name FROM authors WHERE id=20'));
+		self::assertSame(['author_id' => 20], $db->fetchOne('SELECT author_id FROM posts WHERE id=1'));
 	}
 
 	#[TestWith([false])]
 	#[TestWith([true])]
-	public function testQualifiedFieldCanCoexistWithASelectedRelation(bool $alias): void
+	public function testQualifiedFieldsMergeIntoTheSelectedRelation(bool $alias): void
 	{
 		[, $session, $db, $registry] = $this->fixture();
 		$query = $session->query($registry->getCollection('posts'));
@@ -809,9 +813,26 @@ final class RelationFieldTest extends TestCase
 		} else {
 			$query->author->select($query->author->id->as('code'));
 		}
-		$expected = ['id' => 1, 'author.name' => 'Ada', 'author' => ['code' => 20]];
+		$expected = ['id' => 1, 'author' => $alias ? ['name' => 'Ada', 'code' => 20] : ['code' => 20, 'name' => 'Ada']];
 		self::assertSame($expected, $query->fetchOne(1));
 		self::assertSame($expected, DataRuntime::fromDatabase($db)->query($query->getRepresentationSchema())->fetchOne(1));
+	}
+
+	public function testQualifiedSchemaFieldsMergeWithTheRelationMapAndKeepExplicitAliases(): void
+	{
+		[, , $db, $registry] = $this->fixture();
+		$schema = new RepresentationSchema($registry->getCollection('posts'), [
+			'author.name',
+			'author' => ['code' => 'id'],
+			'authorName' => 'author.name',
+			'details.writer' => 'author.name',
+		]);
+		self::assertSame(['name', 'code'], array_keys($schema->getRelation('author')->getRelatedSchema()->getNodes()));
+		self::assertSame([
+			'authorName' => 'Ada',
+			'details' => ['writer' => 'Ada'],
+			'author' => ['name' => 'Ada', 'code' => 20],
+		], DataRuntime::fromDatabase($db)->query($schema)->fetchOne(1));
 	}
 
 	public function testConfiguredRelationsOnlyReturnSelectedFields(): void
@@ -823,7 +844,7 @@ final class RelationFieldTest extends TestCase
 		$query->author->where($query->author->name->eq('Ada'));
 		self::assertSame(['id' => 1, 'author' => ['code' => 20]], $query->fetchOne(1));
 		$query->tags->select('name', 'creator.name');
-		self::assertSame([['name' => 'PHP', 'creator.name' => 'Creator']], $query->fetchOne(1)['tags']);
+		self::assertSame([['name' => 'PHP', 'creator' => ['name' => 'Creator']]], $query->fetchOne(1)['tags']);
 	}
 
 	public function testExplicitAndAliasedChildrenShareOneObjectWhenReopened(): void
@@ -1064,7 +1085,7 @@ final class RelationFieldTest extends TestCase
 		$direct->fetchOne(1);
 	}
 
-	public function testDerivedQueryKeepsDottedAliasesFlat(): void
+	public function testDerivedQueryNestsDottedOutputAliases(): void
 	{
 		[, , $db, $registry] = $this->fixture();
 		$runtime = DataRuntime::fromDatabase($db);
@@ -1074,7 +1095,7 @@ final class RelationFieldTest extends TestCase
 		$inner->select($inner->id, $inner->authorId->as('author.code'))->orderBy($inner->id->asc());
 		$outer = $runtime->query($inner->as('sub'));
 
-		self::assertSame(['id' => 1, 'author.code' => 20], $outer->fetchOne());
+		self::assertSame(['id' => 1, 'author' => ['code' => 20]], $outer->fetchOne());
 	}
 
 	public function testUnexposedFieldIsUnavailable(): void

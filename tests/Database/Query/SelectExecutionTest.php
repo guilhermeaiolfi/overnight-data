@@ -30,6 +30,8 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use ON\Data\Schema\SelectionContext;
+use ON\Data\Schema\SelectionInterface;
 use ON\Database\Database;
 use ON\Database\Exception\QueryExecutionException as DatabaseQueryExecutionException;
 use ON\Database\Query\Expr;
@@ -88,11 +90,90 @@ final class SelectExecutionTest extends TestCase
 		self::assertSame(['writer' => ['code' => 1, 'manager' => ['display' => 'GRACE']]], $query->fetchOne(10));
 	}
 
-	public function testAnAliasDoesNotChangeOtherFlatJoinColumns(): void
+	public function testRelationFieldsAndPresentationAliasesNestIndependently(): void
 	{
 		$query = $this->runtime()->query($this->registry->getCollection('posts'));
 		$query->select($query->author->name, $query->id->as('post.id'));
-		self::assertSame(['author.name' => 'ADA', 'post' => ['id' => 10]], $query->fetchOne(10));
+		self::assertSame(['post' => ['id' => 10], 'author' => ['name' => 'ADA']], $query->fetchOne(10));
+	}
+
+	public function testQualifiedDescendantsAreRelativeToTheirSelectionLevel(): void
+	{
+		$query = $this->runtime()->query($this->registry->getCollection('posts'));
+		$query->select('id', $query->author->manager->name);
+		$query->author->select('name', $query->author->manager->id);
+		self::assertSame([
+			'id' => 10,
+			'author' => ['name' => 'ADA', 'manager' => ['name' => 'GRACE', 'id' => 2]],
+		], $query->fetchOne(10));
+	}
+
+	public function testReopeningPreservesLocalGroupsThatMatchQualifiedFieldNames(): void
+	{
+		$query = $this->runtime()->query($this->registry->getCollection('posts'));
+		$query->select('id');
+		$query->author->select(
+			$query->author->name->as('author.name'),
+			$query->author->manager->name->as('author.manager.name'),
+		);
+		$expected = [
+			'id' => 10,
+			'author' => ['author' => ['name' => 'ADA', 'manager' => ['name' => 'GRACE']]],
+		];
+		self::assertSame($expected, $query->fetchOne(10));
+
+		$reopened = $this->runtime()->query($query->getRepresentationSchema());
+		self::assertSame($expected, $reopened->fetchOne(10));
+		self::assertTrue($reopened->author->getSelections()->hasNamedExpression('author.name'));
+		self::assertTrue($reopened->author->getSelections()->hasNamedExpression('author.manager.name'));
+	}
+
+	public function testCustomQualifiedFieldRequestsRouteBeforeReopening(): void
+	{
+		$query = $this->runtime()->query($this->registry->getCollection('posts'));
+		$query->select('id', new class () implements SelectionInterface {
+			public function compile(SelectionContext $context): array
+			{
+				return [$context->field('author.name'), $context->field('author.manager.name')];
+			}
+		});
+		$expected = ['id' => 10, 'author' => ['name' => 'ADA', 'manager' => ['name' => 'GRACE']]];
+		self::assertSame($expected, $query->fetchOne(10));
+		self::assertSame($expected, $this->runtime()->query($query->getRepresentationSchema())->fetchOne(10));
+	}
+
+	#[TestWith(['load'])]
+	#[TestWith(['bare'])]
+	#[TestWith(['filter'])]
+	public function testQualifiedDescendantKeepsIntermediateDefaultFields(string $mode): void
+	{
+		$query = $this->runtime()->query($this->registry->getCollection('posts'));
+		$query->select('id', $query->author->manager->name);
+		match ($mode) {
+			'load' => $query->author->load(),
+			'bare' => $query->select($query->author),
+			'filter' => $query->author->where($query->author->id->eq(1)),
+		};
+		self::assertSame([
+			'id' => 10,
+			'author' => ['id' => 1, 'name' => 'ADA', 'managerId' => 2, 'active' => true, 'manager' => ['name' => 'GRACE']],
+		], $query->fetchOne(10));
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testQualifiedDescendantTraversesIntermediateRelations(bool $hidden): void
+	{
+		$query = $this->runtime()->query($this->registry->getCollection('posts'));
+		$query->author->visible(! $hidden);
+		$query->select('id', 'author.manager.name');
+		$manager = ['manager' => ['name' => 'GRACE']];
+		$expected = ['id' => 10] + ($hidden ? $manager : ['author' => $manager]);
+
+		$schema = $query->getRepresentationSchema();
+		self::assertFalse($schema->getRelation('author')->hasScalarSelection());
+		self::assertSame($expected, $query->fetchOne(10));
+		self::assertSame($expected, $this->runtime()->query($schema)->fetchOne(10));
 	}
 
 	public function testPresentationPathsHaveTheSameShapeWhenStreamedOrFetched(): void
@@ -188,7 +269,7 @@ final class SelectExecutionTest extends TestCase
 		self::assertSame([
 			'id' => 10,
 			'declared_name' => 'ADA',
-			'author.name' => 'ADA',
+			'author' => ['name' => 'ADA'],
 		], $query->fetchOne());
 	}
 
@@ -209,10 +290,10 @@ final class SelectExecutionTest extends TestCase
 			->orderBy($ranked->field('id')->asc());
 
 		self::assertSame([
-			['id' => 11, 'post.published' => 0, 'row.position' => 1],
-			['id' => 12, 'post.published' => 1, 'row.position' => 1],
+			['id' => 11, 'post' => ['published' => 0], 'row' => ['position' => 1]],
+			['id' => 12, 'post' => ['published' => 1], 'row' => ['position' => 1]],
 		], $query->fetchAll());
-		self::assertSame(['id' => 11, 'post.published' => 0, 'row.position' => 1], $query->fetchOne());
+		self::assertSame(['id' => 11, 'post' => ['published' => 0], 'row' => ['position' => 1]], $query->fetchOne());
 		self::assertNull($query->getLimit());
 		self::assertNull($query->limit(0)->fetchOne());
 	}

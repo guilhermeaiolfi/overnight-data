@@ -68,6 +68,8 @@ A bare `$u->posts` is equivalent to `$u->posts->load()` (all visible related fie
 
 A presentation group keeps its meaning inside a relation and when a schema is reopened. A relation alias cannot take over an existing group. Detached projections can combine fields, computations and empty groups on a collection without a primary key.
 
+Selecting `$u->company->name` adds `name` to the nested `company` relation. Use `$u->company->name->as('companyName')` to place it on the root. See [dotted aliases and result shapes](bound-execution.md#dotted-aliases).
+
 Scalar expressions become flat selections. A direct `SelectQuery` is normalized to a `SubqueryExpression`.
 
 Use `all()` for a source-wide selection:

@@ -114,7 +114,7 @@ final readonly class SelectionItem
 			return $expression;
 		}
 
-		return AliasedExpression::label($expression, $this->selectionKey);
+		return AliasedExpression::resolved($expression, $this->selectionKey);
 	}
 
 	public function isDefault(): bool

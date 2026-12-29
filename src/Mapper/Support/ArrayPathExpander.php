@@ -63,19 +63,27 @@ final class ArrayPathExpander
 	}
 
 	/**
-	 * @internal Expand only selected output aliases, preserving other SQL labels.
+	 * @internal Expand result column paths without touching nested payloads.
 	 * @param iterable<int, array<string, mixed>> $rows
-	 * @param array<string, non-empty-list<string>> $paths
 	 * @return iterable<int, array<string, mixed>>
 	 */
-	public static function expandRows(iterable $rows, array $paths): iterable
+	public static function expandRows(iterable $rows): iterable
 	{
+		$keys = $plan = null;
 		foreach ($rows as $index => $row) {
-			$result = [];
-			foreach ($row as $key => $value) {
-				self::assignPath($result, $paths[$key] ?? [$key], $value);
+			$rowKeys = array_keys($row);
+			if ($keys !== $rowKeys) {
+				$keys = $rowKeys;
+				$plan = null;
+				foreach ($keys as $key) {
+					if (is_string($key) && str_contains($key, '.')) {
+						$plan = self::compile($keys);
+
+						break;
+					}
+				}
 			}
-			yield $index => $result;
+			yield $index => $plan?->expand($row) ?? $row;
 		}
 	}
 

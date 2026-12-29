@@ -21,14 +21,17 @@ final class PropertySnapshot
 		$this->snapshots = new WeakMap();
 	}
 
-	/** @param array<string, non-empty-list<string>> $paths Explicit nested paths. Other keys stay literal. */
+	/** @param list<string> $paths Nested paths to read in addition to the shallow properties. */
 	public function read(object|array $source, array $paths = []): array
 	{
 		$values = is_array($source) ? $source : $this->propertiesOf($source);
-		foreach ($paths as $path => $segments) {
+		foreach ($paths as $path) {
+			if (! str_contains($path, '.')) {
+				continue;
+			}
 			unset($values[$path]);
 			$value = $values;
-			foreach ($segments as $segment) {
+			foreach (explode('.', $path) as $segment) {
 				if (is_object($value)) {
 					$value = $this->propertiesOf($value);
 				}
@@ -43,10 +46,10 @@ final class PropertySnapshot
 		return $values;
 	}
 
-	/** @param list<string> $segments */
-	public function isUninitialized(object $owner, string $path, array $segments): bool
+	public function isUninitialized(object $owner, string $path): bool
 	{
-		$name = array_pop($segments) ?? $path;
+		$segments = explode('.', $path);
+		$name = array_pop($segments);
 		foreach ($segments as $segment) {
 			$owner = $this->read($owner)[$segment] ?? null;
 			if (! is_object($owner) && ! is_array($owner)) {

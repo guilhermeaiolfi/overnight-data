@@ -54,7 +54,17 @@ The compiler supplies dialects for SQLite, PostgreSQL, MySQL, MariaDB, and SQL S
 
 ## Dotted aliases
 
-On a collection query, `as('details.code')` creates a nested output. Access it as `$row['details']['code']` or `$dto->details->code`. Without an explicit alias, a joined field such as `$posts->author->name` keeps its flat label `$row['author.name']`, including on writable results and reopened projections. Dots inside JSON values and column identifiers in derived SQL queries stay literal.
+Selecting `$posts->author->name` or `'author.name'` loads the author's name at `$row['author']['name']` or `$dto->author->name`. Fields selected through `$posts->author->select(...)` share the same object. An absent author gives `null`, while an author with a null name gives `['name' => null]`. Writable results and reopened schemas follow the same rules.
+
+| Selection | Result for an author named Ada |
+|---|---|
+| `$posts->author->name` | `['author' => ['name' => 'Ada']]` |
+| `$posts->author->name->as('authorName')` | `['authorName' => 'Ada']` |
+| `$posts->author->name->as('details.writer')` | `['details' => ['writer' => 'Ada']]` |
+
+An unaliased field on a to-many relation loads a list under the relation name. Use an explicit scalar alias such as `$users->posts->title->as('postTitle')` for a SQL join with one row per match or for streaming with `iterate()`.
+
+Dotted column names in derived tables remain single SQL identifiers. For example, `$wrapped->field('details.code')` selects one column and exposes its value at `$row['details']['code']`. Dots inside JSON values stay literal.
 
 Fields from manual joins are read-only. Reuse the original query for those fields because a projection alone cannot recreate the join conditions.
 
@@ -113,7 +123,7 @@ $row = $runtime->query($postUser)->fetchOne(['post_id' => 1, 'user_id' => 2]);
 $row = $runtime->query($users)->fetchOne($users->getKey(2));
 ```
 
-Writable queries fetch omitted primary keys privately. An explicitly selected path such as `$users->company->id` remains public as `company.id`. Tracking requires a complete fetched root identity.
+Writable queries fetch omitted primary keys privately. An explicitly selected path such as `$users->company->id` is visible at `$user->company->id`. Tracking requires a complete fetched root identity.
 
 For structured DTO collections, the loader assembles and maps one public root at a time after loading the related records. Each mapper receives the usual row array. A custom mapper inspecting the parent collection should treat it as a single-pass iterable. The session publishes the batch only after every root has mapped successfully.
 

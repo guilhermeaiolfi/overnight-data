@@ -17,7 +17,6 @@ use function is_object;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
-use ON\Data\Mapper\Mapper\ArrayMapperOptions;
 use ON\Data\Mapper\Policy\RejectUnknownKeysPolicy;
 use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Relation\RelationDispatcher;
@@ -188,9 +187,8 @@ final class Reconciler
 					continue;
 				}
 				$path = $field->getPath();
-				$segments = $tracked->schema->getGroupedPaths()[$path] ?? [];
 				$present = array_key_exists($path, $props);
-				if (! $present && ! ($field->isPublic() && $reader->isUninitialized($dto, $path, $segments))) {
+				if (! $present && ! ($field->isPublic() && $reader->isUninitialized($dto, $path))) {
 					continue;
 				}
 				$column = $field->getFieldName();
@@ -313,9 +311,8 @@ final class Reconciler
 			$confirmed = $boundValues[$path]->value();
 			$confirmedSnapshot = TrackedRepresentation::snapshotComputed($confirmed, $path);
 
-			$segments = $tracked->schema->getGroupedPaths()[$path] ?? [];
 			$present = array_key_exists($path, $props);
-			if (! $present && ! $reader->isUninitialized($dto, $path, $segments)) {
+			if (! $present && ! $reader->isUninitialized($dto, $path)) {
 				$tracked->computedBaseline[$path] = ['snapshot' => $confirmedSnapshot];
 
 				continue;
@@ -348,11 +345,10 @@ final class Reconciler
 		}
 
 		if ($updates !== []) {
-			$groups = $tracked->schema->getGroupedPaths();
-			$this->refresh($dto, $updates, array_keys($groups));
+			$this->refresh($dto, $updates);
 
 			// Baselines must reflect the values PHP actually stored, including writer conversions.
-			$values = (new PropertySnapshot($this->gateway))->read($dto, $groups);
+			$values = (new PropertySnapshot($this->gateway))->read($dto, array_keys($updates));
 			foreach ($updates as $path => $_) {
 				if (! array_key_exists($path, $values)) {
 					throw new MappingException("Mapped output '{$path}' is missing after updating " . $dto::class . '.');
@@ -908,11 +904,9 @@ final class Reconciler
 		return array_column($pairs, 1);
 	}
 
-	/** @param list<string> $paths */
-	private function refresh(object $dto, array $values, array $paths = []): void
+	private function refresh(object $dto, array $values): void
 	{
 		$result = map($values, gateway: $this->gateway)
-			->args(new ArrayMapperOptions(expandDottedKeys: $paths))
 			->unknownKeyPolicy(RejectUnknownKeysPolicy::class)
 			->shallow()
 			->to($dto);

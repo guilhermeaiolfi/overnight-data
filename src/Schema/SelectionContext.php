@@ -59,7 +59,7 @@ final readonly class SelectionContext
 	{
 		$default = is_string($source) ? $source : $source->getName();
 		$local = $this->as ?? $as ?? $default;
-		$path = $this->resolveValuePath($local, allowDottedAtRoot: $this->as === null && $as === null);
+		$path = $this->resolveValuePath($local);
 
 		return $this->bound(FieldNode::bind($this->collection, $this->origin, $source, $path));
 	}
@@ -167,7 +167,7 @@ final readonly class SelectionContext
 	public function computed(Computed $computed, ?string $as = null): ComputedNode
 	{
 		$local = $this->as ?? $as ?? $computed->name();
-		$path = $this->resolveValuePath($local, allowDottedAtRoot: false);
+		$path = $this->resolveValuePath($local);
 
 		$boundInputs = [];
 		foreach ($computed->inputs() as $key => $spec) {
@@ -265,7 +265,7 @@ final readonly class SelectionContext
 		return $node;
 	}
 
-	private function resolveValuePath(string $local, bool $allowDottedAtRoot): string
+	private function resolveValuePath(string $local): string
 	{
 		if ($local === '') {
 			throw new InvalidSchemaException('Representation schema path cannot be empty.');
@@ -277,10 +277,6 @@ final readonly class SelectionContext
 			}
 
 			return implode('.', [...$this->prefix, $local]);
-		}
-
-		if (! $allowDottedAtRoot && str_contains($local, '.')) {
-			throw new InvalidSchemaException("Invalid selection path '{$local}'.");
 		}
 
 		if (str_starts_with($local, '.') || str_ends_with($local, '.') || str_contains($local, '..')) {

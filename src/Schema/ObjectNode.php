@@ -53,21 +53,12 @@ final readonly class ObjectNode implements ValueNodeInterface
 		$this->children = $copied;
 	}
 
-	/** @param non-empty-list<string> $segments */
-	public static function wrap(array $segments, ValueNodeInterface $node): self
+	public static function wrap(ValueNodeInterface $node): self
 	{
+		$segments = explode('.', $node->getPath());
 		$count = count($segments);
 		if ($count < 2) {
 			throw new InvalidSchemaException('Wrapping a node in an ObjectNode requires at least two path segments.');
-		}
-		foreach ($segments as $segment) {
-			if ($segment === '' || str_contains($segment, '.')) {
-				throw new InvalidSchemaException("Invalid presentation segment '{$segment}'.");
-			}
-		}
-		$path = implode('.', $segments);
-		if ($node->getPath() !== $path) {
-			throw new InvalidSchemaException("Node path '{$node->getPath()}' does not match insertion path '{$path}'.");
 		}
 
 		$wrapped = $node;

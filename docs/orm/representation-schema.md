@@ -132,7 +132,7 @@ Two rows with different slots for product 10 yield two objects even if the query
 
 ### Inside the schema
 
-Use logical names or field definitions for fields. `RelationSelection`, `ObjectSelection`, `Computed`, and custom `SelectionInterface` classes describe composable projection requests compiled into concrete engine nodes (`FieldNode`, `ComputedNode`, `ObjectNode`, `RelationNode`, `DeferredRelationNode`). `getNodes()` returns selected top-level public children in presentation order. Selecting only `products.name` leaves just `name` in the child tree. `getNodes(flatten: true, includeImplicit: true)` also indexes grouped descendants and implicit identity fields used for tracking. Query assembly, synchronization and reconciliation share the grouped leaf segments in `getGroupedPaths()`.
+Use logical names or field definitions for fields. `RelationSelection`, `ObjectSelection`, `Computed`, and custom `SelectionInterface` classes describe composable projection requests compiled into concrete engine nodes (`FieldNode`, `ComputedNode`, `ObjectNode`, `RelationNode`, `DeferredRelationNode`). `getNodes()` returns selected top-level public children in presentation order. Selecting only `products.name` leaves just `name` in the child tree. `getNodes(flatten: true, includeImplicit: true)` also indexes grouped descendants and implicit identity fields used for tracking. Use `getRelation('author')->getRelatedSchema()->getField('name')` to inspect an unaliased `author.name` selection. For a presentation group such as `details.writer`, use `getField('details.writer')` on the current schema.
 
 ### Rules
 
@@ -155,7 +155,7 @@ Use logical names or field definitions for fields. `RelationSelection`, `ObjectS
 | `getNodes($flatten, $includeImplicit)` | Default returns top-level public children in presentation order; `flatten: true, includeImplicit: true` returns all nodes in preorder (groups before children) |
 | `getFields(?$public, ?$writable)` | Path-keyed `array<string, FieldNode>` filter by public/implicit visibility and/or writability (cached for `public: true`) |
 | `getRelations()` / `getExpressions()` / `getComputedNodes()` | Nodes by kind |
-| `getGroupedPaths()` | Grouped leaf value paths mapped to explicit segment lists (excludes intermediate `ObjectNode` containers and flat dotted keys) |
+| `getGroupedPaths()` | List of nested public value paths on this level, excluding group containers and child relations |
 | `getRootValues($properties)` | Extract writable root logical assignments (including decomposed writable `ComputedNode`s) |
 
 Value nodes implement `ValueNodeInterface::getInputFields()`, and `ObjectNode::getDescendants()` yields nested descendants.
@@ -172,6 +172,8 @@ Value nodes implement `ValueNodeInterface::getInputFields()`, and `ObjectNode::g
 - Selected `$q->id` → **Public** (even though it is a PK)
 - Compiler PK backfill when `id` was not selected → **Implicit**
 - Do **not** infer visibility from “is in collection primary key” alone
+
+For flat aliases, inspect the source binding with `$schema->getSource(['company'])?->getBinding('id')`. Generated identity names are private and can change to avoid collisions.
 
 Expressions have no visibility flag: they are always non-writable paths (public scalars when present). Sync ignores expression paths.
 

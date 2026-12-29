@@ -175,7 +175,7 @@ final class QueryScopeExecutionTest extends TestCase
 		$qNoComp->select($qNoComp->id, $qNoComp->author->company->name);
 		$qNoComp->where($qNoComp->id->eq(2));
 		self::assertSame([
-			['id' => 2, 'author.company.name' => null],
+			['id' => 2, 'author' => null],
 		], $qNoComp->fetchAll());
 
 		$qNoCompStruct = $this->runtimeWith($noCompanyScope)->query($posts);

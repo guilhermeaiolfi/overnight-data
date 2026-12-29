@@ -514,9 +514,6 @@ final class RelationRef implements QuerySourceInterface
 			} catch (UnknownQueryMemberException) {
 				throw RelationSelectionException::unknownRelationField($this->getPath(), $name);
 			}
-			if ($expression instanceof FieldRef && $expression->getSource() !== $this && $alias === null) {
-				$expression = AliasedExpression::label($expression, $name);
-			}
 		}
 
 		if ($expression instanceof self) {
@@ -740,7 +737,7 @@ final class RelationRef implements QuerySourceInterface
 	 * Bare own-level FieldRefs get an identity alias so their selection key
 	 * is the plain field name (matching root, whose empty path already makes
 	 * bare FieldRef selection keys plain); every other expression (aliases,
-	 * star, flat related FieldRefs) is used as-is.
+	 * star, descendant FieldRefs) is used as-is.
 	 */
 	private function normalizeSelectExpression(
 		ValueExpressionInterface|AliasedExpression|StarExpression $expression,

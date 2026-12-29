@@ -12,11 +12,13 @@ final class AliasedExpression
 	private string $alias;
 	private AliasKind $kind;
 
-	/** @internal An editable leaf in an already resolved presentation group. */
-	public static function grouped(ValueExpressionInterface $expression, string $path): self
+	/** @internal A resolved output path cannot be routed again when a query is reopened. */
+	public static function resolved(ValueExpressionInterface $expression, string $path): self
 	{
 		$item = new self($expression, $path);
-		$item->kind = AliasKind::Group;
+		if ($item->kind === AliasKind::Path) {
+			$item->kind = AliasKind::Group;
+		}
 
 		return $item;
 	}
@@ -25,15 +27,6 @@ final class AliasedExpression
 	public function kind(): AliasKind
 	{
 		return $this->kind;
-	}
-
-	/** @internal A qualified column label has no presentation semantics. */
-	public static function label(ValueExpressionInterface $expression, string $name): self
-	{
-		$item = new self($expression, $name);
-		$item->kind = AliasKind::Label;
-
-		return $item;
 	}
 
 	public function isPath(): bool

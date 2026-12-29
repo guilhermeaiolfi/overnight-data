@@ -378,7 +378,7 @@ final class FluentSelectionTest extends TestCase
 		$colliding->select('title', new FluentAuthorSummary());
 		$this->assertThrows(InvalidSchemaException::class, static fn () => $colliding->getRepresentationSchema());
 
-		// Distinct alias rules preserved: literal author.name, details.code, authorId as author.code, forbidden title as author.description
+		// The qualified field and the routed foreign key share the author relation.
 		$routed = $runtime->query($postsCol);
 		$routed->select(
 			$routed->author->firstName,
@@ -386,9 +386,8 @@ final class FluentSelectionTest extends TestCase
 			$routed->userId->as('author.code'),
 		);
 		self::assertSame([
-			'author.firstName' => 'Ada',
 			'details' => ['code' => 10],
-			'author' => ['code' => 1],
+			'author' => ['firstName' => 'Ada', 'code' => 1],
 		], $routed->fetchOne(10));
 
 		$forbidden = $runtime->query($postsCol);
@@ -400,9 +399,9 @@ final class FluentSelectionTest extends TestCase
 		$outer = $runtime->query($inner->as('sub'));
 		$outer->orderBy($outer->field('details.id')->asc());
 		self::assertSame([
-			['details.id' => 10, 'details.title' => 'Hello'],
-			['details.id' => 11, 'details.title' => 'World'],
-			['details.id' => 12, 'details.title' => 'Graph'],
+			['details' => ['id' => 10, 'title' => 'Hello']],
+			['details' => ['id' => 11, 'title' => 'World']],
+			['details' => ['id' => 12, 'title' => 'Graph']],
 		], $outer->fetchAll());
 
 		$withComputed = $runtime->query($registry->getCollection('users'))->select('id', new FluentFullName());

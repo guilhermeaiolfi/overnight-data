@@ -236,13 +236,13 @@ final class RepresentationSchemaTest extends TestCase
 	{
 		$users = $this->users();
 		$original = new RepresentationSchema($users);
-		$original->insert(new FieldNode('details.name', $users, 'name'), ['details', 'name']);
+		$original->insert(new FieldNode('details.name', $users, 'name'));
 		$original->lock();
 
 		$copy = $original->copyScalarSelections();
 		self::assertSame($original->getNodes()['details'], $copy->getNodes()['details']);
 
-		$copy->insert(new FieldNode('details.email', $users, 'email'), ['details', 'email']);
+		$copy->insert(new FieldNode('details.email', $users, 'email'));
 		self::assertSame(['name'], array_keys($original->getNodes()['details']->children));
 		self::assertSame(['name', 'email'], array_keys($copy->getNodes()['details']->children));
 		self::assertFalse($original->hasField('details.email'));
@@ -264,29 +264,16 @@ final class RepresentationSchemaTest extends TestCase
 		}
 	}
 
-	#[TestWith([['details', 'name']])]
-	#[TestWith([['details', 'name', 'display']])]
-	public function testFlatLiteralDottedKeyConflictsWithGroupedPathInEitherOrder(array $segments): void
+	public function testDottedPathsCreateAndExtendTheSameObject(): void
 	{
 		$users = $this->users();
-		$grouped = new FieldNode(implode('.', $segments), $users, 'email');
+		$schema = new RepresentationSchema($users);
+		$schema->insert(new FieldNode('details.name', $users, 'name'));
+		$schema->addSelection(new ObjectSelection('details', 'email'));
 
-		$flatFirst = new RepresentationSchema($users);
-		$flatFirst->insert(new FieldNode('details.name', $users, 'name'));
-
-		try {
-			$flatFirst->insert($grouped, $segments);
-			self::fail('A group or leaf must not shadow an existing flat literal dotted path.');
-		} catch (InvalidSchemaException $error) {
-			self::assertStringContainsString('details.name', $error->getMessage());
-			self::assertSame(['details.name'], array_keys($flatFirst->getNodes()));
-		}
-
-		$groupFirst = new RepresentationSchema($users);
-		$groupFirst->insert($grouped, $segments);
-		$this->expectException(InvalidSchemaException::class);
-		$this->expectExceptionMessage('details.name');
-		$groupFirst->insert(new FieldNode('details.name', $users, 'name'));
+		self::assertSame(['details'], array_keys($schema->getNodes()));
+		self::assertSame(['name', 'email'], array_keys($schema->get('details')->children));
+		self::assertSame($schema->getField('details.name'), $schema->get('details')->children['name']);
 	}
 
 	public function testRejectsConflictingSourceCollectionsAtSamePath(): void
@@ -334,7 +321,7 @@ final class RepresentationSchemaTest extends TestCase
 		if ($inspectBetween) {
 			self::assertSame(['card', 'card.name'], array_keys($schema->getNodes(flatten: true, includeImplicit: true)));
 			self::assertSame(['card.name' => $schema->getField('card.name')], $schema->getFields(public: true));
-			self::assertSame(['card.name' => ['card', 'name']], $schema->getGroupedPaths());
+			self::assertSame(['card.name'], $schema->getGroupedPaths());
 		}
 
 		try {
@@ -345,7 +332,7 @@ final class RepresentationSchemaTest extends TestCase
 		}
 
 		self::assertSame(['card', 'card.name'], array_keys($schema->getNodes(flatten: true, includeImplicit: true)));
-		self::assertSame(['card.name' => ['card', 'name']], $schema->getGroupedPaths());
+		self::assertSame(['card.name'], $schema->getGroupedPaths());
 		self::assertFalse($schema->hasPath('card.id'));
 		self::assertTrue($schema->hasField('card.name'));
 	}
@@ -431,7 +418,7 @@ final class RepresentationSchemaTest extends TestCase
 		}
 	}
 
-	public function testWideDottedLabelsAndDeepGroupsPreserveOrderAndReads(): void
+	public function testWideAndDeepGroupsPreserveOrderAndReads(): void
 	{
 		$users = $this->users();
 		$schema = new RepresentationSchema($users);
@@ -440,6 +427,7 @@ final class RepresentationSchemaTest extends TestCase
 		for ($i = 0; $i < 210; ++$i) {
 			$path = "col_{$i}.field_{$i}";
 			$schema->insert(new FieldNode($path, $users, 'name'));
+			$expectedKeys[] = "col_{$i}";
 			$expectedKeys[] = $path;
 		}
 
@@ -451,20 +439,19 @@ final class RepresentationSchemaTest extends TestCase
 		$segments[] = 'leaf';
 		$leafPath = implode('.', $segments);
 		$expectedKeys[] = $leafPath;
-		$schema->insert(new FieldNode($leafPath, $users, 'email'), $segments);
+		$schema->insert(new FieldNode($leafPath, $users, 'email'));
 
 		self::assertTrue($schema->hasPath('col_0.field_0'));
 		self::assertTrue($schema->hasPath('col_209.field_209'));
 		self::assertTrue($schema->hasPath($leafPath));
-		self::assertFalse($schema->hasPath('col_0'));
+		self::assertTrue($schema->hasPath('col_0'));
 
 		$firstBindings = array_keys($schema->getNodes(flatten: true, includeImplicit: true));
 		self::assertSame($expectedKeys, $firstBindings);
 		self::assertSame($firstBindings, array_keys($schema->getNodes(flatten: true, includeImplicit: true)));
-		self::assertSame([$leafPath => $segments], $schema->getGroupedPaths());
-		self::assertArrayNotHasKey('g0', $schema->getGroupedPaths());
-		self::assertArrayNotHasKey('g0.g1', $schema->getGroupedPaths());
-		self::assertArrayNotHasKey('col_0.field_0', $schema->getGroupedPaths());
+		self::assertCount(211, $schema->getGroupedPaths());
+		self::assertContains($leafPath, $schema->getGroupedPaths());
+		self::assertNotContains('g0.g1', $schema->getGroupedPaths());
 	}
 
 	public function testGetReturnsNodeOrThrowsWhenMissing(): void
@@ -502,14 +489,15 @@ final class RepresentationSchemaTest extends TestCase
 		};
 
 		$schema->insert(new FieldNode('flat.label', $users, 'name'));
-		$schema->insert(new FieldNode('card.nested.name', $users, 'name'), ['card', 'nested', 'name']);
-		$schema->insert(new ExpressionNode('card.expr', x()->literal(1)), ['card', 'expr']);
+		$schema->insert(new FieldNode('card.nested.name', $users, 'name'));
+		$schema->insert(new ExpressionNode('card.expr', x()->literal(1)));
 		$schema->addSelection(new ObjectSelection('card', $computed));
 
 		self::assertSame([
-			'card.nested.name' => ['card', 'nested', 'name'],
-			'card.expr' => ['card', 'expr'],
-			'card.tag' => ['card', 'tag'],
+			'flat.label',
+			'card.nested.name',
+			'card.expr',
+			'card.tag',
 		], $schema->getGroupedPaths());
 	}
 
@@ -518,8 +506,8 @@ final class RepresentationSchemaTest extends TestCase
 		$users = $this->users();
 		$schema = new RepresentationSchema($users);
 		$schema->insert($this->fieldSchema('id', public: false));
-		$schema->insert(new FieldNode('card.name', $users, 'name'), ['card', 'name']);
-		$schema->insert(new FieldNode('card.secret', $users, 'email', public: false), ['card', 'secret']);
+		$schema->insert(new FieldNode('card.name', $users, 'name'));
+		$schema->insert(new FieldNode('card.secret', $users, 'email', public: false));
 
 		self::assertSame(['card'], array_keys($schema->getNodes()));
 		self::assertSame(['id', 'card'], array_keys($schema->getNodes(includeImplicit: true)));
@@ -587,7 +575,7 @@ final class RepresentationSchemaTest extends TestCase
 			}
 		}
 
-		$wrapped = ObjectNode::wrap(['card', 'nested', 'name'], new FieldNode('card.nested.name', $users, 'name'));
+		$wrapped = ObjectNode::wrap(new FieldNode('card.nested.name', $users, 'name'));
 		self::assertSame('card', $wrapped->getPath());
 		self::assertSame($wrapped, $wrapped->find('card'));
 		self::assertSame($wrapped->children['nested'], $wrapped->find('card.nested'));
@@ -595,11 +583,11 @@ final class RepresentationSchemaTest extends TestCase
 		self::assertNull($wrapped->find('card.nested.missing'));
 		self::assertNull($wrapped->find('other.nested.name'));
 
-		$merged = $wrapped->merge(ObjectNode::wrap(['card', 'nested', 'email'], new FieldNode('card.nested.email', $users, 'email')));
+		$merged = $wrapped->merge(ObjectNode::wrap(new FieldNode('card.nested.email', $users, 'email')));
 		self::assertSame(['name', 'email'], array_keys($merged->find('card.nested')->children));
 
 		try {
-			$merged->merge(ObjectNode::wrap(['card', 'nested', 'name'], new FieldNode('card.nested.name', $users, 'email')));
+			$merged->merge(ObjectNode::wrap(new FieldNode('card.nested.name', $users, 'email')));
 			self::fail('Expected duplicate leaf merge conflict.');
 		} catch (InvalidSchemaException $error) {
 			self::assertStringContainsString('card.nested.name', $error->getMessage());

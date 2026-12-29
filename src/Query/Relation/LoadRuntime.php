@@ -177,7 +177,7 @@ final class LoadRuntime
 				return (new RelationOutputProcessor())->bindFlat($this->rootBranch, $schema, $rows, $roots);
 			}
 
-			return $this->publicRows($rows);
+			return ArrayPathExpander::expandRows($rows);
 		}
 
 		if ($this->rootBranch->getChildren() !== []) {
@@ -270,7 +270,7 @@ final class LoadRuntime
 		$projector = $this->prepareRowProjection();
 		$rows = $this->executor->iterate($this->rootQuery);
 
-		return $projector?->project($rows) ?? $this->publicRows($rows);
+		return $projector?->project($rows) ?? ArrayPathExpander::expandRows($rows);
 	}
 
 	private function prepareRowProjection(): ?RowProjection
@@ -285,17 +285,6 @@ final class LoadRuntime
 		$this->mapping->applyToQueries();
 
 		return new RowProjection($schema, $this->mapping->columnsFor($this->rootBranch));
-	}
-
-	/**
-	 * @param iterable<int, array<string, mixed>> $rows
-	 * @return iterable<int, array<string, mixed>>
-	 */
-	private function publicRows(iterable $rows): iterable
-	{
-		$aliases = $this->schema?->getGroupedPaths() ?? [];
-
-		return $aliases === [] ? $rows : ArrayPathExpander::expandRows($rows, $aliases);
 	}
 
 	/**
