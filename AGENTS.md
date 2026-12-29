@@ -1,48 +1,57 @@
 # Agent Guidance — Overnight Data (`ON\Data`)
 
-Standalone PHP 8.3+ data-layer library (`guilhermeaiolfi/overnight-data`, ON\Database as its sole runtime package) covering metadata definitions, value conversion and mapping, database-independent query modeling, relation loading, and ORM persistence.
+Standalone PHP 8.3+ data-layer library (`guilhermeaiolfi/overnight-data`, `ON\Database` as its sole runtime dependency) covering metadata definitions, value conversion and mapping, database-independent query modeling, relation loading, policies, behaviors, and ORM persistence.
 
-## Design Philosophy & Craft
+## Design & API Standards
 
-This library aims for a beautiful developer experience: expressive APIs backed by a robust, composable core. Working code and green tests are the minimum bar, not the goal.
+Expressive developer experience backed by a small, composable core. Working code and green tests are the minimum bar, not the goal.
 
-- **API & DX first:** Keep public surfaces intuitive, consistent, and free of leaky internals or bolted-on flags.
-- **Core over patches:** Solve problems by extending or composing core abstractions rather than adding edge-case workarounds.
-- **Architectural limitations are bugs.** Report the limitation, a concrete example and the affected contract as soon as you find it. Fix the underlying design within scope. A workaround requires explicit user approval before implementation. Record each approved workaround in the relevant developer guide with the rationale, affected code, and conditions for removing it. Report any unfinished architectural goals even when the public API works and tests pass.
-- **Right code, right place:** Put every class, method, and helper where its responsibility truly belongs, with crisp separation of concerns across layers.
-- **Intentional naming & structure:** Use clear, domain-accurate, consistent names and refactor awkward seams instead of working around them.
-- **Clean design over legacy shims:** This package does not offer a SemVer compatibility promise. Prefer fixing flawed abstractions or names directly over preserving backward-compatibility hacks.
-- **Finish the migration:** When replacing an implementation, inventory its callers and branches first. Migrate each one, delete the superseded code and report any remaining paths with the reason each still exists. Test observable behavior across entry points. Avoid tests that require specific helpers, source strings or private caches.
+- **Question the core model first:** Whenever a bug fix or feature pushes toward another special case, narrow helper, flag, or multi-step cleanup workaround, stop and ask: *"Why does the core model make all of these special cases necessary in the first place?"* Fix the underlying abstraction instead of stacking local patches.
+- **Architectural limitations are bugs:** Report the limitation, a concrete example, and the affected contract as soon as you find it, and fix the underlying design within scope. Never ship a workaround without explicit user approval; record any approved workaround in the relevant developer guide with its rationale, affected code, and removal condition. Report unfinished architectural goals even when tests pass.
+- **Consistent `get*` getter naming:** Use the `get*` prefix for getters across the codebase (e.g. `getCommands()`, `getOutcomes()`, `getRecordAliases()`, `getValues()`) instead of mixing `get*` in some modules with bare noun readers in others.
+- **Composable primitives over method proliferation:** Avoid narrow, single-purpose methods for every query or lifecycle variation (e.g. proliferating `findUnique()` / `findMatchingUnique()` / `findBy()` / `effectiveRecords()`, slicing helpers like `preparePendingCommands()`, or 4–5-word lifecycle methods like `flushReadyCoverageMarks()`, `clearStagedState()`, `seedCommittedRelationBaselines()`, `rebindPendingAliases()`, `releaseReservations()`). When multiple methods look nearly alike or names grow long, design a flexible, composable primitive (filterable collections, query/criteria objects, `ConditionList`, atomic scoped state) covering current and future needs.
+- **Domain objects own their behavior:** Place behavior on the owning domain or value object (`Collection`, `Key`, `Record`, `ConditionList`) rather than scattering procedural helper bags (e.g. `ORM/Support/functions.php` wrappers like `collectionPrimaryKey()`) or raw-array translators (like `identityWhere()`).
+- **Clean extension contracts:** Developer-facing extension points (`RelationPlannerInterface`, `LoaderInterface`, hooks) must express only domain intent — never leak internal core mechanics (provisional alias resolution like `canonical()`, manual `$mutation->contribution()` / `->realizes()` tagging, or intra-round coverage-mark wiring) onto extension authors.
+- **Clean design over legacy shims:** This package has no SemVer compatibility promise. Fix flawed abstractions and names directly instead of preserving backward-compatibility hacks.
+- **Finish the migration:** When replacing an implementation, inventory its callers and branches first, migrate each one, delete superseded code, and report any remaining paths with the reason each remains. Test observable behavior across entry points rather than private helpers, source strings, or internal caches.
 
-Before wrapping up, audit your changes for API ergonomics, naming, structure, and module boundaries—not just correctness.
+Before wrapping up, audit your diff for API ergonomics, naming consistency, core simplicity, and module boundaries — not just correctness.
 
-## Architecture & Module Boundaries
+## Architecture & Boundaries
 
-- **Namespaces:** `ON\Data\` (`src/`), `Tests\ON\Data\` (`tests/`), `Benchmarks\ON\Data\` (`benchmarks/`).
 - **Core invariant:** Persistence truth is the **record**, not the PHP object (`database/query → record meaning → representation` on reads; `representation → sync → record state → flush → database` on writes). Keep representation shapes, query compilation, record state, and SQL execution cleanly separated.
-- **Representation ownership:** Mapper owns mapped PHP property discovery, mapping attributes, shallow reads, type checks, conversion and in-place assignment. Extend Mapper for missing mapping operations. Keep arbitrary PHP value snapshots and defensive copying independent of mapping semantics.
-- **Record boundary:** Record owns canonical logical fields, identity, indexes, coverage and weak context bindings. Context-free reads access canonical fields only. Contextual reads delegate exclusively to `RecordContextInterface`. Keep projection paths, computation evaluation, mapped objects, loader scratch state and ORM policy outside Record. Record must not depend on Mapper, Query, ORM or concrete Schema nodes.
-- **Projection ownership:** Schema defines paths, provenance and computation contracts. Query selects paths, owns loader state and implements result contexts. ORM owns managed attachment, edit baselines, synchronization and confirmed publication. Replace immutable context bindings through RecordStore for atomic rollback. Keep one attachment mechanism for writable queries, adoption, manual loads and created objects after commit. Verify all four when changing it.
-- **Dependency direction:** Query and ORM consume Schema, Record and Mapper. ORM may consume Query result contracts. Query integrates with ORM through Query-owned interfaces. Mapper and Schema must not depend on Query or ORM. Keep shared technical primitives free of caller-specific vocabulary, policy and exceptions.
-- **Relation-agnostic core:** Core Query, Schema, ORM, and Database layers must stay agnostic of concrete relation types. Relation-specific read and write behavior belongs exclusively in each relation's definition, its `LoaderInterface`, and its `RelationPlannerInterface` — never via `instanceof` checks or type-specific branches in core classes. Adding a new relation type should only require implementing those three pieces, with zero core changes.
-- **Logical fields and physical columns:** Public domain inputs, records, keys, indexes, coverage, change sets, relation plans, ORM commands, outcomes, hooks, authorization, provisional values and publication use logical fields exclusively. Physical names belong to definition metadata, explicitly physical SQL expressions (including translated predicates) and database translation/execution. Translate each way once at that boundary. Keep name mapping separate from value conversion. Never guess a name's namespace, accept column fallbacks or forward unknown fields. Keep only declared fields from wildcard results.
-- **Column ownership** Each column maps to one logical field per collection. Reject duplicate mappings during build and cache restoration. Use projection aliases for alternate names. Resolve writes and permissions against the underlying field and reject conflicting assignments before storage conversion. Exercise renamed fields, overlapping field and column names, and writable projection aliases in boundary tests.
-- **SQL dialect boundary** Keep ORM execution and translation independent of drivers. Use ON\Database for connections, dialect capabilities, DML compilation and result normalization.
-- **Module map (`src/`):**
-  - `Definition/` — canonical `Registry`, collection/view/field/relation definitions, and definition plugins.
-  - `Mapper/` — value conversion, mapped PHP property access and recursive mapping.
-  - `Schema/` — representation paths, provenance and computation contracts.
-  - `Query/` — query modeling, execution planning, relation loading, result contexts and result export.
-  - `Record/` — canonical logical fields, identity, indexes, coverage, value references, weak context bindings and atomic state changes.
-  - `ORM/` — managed attachment, edit baselines, synchronization, persistence planning, flush and reconciliation.
-  - `Database/` — logical query translation, schema integration and `SqlRuntimeFactory`. ON\Database owns connections, dialects and physical query execution.
-  - `Support/` — shared internal technical primitives, including bounded structural value operations.
-  - Root: `DataRuntime.php`, `Key.php`.
-- **Docs:** Start with [the documentation index](docs/README.md). Keep guides focused on current developer usage.
+- **Dependency direction:** `Query` and `ORM` consume `Schema`, `Record`, and `Mapper`. `ORM` may consume `Query` result contracts; `Query` integrates with `ORM` only through `Query`-owned interfaces. `Mapper` and `Schema` must not depend on `Query` or `ORM`. `Record` must not depend on `Mapper`, `Query`, `ORM`, or concrete `Schema` nodes. `Support` stays free of caller-specific vocabulary, policy, and exceptions.
+- **Layer invariants:**
+  - `Mapper` owns mapped PHP property discovery, mapping attributes, shallow reads, type checks, conversion, and in-place assignment (do not duplicate reflection or mapping hacks in `Query` or `ORM`). Keep arbitrary PHP value snapshots and defensive copying independent of mapping semantics.
+  - `Record` context-free reads access canonical logical fields only; contextual reads delegate exclusively to `RecordContextInterface`. Keep projection paths, computation evaluation, mapped objects, loader scratch state, and ORM policy outside `Record`. Mutate or replace immutable context bindings through `RecordStore` so rollback stays atomic.
+  - `ORM` keeps one attachment mechanism across writable queries, adoption, manual loads, and created objects after commit — verify all four when changing it.
+- **Relation-agnostic core:** Core `Query`, `Schema`, `ORM`, and `Database` layers should stay agnostic of concrete relation types — avoid `instanceof` checks or type-specific branches for concrete relations in core classes (prefer capability interfaces where needed). Relation-specific read and write behavior belongs in each relation's definition, its `LoaderInterface`, and its `RelationPlannerInterface`, so adding a new relation type requires zero core changes.
+- **Logical fields vs. physical columns:** Everything above the database boundary — domain inputs, records, keys, indexes, coverage, plans, commands, outcomes, hooks, and authorization — uses logical field names exclusively. Physical column names belong only to definition metadata, explicitly physical SQL expressions (including translated predicates), and `Database/` translation/execution. Translate once each way at that boundary, keep name mapping separate from value conversion, and never guess namespaces, accept column fallbacks, forward unknown fields, or retain undeclared wildcard columns.
+- **Column ownership:** Each physical column maps to one logical field per collection; reject duplicate mappings during build and cache restoration. Use projection aliases for alternate names, resolve writes and permissions against the underlying field, reject conflicting assignments before storage conversion, and exercise renamed fields, overlapping field/column names, and writable projection aliases in boundary tests.
+- **SQL dialect boundary:** Keep ORM execution and translation driver-independent. Delegate connections, dialect capabilities, DML compilation, and result normalization to `ON\Database`.
 
-## V2 migration checkpoints
+## Module Map
 
-On the V2 branch, review the diff and run `composer check` at the end of each functional step. Commit that step locally before starting the next one. Keep interdependent code and tests together, exclude unrelated changes, and report the commit hash and verification results. Leave push and merge for explicit requests.
+Namespaces: `ON\Data\` (`src/`), `Tests\ON\Data\` (`tests/`), `Benchmarks\ON\Data\` (`benchmarks/`).
+
+- `Definition/` — canonical `Registry`, collection/view/field/relation definitions, and definition plugins.
+- `Mapper/` — value conversion, mapped PHP property access, and recursive mapping.
+- `Schema/` — representation paths, provenance, and computation contracts.
+- `Query/` — query modeling, execution planning, relation loading, result contexts, and result export.
+- `Record/` — canonical logical fields, identity, indexes, coverage, value references, weak context bindings, and atomic state changes.
+- `ORM/` — managed attachment, edit baselines, synchronization, persistence planning, flush, and reconciliation.
+- `Database/` — logical query translation, schema integration, and `SqlRuntimeFactory`.
+- `Behavior/` — built-in write/query behaviors (timestamps, soft deletes, tenancy, blameable, slugs, auditing) and behavior resolution.
+- `Operation/` — operation contexts, actions, query scope planning, and read-operation authorization/execution.
+- `Policy/` — collection authorization policies, resolution, and gate enforcement.
+- `Support/` — shared internal technical primitives (`DefinitionNode`, service resolution, bounded value snapshots).
+- Root: `DataRuntime.php`, `DataRuntimeProvider.php`, `Key.php`.
+
+## Checkpoints & Hygiene
+
+- **Checkpoints:** At the end of each functional step, review `git diff`, run `composer check` (never finish PHP changes with a failing check), and commit interdependent code and tests together locally while excluding unrelated changes. Report the commit hash and verification results; leave push, PR, and merge for explicit requests.
+- **Code style:** `declare(strict_types=1);` in all PHP files. Enforced by `.php-cs-fixer.php`: tabs for indentation, LF line endings, alphabetically ordered imports, no unused imports, and imported short names (including in PHPDoc `@see`/type tags — avoid `\ON\Data\...` FQCNs).
+- **Docs:** Start with [the documentation index](docs/README.md). Keep guides focused on current developer usage and in sync when changing behavior or notable APIs.
 
 ## Commands
 
@@ -67,10 +76,3 @@ php vendor/friendsofphp/php-cs-fixer/php-cs-fixer fix --config=.php-cs-fixer.php
 # Mapping benchmarks (when changing hot paths)
 composer bench:mapping
 ```
-
-## Code Style & Hygiene
-
-- PHP 8.3+, `declare(strict_types=1);` in all PHP files, keep ON\Database as the sole runtime package dependency.
-- Enforced by `.php-cs-fixer.php`: tabs for indentation, LF line endings, alphabetically ordered imports, no unused imports, and imported short names (including in PHPDoc `@see`/type tags — avoid `\ON\Data\...` FQCNs).
-- Never finish with failing `composer check` (`test`, `analyse`, `check-style`).
-- Keep living docs under `docs/` in sync when changing behavior or notable APIs.
