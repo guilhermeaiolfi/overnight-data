@@ -59,7 +59,6 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		Attempt $attempt,
 		bool $ignoreIfExists,
 		RelationLink|RelationReplace $realized,
-		?Command $afterDelete = null,
 	): ?Command {
 		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mFieldMaps(
 			$relation->resolveSchema(),
@@ -72,7 +71,6 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		$ownerPending = pendingJoinInputs($ownerUpdate, $ownerKey);
 		$targetPending = pendingJoinInputs($targetUpdate, $targetKey);
 		[$values, $agreements] = $this->mergeEndpointRefs($relation, $owner, $target, $attempt, $ownerPending, $targetPending);
-		$endpointValues = $values;
 
 		$rawDefaults = $relation->getMetadata('orm.default_pivot_values', []);
 		/** @var array<string, mixed> $defaults */
@@ -84,52 +82,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			$values[$col] = $val;
 		}
 
-		$hasDoomedOwnerMatch = false;
-		$nonDoomed = null;
-		if ($afterDelete !== null) {
-			$ownerTuple = extractKeyTuple(array_keys($ownerKey), $endpointValues);
-			foreach ($through->getUniqueKeys() as $uk) {
-				$tuple = extractKeyTuple($uk, $values);
-				if ($tuple === null) {
-					continue;
-				}
-				$existing = $attempt->findUnique($through, $uk, $tuple);
-				if ($existing === null) {
-					continue;
-				}
-				if ($ownerTuple !== null && extractKeyTuple(array_keys($ownerKey), $attempt->fields($existing)) === $ownerTuple) {
-					$hasDoomedOwnerMatch = true;
-
-					continue;
-				}
-				if ($nonDoomed !== null && $nonDoomed !== $existing) {
-					throw new RuntimeException("Ambiguous unique key match on '{$through->getName()}'.");
-				}
-				$nonDoomed = $existing;
-			}
-		}
-
-		if ($hasDoomedOwnerMatch && $afterDelete !== null) {
-			if ($nonDoomed !== null) {
-				$updatePayload = array_diff_key(array_replace($endpointValues, $mutation->payload), array_flip(collectionPrimaryKey($through)));
-				$cmd = Command::fromChangeSet(ChangeSet::update($nonDoomed)->set($updatePayload))->after($afterDelete);
-			} else {
-				$cmd = Command::fromChangeSet(ChangeSet::create(new Record($through))->set($values))->after($afterDelete);
-				if ($ignoreIfExists) {
-					$cmd->ignoreIfExists(true);
-				}
-			}
-			foreach ($agreements as [$col, $expected]) {
-				$cmd->requireSame($col, $expected);
-			}
-			$attempt->addCommand($cmd);
-		} else {
-			$cmd = $attempt->upsertInsertCommand($through, $values, agreements: $agreements, ignoreIfExists: $ignoreIfExists);
-			if ($afterDelete !== null && $cmd !== null && $cmd->kind === ChangeOperation::Create) {
-				$cmd->after($afterDelete);
-			}
-		}
-
+		$cmd = $attempt->upsertInsertCommand($through, $values, agreements: $agreements, ignoreIfExists: $ignoreIfExists);
 		if ($cmd !== null) {
 			$cmd->realizes($realized);
 			if ($ownerUpdate !== null && $ownerPending !== []) {
@@ -137,38 +90,6 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			}
 			if ($targetUpdate !== null && $targetPending !== []) {
 				$cmd->after($targetUpdate);
-			}
-			if ($ignoreIfExists && $cmd->kind === ChangeOperation::Create && $cmd->ignoresIfExists()) {
-				$hasPartialUnique = false;
-				foreach ($through->getUniqueKeys() as $uk) {
-					if (array_diff($uk, array_keys($endpointValues)) === [] && array_diff_key($endpointValues, array_flip($uk)) !== []) {
-						$hasPartialUnique = true;
-
-						break;
-					}
-				}
-				if ($hasPartialUnique) {
-					$updateValues = array_diff_key(array_replace($endpointValues, $mutation->payload), array_flip(collectionPrimaryKey($through)));
-					if ($updateValues !== []) {
-						$pivotRecord = $cmd->record();
-						if (! $through->hasPrimaryKey() || $pivotRecord === null) {
-							throw new RuntimeException("Cannot safely ignore-insert pivot '{$through->getName()}' with partial unique key without a primary key.");
-						}
-						$update = Command::fromChangeSet(ChangeSet::update($pivotRecord)->set($updateValues))->after($cmd)->realizes($realized);
-						foreach ($agreements as [$col, $expected]) {
-							$update->requireSame($col, $expected);
-						}
-						if ($ownerUpdate !== null && $ownerPending !== []) {
-							$update->after($ownerUpdate);
-						}
-						if ($targetUpdate !== null && $targetPending !== []) {
-							$update->after($targetUpdate);
-						}
-						$attempt->addCommand($update);
-
-						return $update;
-					}
-				}
 			}
 		}
 
@@ -299,7 +220,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			$deps[] = $ownerCmd;
 		}
 		foreach ($toLink as $t) {
-			$cmd = $this->planLink($relation, RelationMutation::link($mutation->owner, $t, $mutation->payload), $attempt, ignoreIfExists: true, realized: $realized, afterDelete: $del);
+			$cmd = $this->planLink($relation, RelationMutation::link($mutation->owner, $t, $mutation->payload), $attempt, ignoreIfExists: true, realized: $realized);
 			if ($cmd !== null) {
 				$deps[] = $cmd;
 			}
