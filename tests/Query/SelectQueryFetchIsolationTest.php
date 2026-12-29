@@ -314,7 +314,7 @@ final class JoinedPosts extends AbstractLoader implements MatchesByKeyInterface
 {
 	public function fetch(Load $load): ?Closure
 	{
-		$load->bindSource($this->queryRelation($load));
+		$load->bindSource($load->getQueryRelation());
 
 		return null;
 	}

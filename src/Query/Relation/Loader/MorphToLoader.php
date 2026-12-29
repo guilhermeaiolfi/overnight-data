@@ -12,15 +12,13 @@ use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
 use ON\Data\Query\Relation\RelationKeyQuery;
 use ON\Data\Record\RelationCoverage;
-use ON\Data\Schema\DeferredRelationNode;
-use function sprintf;
 
 final class MorphToLoader extends AbstractLoader
 {
 	public function fetch(Load $load): ?Closure
 	{
 		$load->setCoverage(RelationCoverage::Full);
-		$ref = $load->selection;
+		$ref = $load->getSelection();
 		$this->assertPathLength($ref, 1);
 		$relation = $ref->getDefinition();
 		$this->assertSupportedRelationConstraints($ref);
@@ -47,9 +45,10 @@ final class MorphToLoader extends AbstractLoader
 	private function groups(Load $branch): iterable
 	{
 		$groups = [];
-		$fields = $branch->selection->getDefinition()->getInnerKeys();
-		foreach ($branch->parent->getRecords() as $owner) {
-			$reference = $branch->parent->extractTuple($owner, $fields);
+		$fields = $branch->getSelection()->getDefinition()->getInnerKeys();
+		$parent = $branch->getParent();
+		foreach ($parent->getRecords() as $owner) {
+			$reference = $parent->extractTuple($owner, $fields);
 			if ($reference === null || ($link = $branch->resolve($owner)) === null) {
 				continue;
 			}
@@ -64,12 +63,8 @@ final class MorphToLoader extends AbstractLoader
 		}
 
 		foreach ($groups as ['link' => $link, 'references' => $references, 'owners' => $owners]) {
-			$ref = $branch->selection;
-			$node = $branch->parent->getRepresentationSchema()->get($ref->getName());
-			if (! $node instanceof DeferredRelationNode) {
-				throw new RelationLoaderException(sprintf("Expected deferred relation '%s'.", $ref->getName()));
-			}
-			$query = $ref->getQuery()->forRelationTarget($ref, $link->target, $node->getDeferredPaths());
+			$ref = $branch->getSelection();
+			$query = $ref->getQuery()->forRelationTarget($ref, $link->target, $branch->getDeferredPaths());
 			$right = $link->keys->getRightFields();
 			foreach (array_chunk($references, $this->separateQueryBatchSize()) as $chunk) {
 				RelationKeyQuery::filterRightByLeftReferences($link->keys, $query, $query, $chunk);

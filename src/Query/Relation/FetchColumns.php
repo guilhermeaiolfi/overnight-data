@@ -23,7 +23,7 @@ final class FetchColumns
 	private int $width = 0;
 
 	/** @return array<string, string> */
-	public function fields(): array
+	public function getFields(): array
 	{
 		return $this->fields;
 	}
@@ -41,7 +41,7 @@ final class FetchColumns
 		$this->plan = null;
 	}
 
-	public function projectionAlias(string $path): ?string
+	public function getProjectionAlias(string $path): ?string
 	{
 		return $this->projections[$path] ?? null;
 	}
@@ -52,7 +52,7 @@ final class FetchColumns
 		$this->plan = null;
 	}
 
-	public function privateAlias(string $sourceKey, string $fieldName): ?string
+	public function getPrivateAlias(string $sourceKey, string $fieldName): ?string
 	{
 		return $this->privateSlots[$sourceKey . "\0" . $fieldName] ?? null;
 	}

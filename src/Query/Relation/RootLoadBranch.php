@@ -9,6 +9,7 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 
+/** @internal Root execution branch for one query fetch. */
 final class RootLoadBranch extends LoadBranch
 {
 	public function __construct(
@@ -19,10 +20,14 @@ final class RootLoadBranch extends LoadBranch
 		parent::__construct(store: $store);
 	}
 
-	/** @internal Register a correlation-only owner without confirming it. */
 	public function seed(array $fields): Record
 	{
 		return $this->register(new Record($this->getCollection(), initialFields: $fields));
+	}
+
+	public function getLabel(): string
+	{
+		return $this->getCollection()->getName();
 	}
 
 	public function getCollection(): CollectionInterface

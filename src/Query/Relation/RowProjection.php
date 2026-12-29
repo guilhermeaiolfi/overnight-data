@@ -22,7 +22,7 @@ final readonly class RowProjection
 	public function __construct(RepresentationSchema $schema, FetchColumns $columns)
 	{
 		$slots = [];
-		self::collectSlots($schema->getNodes(), [], $columns->fields(), $columns, $slots);
+		self::collectSlots($schema->getNodes(), [], $columns->getFields(), $columns, $slots);
 		$this->slots = $slots;
 	}
 
@@ -57,14 +57,14 @@ final readonly class RowProjection
 					$field = $input->getFieldName();
 					$inputs[$inputName] = ($input->isRootSource()
 						? $fields[$field] ?? null
-						: $columns->privateAlias($input->getSourcePathKey(), $field))
+						: $columns->getPrivateAlias($input->getSourcePathKey(), $field))
 						?? throw LoadRuntimeException::missingRecordField($inputName);
 				}
 			} else {
 				$path = $node->getPath();
 				$slot = ($node instanceof FieldNode && $node->isRootSource()
 					? $fields[$node->getFieldName()] ?? null
-					: $columns->projectionAlias($path))
+					: $columns->getProjectionAlias($path))
 					?? throw LoadRuntimeException::missingRecordField($path);
 			}
 			$slots[] = [$segments, $slot, $inputs];

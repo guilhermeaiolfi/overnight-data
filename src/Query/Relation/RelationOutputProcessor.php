@@ -27,7 +27,7 @@ use Throwable;
  *
  * @phpstan-type Placement array{target: Record, identity: string, sources: array<string, Record>, expressions: array}
  * @phpstan-type ChildValue Record|Placement|list<Record|Placement>|null
- * @phpstan-type HiddenPromotion array{branch: Load, collection: bool, items: array<int|string, Record|array>}
+ * @phpstan-type HiddenPromotion array{branch: RelationLoadBranch, collection: bool, items: array<int|string, Record|array>}
  * @phpstan-type HiddenPromotions array<string, HiddenPromotion>
  */
 final class RelationOutputProcessor
@@ -92,7 +92,7 @@ final class RelationOutputProcessor
 		?array &$roots = null,
 	): iterable {
 		$release = $roots === null;
-		$columns = $root->getFetchMapping()->columnsFor($root);
+		$columns = $root->getFetchMapping()->getColumns($root);
 
 		try {
 			foreach ($rawRows ?? $root->getRecords() as $item) {
@@ -199,7 +199,7 @@ final class RelationOutputProcessor
 		$branchId = spl_object_id($branch);
 		$recordId = spl_object_id($record);
 		$computes = $branch->getFetchMapping()->branchHasComputed($branch);
-		$cacheable = $rowFields === null && ! $computes && $occurrence === null && $branch instanceof Load;
+		$cacheable = $rowFields === null && ! $computes && $occurrence === null && $branch instanceof RelationLoadBranch;
 
 		if ($cacheable && isset($this->representations[$branchId][$recordId])) {
 			return $this->representations[$branchId][$recordId];
@@ -220,21 +220,21 @@ final class RelationOutputProcessor
 		$relations = [];
 
 		foreach ($branch->getChildren() as $level) {
-			$child = $level->result;
-			$name = $child->selection->getName();
-			if ($child->selection->isVisible()) {
-				$value = $child->members($record);
-				if ($child->selection->getRelationPath()->destination === null) {
+			$child = $level->getResult();
+			$name = $child->getSelection()->getName();
+			if ($child->getSelection()->isVisible()) {
+				$value = $child->getMembers($record);
+				if ($child->getSelection()->getRelationPath()->destination === null) {
 					$computed[$name] = $this->extractDeferredProjection($child, $value);
 					$relations[$name] = new RelationBinding(
 						many: $child->returnsMany(),
-						coverage: $child->coverage($record),
+						coverage: $child->getCoverage($record),
 						deferred: true,
 					);
 
 					continue;
 				}
-				$relations[$name] = $this->bindVisibleRelation($child, $value, $child->returnsMany(), $child->coverage($record));
+				$relations[$name] = $this->bindVisibleRelation($child, $value, $child->returnsMany(), $child->getCoverage($record));
 
 				continue;
 			}
@@ -242,7 +242,7 @@ final class RelationOutputProcessor
 			$this->mergeBoundPromotions(
 				$computed,
 				$relations,
-				$this->collectHiddenOutput($child, $child->members($record)),
+				$this->collectHiddenOutput($child, $child->getMembers($record)),
 			);
 		}
 
@@ -258,7 +258,7 @@ final class RelationOutputProcessor
 
 	/** @param ChildValue $value */
 	private function bindVisibleRelation(
-		Load $branch,
+		RelationLoadBranch $branch,
 		Record|array|null $value,
 		bool $many,
 		?RelationCoverage $coverage = null,
@@ -283,14 +283,14 @@ final class RelationOutputProcessor
 	}
 
 	/** @param Record|Placement $item */
-	private function bindVisibleItem(Load $branch, Record|array $item): RecordRepresentation
+	private function bindVisibleItem(RelationLoadBranch $branch, Record|array $item): RecordRepresentation
 	{
 		$record = is_array($item) ? $item['target'] : $item;
 
 		return $this->buildRepresentation(
 			$branch,
 			$record,
-			projectScalars: $branch->selection->isSelected(),
+			projectScalars: $branch->getSelection()->isSelected(),
 			occurrence: is_array($item) ? $item : null,
 		);
 	}
@@ -298,13 +298,13 @@ final class RelationOutputProcessor
 	/**
 	 * @param ChildValue $value
 	 */
-	private function extractDeferredProjection(Load $branch, Record|array|null $value): mixed
+	private function extractDeferredProjection(RelationLoadBranch $branch, Record|array|null $value): mixed
 	{
 		if (is_array($value) && array_is_list($value)) {
 			$out = [];
 			foreach ($value as $item) {
 				$rec = is_array($item) ? $item['target'] : $item;
-				$out[] = $branch->deferredProjection($rec);
+				$out[] = $branch->getDeferredProjection($rec);
 			}
 
 			return $out;
@@ -314,7 +314,7 @@ final class RelationOutputProcessor
 		}
 		$rec = is_array($value) ? $value['target'] : $value;
 
-		return $branch->deferredProjection($rec);
+		return $branch->getDeferredProjection($rec);
 	}
 
 	/**
@@ -332,11 +332,11 @@ final class RelationOutputProcessor
 	): array {
 		$schema = $branch->getRepresentationSchema();
 		$mapping = $branch->getFetchMapping();
-		$plan = $mapping->branchPlan($branch);
+		$plan = $mapping->getBranchPlan($branch);
 		$links = $occurrence['sources'] ?? [];
 		$representedKey = $schema->getRepresentedSourceKey();
 		$managed = $branch->isManaged();
-		$share = $managed && $branch instanceof Load;
+		$share = $managed && $branch instanceof RelationLoadBranch;
 		$cached = $share ? ($this->sharedSources[spl_object_id($branch)][spl_object_id($record)] ?? null) : null;
 		$shared = $cached[0] ?? null;
 		$omitted = $cached[1] ?? [];
@@ -458,7 +458,7 @@ final class RelationOutputProcessor
 			$items = $entry['items'];
 			$value = $entry['collection'] ? array_values($items) : ($items === [] ? null : reset($items));
 			$targetBranch = $entry['branch'];
-			if ($targetBranch->selection->getRelationPath()->destination === null) {
+			if ($targetBranch->getSelection()->getRelationPath()->destination === null) {
 				$computed[$name] = $this->extractDeferredProjection($targetBranch, $value);
 				$relations[$name] = new RelationBinding(many: $entry['collection'], deferred: true);
 
@@ -556,7 +556,7 @@ final class RelationOutputProcessor
 	 * @return HiddenPromotions
 	 */
 	private function collectHiddenOutput(
-		Load $branch,
+		RelationLoadBranch $branch,
 		Record|array|null $value,
 	): array {
 		if (is_array($value) && array_is_list($value)) {
@@ -582,18 +582,18 @@ final class RelationOutputProcessor
 	 * @return HiddenPromotions
 	 */
 	private function collectHiddenRecordOutput(
-		Load $branch,
+		RelationLoadBranch $branch,
 		Record|array $item,
 	): array {
 		$record = is_array($item) ? $item['target'] : $item;
 		$promoted = [];
 
 		foreach ($branch->getChildren() as $level) {
-			$child = $level->result;
-			$name = $child->selection->getName();
-			$value = $child->members($record);
+			$child = $level->getResult();
+			$name = $child->getSelection()->getName();
+			$value = $child->getMembers($record);
 
-			if ($child->selection->isVisible()) {
+			if ($child->getSelection()->isVisible()) {
 				$items = [];
 				foreach (is_array($value) && array_is_list($value) ? $value : ($value === null ? [] : [$value]) as $target) {
 					$identity = is_array($target) ? $target['identity'] : spl_object_id($target);
@@ -617,15 +617,15 @@ final class RelationOutputProcessor
 	/**
 	 * @return HiddenPromotions
 	 */
-	private function defaultHiddenPromotions(Load $branch, bool $forceCollection = false): array
+	private function defaultHiddenPromotions(RelationLoadBranch $branch, bool $forceCollection = false): array
 	{
 		$promoted = [];
 
 		foreach ($branch->getChildren() as $level) {
-			$child = $level->result;
-			$name = $child->selection->getName();
+			$child = $level->getResult();
+			$name = $child->getSelection()->getName();
 
-			if ($child->selection->isVisible()) {
+			if ($child->getSelection()->isVisible()) {
 				$collection = $forceCollection || $child->returnsMany();
 				$promoted[$name] = [
 					'branch' => $child,

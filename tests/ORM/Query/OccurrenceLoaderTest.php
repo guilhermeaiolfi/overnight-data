@@ -225,15 +225,15 @@ final class OrderedTagLoader extends AbstractLoader
 {
 	public function fetch(Load $branch): ?Closure
 	{
-		$role = $branch->selection->getDefinition();
+		$role = $branch->getSelection()->getDefinition();
 		$links = $role->getRelationPath()->resolveStep(0);
 		$tags = $role->getRelationPath()->resolveStep(1);
-		$query = $branch->selection->getQuery()->related($links->target);
+		$query = $branch->getSelection()->getQuery()->related($links->target);
 		if ($role->getMetadata('fault') === 'autoJoin') {
 			$branch->bindSource($query);
 
 			return function (Load $items): void {
-				$this->applySeparateQueryOptions($items->result);
+				$this->applySeparateQueryOptions($items->getResult());
 				$this->executeSeparateByReferences($items);
 			};
 		}
@@ -241,7 +241,7 @@ final class OrderedTagLoader extends AbstractLoader
 		$target = $query->join($tags->target);
 		RelationKeyQuery::addJoinConditions($tags->keys, $target, $query);
 		$branch->bindSource($query);
-		$branch->result->bindSource($target);
+		$branch->getResult()->bindSource($target);
 
 		return fn () => $this->executeSeparateByReferences($branch);
 	}
@@ -263,9 +263,9 @@ final class OrderedTagLoader extends AbstractLoader
 				}
 				$seen[$link['postId']] = true;
 			}
-			$owner = $fault === 'owner' ? $branch->parent->getRecords()[1] : null;
+			$owner = $fault === 'owner' ? $branch->getParent()->getRecords()[1] : null;
 			$item = $branch->putRow($row, owner: $owner);
-			$tags = $branch->result;
+			$tags = $branch->getResult();
 			$tags->put(['id' => $fault === 'target' ? 20 : 10], owner: $item);
 			if ($fault === 'name' || $fault === 'unknown') {
 				$tags->put(['id' => 10, $fault => null]);

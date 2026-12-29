@@ -23,7 +23,7 @@ final class FirstOfManyLoader extends AbstractLoader
 	public function fetch(Load $load): ?Closure
 	{
 		$load->setCoverage(RelationCoverage::Full);
-		$relationRef = $load->selection;
+		$relationRef = $load->getSelection();
 		$strategy = $this->strategy($load);
 
 		if ($strategy === LoadStrategy::JOIN) {
@@ -42,7 +42,7 @@ final class FirstOfManyLoader extends AbstractLoader
 	private function loadData(Load $branch): void
 	{
 		$this->applySeparateQueryConditions($branch);
-		$pairing = $branch->keys();
+		$pairing = $branch->getKeys();
 		$partitioned = new PartitionedRelationQuery($branch->getQuery(), $pairing->getRightFields(), self::DERIVED_ALIAS);
 		$this->executeSeparateByReferences($branch, $partitioned->first($this->deterministicOrder($branch)));
 	}
@@ -60,7 +60,7 @@ final class FirstOfManyLoader extends AbstractLoader
 	/** @return list<Sort> */
 	private function deterministicOrder(Load $branch): array
 	{
-		$relationRef = $branch->selection;
+		$relationRef = $branch->getSelection();
 		$definition = $relationRef->getDefinition();
 		$orderBy = $definition->getOrderBy();
 
