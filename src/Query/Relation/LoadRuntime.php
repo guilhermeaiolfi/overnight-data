@@ -17,6 +17,7 @@ use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\ProjectionMode;
+use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Record\Record;
@@ -131,7 +132,7 @@ final class LoadRuntime
 	}
 
 	/**
-	 * @param list<array{Record, object}>|null $roots
+	 * @param list<RecordRepresentation>|null $roots
 	 * @return iterable<int, array<string, mixed>>
 	 */
 	public function fetchRows(bool $single, ?array &$roots = null): iterable
@@ -148,7 +149,7 @@ final class LoadRuntime
 	}
 
 	/**
-	 * @param list<array{Record, object}>|null $roots
+	 * @param list<RecordRepresentation>|null $roots
 	 * @return iterable<int, array<string, mixed>>
 	 */
 	private function read(bool $single, ?array &$roots): iterable

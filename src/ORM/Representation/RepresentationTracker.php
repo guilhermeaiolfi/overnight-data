@@ -8,7 +8,8 @@ use function array_values;
 use function is_object;
 use LogicException;
 use ON\Data\ORM\Sync\SyncObservationInterface;
-use ON\Data\Query\Result\ResultContext;
+use ON\Data\Query\Result\RecordRepresentation;
+use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
@@ -41,17 +42,17 @@ final class RepresentationTracker
 	 * @internal Entry point for RepresentationAttacher.
 	 * @param array<int|string, Record> $sources
 	 * @param array<array-key, mixed> $properties Mapped values to compare with subsequent edits.
-	 * @param array<string, array{int|string, string}>|null $fieldBindings Paths available through this context.
+	 * @param array<string, array{int|string, string}> $fieldBindings Paths available through this context.
 	 */
 	public function attach(
 		object $dto,
 		RepresentationSchema $schema,
 		array $sources,
 		array $properties,
-		?array $fieldBindings = null,
+		array $fieldBindings = [],
 		array $computed = [],
 	): TrackedRepresentation {
-		$tracked = new TrackedRepresentation($schema, $sources, $properties);
+		$tracked = new TrackedRepresentation($schema, $sources, $properties, $fieldBindings, $computed);
 		$previous = $this->representations[$dto] ?? null;
 		if ($previous !== null && $previous->getRootRecord() !== $tracked->getRootRecord()) {
 			throw new LogicException(sprintf(
@@ -64,32 +65,49 @@ final class RepresentationTracker
 			$state[$dto] = ['prev' => $previous ?? false];
 		}
 		$this->installAttachment($dto, $tracked);
-		$this->store?->bind($tracked->getRootRecord(), $dto, new ResultContext(
-			$fieldBindings ?? $tracked->schema->fieldBindings(),
-			$tracked->recordsBySourceKey,
-			$computed,
-			$tracked->relationBaselines,
-		));
 
 		return $tracked;
 	}
 
 	/**
-	 * @internal Keep contextual scalar bindings, computed values, and relation membership aligned with this baseline.
+	 * @internal Keep the tracked RecordRepresentation aligned with confirmed scalars, computed values, and relation membership.
 	 * @param array<string, array{int|string, string}> $fields
 	 * @param array<string, mixed> $values
 	 */
-	public function syncContext(object $dto, TrackedRepresentation $tracked, array $fields = [], array $values = []): void
+	public function syncRepresentation(TrackedRepresentation $tracked, array $fields = [], array $values = []): void
 	{
-		$record = $tracked->getRootRecord();
-		$entry = $record->context($dto);
-		if (! $entry instanceof ResultContext) {
-			return;
+		$next = $tracked->representation->withBindings(
+			$fields,
+			$values,
+			self::relationBindings($tracked->relationBaselines),
+			$tracked->schema,
+		);
+		if ($next !== $tracked->representation) {
+			if (($state = $this->activeSavepoint()) !== null) {
+				$saved = $state[$tracked] ?? [];
+				$saved['representation'] ??= $tracked->representation;
+				$state[$tracked] = $saved;
+			}
+			$tracked->representation = $next;
 		}
-		$next = $entry->withBindings($fields, $values, $tracked->relationBaselines);
-		if ($next !== $entry) {
-			$this->store?->bind($record, $dto, $next);
+	}
+
+	/**
+	 * @param array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}> $baselines
+	 * @return array<string, RelationBinding>
+	 */
+	private static function relationBindings(array $baselines): array
+	{
+		$bindings = [];
+		foreach ($baselines as $path => $entry) {
+			$bindings[$path] = new RelationBinding(
+				many: ! $entry['singular'],
+				members: $entry['members'],
+				coverage: $entry['coverage'],
+			);
 		}
+
+		return $bindings;
 	}
 
 	/** @return iterable<object, TrackedRepresentation> */
@@ -158,7 +176,7 @@ final class RepresentationTracker
 			$entry['occurrences'] = $this->getOccurrences($mappedItems);
 		}
 		$tracked->relationBaselines[$relation] = $entry;
-		$this->syncContext($dto, $tracked);
+		$this->syncRepresentation($tracked);
 	}
 
 	/** Exclude the representation from automatic sync/reconciliation while preserving the known Record identity. */
@@ -213,6 +231,9 @@ final class RepresentationTracker
 					if (isset($entry['ignored']) && ! isset($existing['ignored'])) {
 						$existing['ignored'] = $entry['ignored'];
 					}
+					if (isset($entry['representation']) && ! isset($existing['representation'])) {
+						$existing['representation'] = $entry['representation'];
+					}
 					if (isset($entry['relations'])) {
 						$existing['relations'] = ($existing['relations'] ?? []) + $entry['relations'];
 					}
@@ -221,6 +242,10 @@ final class RepresentationTracker
 			},
 			function (WeakMap $state): void {
 				foreach ($state as $key => $entry) {
+					if (isset($entry['representation'])) {
+						assert($key instanceof TrackedRepresentation);
+						$key->representation = $entry['representation'];
+					}
 					if (isset($entry['relations'])) {
 						assert($key instanceof TrackedRepresentation);
 						foreach ($entry['relations'] as $relation => $previous) {
@@ -260,6 +285,11 @@ final class RepresentationTracker
 	public function getRecord(object $dto): ?Record
 	{
 		return isset($this->representations[$dto]) ? $this->representations[$dto]->getRootRecord() : null;
+	}
+
+	public function getRepresentation(object $dto): ?RecordRepresentation
+	{
+		return isset($this->representations[$dto]) ? $this->representations[$dto]->representation : null;
 	}
 
 	public function getTracked(object $dto): ?TrackedRepresentation

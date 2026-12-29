@@ -183,12 +183,14 @@ final class ComposableSelectionTest extends TestCase
 		$firstOccurrence = $session->representations->getTracked($first)->occurrence;
 		$secondOccurrence = $session->representations->getTracked($second)->occurrence;
 		self::assertNotSame($firstOccurrence, $secondOccurrence);
-		self::assertTrue($productRecord->has('lineTotal', $first));
-		self::assertTrue($productRecord->has('lineTotal', $second));
-		self::assertSame(3000, $productRecord->get('lineTotal', $first));
-		self::assertSame(7500, $productRecord->get('lineTotal', $second));
-		self::assertFalse($productRecord->has('quantity', $first));
-		self::assertFalse($productRecord->has('price', $first));
+		$firstRep = $session->representations->getRepresentation($first);
+		$secondRep = $session->representations->getRepresentation($second);
+		self::assertTrue($firstRep->has('lineTotal'));
+		self::assertTrue($secondRep->has('lineTotal'));
+		self::assertSame(3000, $firstRep->get('lineTotal'));
+		self::assertSame(7500, $secondRep->get('lineTotal'));
+		self::assertFalse($firstRep->has('quantity'));
+		self::assertFalse($firstRep->has('price'));
 	}
 
 	public function testWritableComputationTracksItsPrivateFlatSourceAcrossReopening(): void

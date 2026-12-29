@@ -13,7 +13,7 @@ use ON\Data\Definition\Relation\MorphToRelation;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Relation\LoadRuntime;
-use ON\Data\Query\Result\ResultContext;
+use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\RecordStore;
@@ -151,15 +151,14 @@ final class RelationOutputProcessorTest extends TestCase
 			{
 				++$this->attachCalls;
 				foreach ($objects as $object) {
-					[$record, $ctx] = $bindings[$object];
-					$this->contexts[] = WeakReference::create($ctx);
-					$entry = $record->context($ctx);
-					TestCase::assertInstanceOf(ResultContext::class, $entry);
+					$entry = $bindings[$object];
+					$this->contexts[] = WeakReference::create($entry);
+					TestCase::assertInstanceOf(RecordRepresentation::class, $entry);
 					$this->inspected[] = [
-						'displayName' => $record->get('displayName', $ctx),
-						'upperName' => $record->get('upperName', $ctx),
-						'companyName' => $record->get('companyName', $ctx),
-						'coverage' => $entry->relation('posts')['coverage'],
+						'displayName' => $entry->get('displayName'),
+						'upperName' => $entry->get('upperName'),
+						'companyName' => $entry->get('companyName'),
+						'coverage' => $entry->getRelation('posts')->getCoverage(),
 					];
 				}
 			}
@@ -227,9 +226,9 @@ final class RelationOutputProcessorTest extends TestCase
 		$roots = [];
 		$managedRows = iterator_to_array($managedRuntime->fetchRows(false, $roots), false);
 		self::assertSame($detached, $managedRows);
-		self::assertFalse($roots[0][0]->has('companyName', $roots[0][1]));
-		self::assertTrue($roots[1][0]->has('companyName', $roots[1][1]));
-		self::assertNull($roots[1][0]->get('companyName', $roots[1][1]));
+		self::assertFalse($roots[0]->has('companyName'));
+		self::assertTrue($roots[1]->has('companyName'));
+		self::assertNull($roots[1]->get('companyName'));
 		$managedRuntime->releaseSelections();
 	}
 
@@ -324,11 +323,11 @@ final class RelationOutputProcessorTest extends TestCase
 			['id' => 1] + $extra,
 			['id' => 1, 'name' => null] + $extra,
 		], $rows);
-		self::assertSame($roots[0][0], $roots[2][0]);
-		self::assertNull($roots[0][0]->get('name'));
-		self::assertSame($roots[0][0], $roots[1][0]);
-		self::assertTrue($roots[0][0]->has('name', $roots[0][1]));
-		self::assertFalse($roots[1][0]->has('name', $roots[1][1]));
+		self::assertSame($roots[0]->getRootRecord(), $roots[2]->getRootRecord());
+		self::assertNull($roots[0]->getRootRecord()->get('name'));
+		self::assertSame($roots[0]->getRootRecord(), $roots[1]->getRootRecord());
+		self::assertTrue($roots[0]->has('name'));
+		self::assertFalse($roots[1]->has('name'));
 		$runtime->releaseSelections();
 	}
 
@@ -352,10 +351,10 @@ final class RelationOutputProcessorTest extends TestCase
 			['id' => 1, 'postTitle' => 'SECOND'],
 		], $rows);
 		self::assertCount(2, $roots);
-		self::assertSame($roots[0][0], $roots[1][0]);
-		self::assertNotSame($roots[0][1], $roots[1][1]);
-		self::assertSame('FIRST', $roots[0][0]->get('postTitle', $roots[0][1]));
-		self::assertSame('SECOND', $roots[1][0]->get('postTitle', $roots[1][1]));
+		self::assertSame($roots[0]->getRootRecord(), $roots[1]->getRootRecord());
+		self::assertNotSame($roots[0], $roots[1]);
+		self::assertSame('FIRST', $roots[0]->get('postTitle'));
+		self::assertSame('SECOND', $roots[1]->get('postTitle'));
 		$runtime->releaseSelections();
 
 		// Case 2: Assembled processRoot() raw-rows path (implicit PK triggers row assembly without children)
@@ -388,8 +387,7 @@ final class RelationOutputProcessorTest extends TestCase
 			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
 			{
 				foreach ($objects as $object) {
-					[$record, $ctx] = $bindings[$object];
-					$this->titles[] = $record->get('postTitle', $ctx);
+					$this->titles[] = $bindings[$object]->get('postTitle');
 				}
 			}
 		};
@@ -462,7 +460,7 @@ final class RelationOutputProcessorTest extends TestCase
 		try {
 			foreach ($runtime->fetchRows(false, $roots) as $index => $row) {
 				if ($index === 0) {
-					$ctxRef = WeakReference::create($roots[0][1]);
+					$ctxRef = WeakReference::create($roots[0]);
 				}
 			}
 			self::fail('Expected mid-stream exception.');
@@ -522,8 +520,7 @@ final class RelationOutputProcessorTest extends TestCase
 			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
 			{
 				foreach ($objects[0]->posts as $postDto) {
-					[$record, $ctx] = $bindings[$postDto];
-					$this->titles[] = $record->get('title', $ctx);
+					$this->titles[] = $bindings[$postDto]->get('title');
 				}
 			}
 		};

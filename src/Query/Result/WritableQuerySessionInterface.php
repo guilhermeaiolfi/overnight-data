@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Query\Result;
 
 use ON\Data\Query\SelectQuery;
-use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
 use WeakMap;
@@ -25,11 +24,11 @@ interface WritableQuerySessionInterface
 	public function prepare(SelectQuery $query): RepresentationSchema;
 
 	/**
-	 * Attach mapped objects directly from contextual selections already bound on
-	 * canonical records in {@see getRecordStore()} during a managed session read.
+	 * Attach mapped objects using query-time {@see RecordRepresentation} instances
+	 * produced during a managed session read.
 	 *
 	 * @param list<object> $objects
-	 * @param WeakMap<object, array{Record, object}> $bindings Mapped object => [starting Record, execution context].
+	 * @param WeakMap<object, RecordRepresentation> $bindings Mapped object => query-time RecordRepresentation.
 	 */
 	public function attach(
 		RepresentationSchema $schema,

@@ -196,9 +196,9 @@ final class LoadRuntimeLifecycleTest extends TestCase
 			self::assertSame(['name' => 'Ada', 'posts' => [['title' => 'Hello']]], $public);
 			self::assertCount($index + 1, $roots);
 		}
-		[$record, $context] = $roots[0];
-		self::assertSame(1, $record->get('id'));
-		self::assertSame(10, $record->get('posts', $context)[0]->get('id'));
+		$root = $roots[0];
+		self::assertSame(1, $root->getRootRecord()->get('id'));
+		self::assertSame(10, $root->get('posts')[0]->get('id'));
 		$runtime->releaseSelections();
 	}
 

@@ -160,13 +160,6 @@ final class RecordStore implements RecordIndexInterface
 		}
 	}
 
-	/** @internal */
-	public function bind(Record $record, object $context, ?RecordContextInterface $entry): void
-	{
-		$this->journal?->rememberContext($record, $context);
-		$record->setContext($context, $entry);
-	}
-
 	public function inAtomic(): bool
 	{
 		return $this->journal !== null;

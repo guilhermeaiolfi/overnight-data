@@ -45,7 +45,7 @@ use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\ObjectExportClassValidator;
-use ON\Data\Query\Result\ResultContext;
+use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Schema\ProjectionAliases;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
@@ -1032,7 +1032,7 @@ final class SelectQuery implements QuerySourceInterface
 
 			$bind = null;
 			if ($session !== null) {
-				/** @var WeakMap<object, array{Record, object}> $bindings */
+				/** @var WeakMap<object, RecordRepresentation> $bindings */
 				$bindings = new WeakMap();
 				$bind = self::bindContextualMapping($roots, $bindings, $single);
 			}
@@ -1054,11 +1054,11 @@ final class SelectQuery implements QuerySourceInterface
 	}
 
 	/**
-	 * Capture each mapped object's [starting Record, execution context] before its
+	 * Capture each mapped object's query-time {@see RecordRepresentation} before its
 	 * parent constructor can reorder repeated children.
 	 *
-	 * @param list<array{Record, object}> $roots
-	 * @param WeakMap<object, array{Record, object}> $bindings
+	 * @param list<RecordRepresentation> $roots
+	 * @param WeakMap<object, RecordRepresentation> $bindings
 	 */
 	private static function bindContextualMapping(array &$roots, WeakMap $bindings, bool $single): Closure
 	{
@@ -1070,42 +1070,36 @@ final class SelectQuery implements QuerySourceInterface
 			}
 			$segments = array_reverse($segments);
 			if ($single) {
-				if (! isset($roots[0])) {
-					return;
-				}
-				[$record, $context] = $roots[0];
+				$representation = $roots[0] ?? null;
 			} else {
 				$index = array_shift($segments);
-				if ($index === null || ! isset($roots[$index])) {
-					return;
-				}
-				[$record, $context] = $roots[$index];
+				$representation = $index !== null ? ($roots[$index] ?? null) : null;
+			}
+			if ($representation === null) {
+				return;
 			}
 
 			while ($segments !== []) {
 				$key = array_shift($segments);
-				$entry = $record->context($context);
-				$relation = $entry instanceof ResultContext ? $entry->relation($key) : null;
-				if ($relation === null) {
+				$relation = is_string($key) ? $representation->getRelation($key) : null;
+				if ($relation === null || $relation->isDeferred()) {
 					return;
 				}
-				if ($relation['singular']) {
-					$record = $relation['members'][0] ?? null;
-					$context = $relation['contexts'][0] ?? $relation['context'];
+				if (! $relation->isMany()) {
+					$child = $relation->getChild(0);
 				} else {
 					$index = array_shift($segments);
-					if ($index === null || ! isset($relation['members'][$index])) {
-						return;
-					}
-					$record = $relation['members'][$index];
-					$context = $relation['contexts'][$index] ?? $relation['context'];
+					$child = is_int($index)
+						? $relation->getChild($index)
+						: (is_string($index) && ctype_digit($index) ? $relation->getChild((int) $index) : null);
 				}
-				if (! $record instanceof Record) {
+				if ($child === null) {
 					return;
 				}
+				$representation = $child;
 			}
 
-			$bindings[$object] = [$record, $context];
+			$bindings[$object] = $representation;
 		};
 	}
 

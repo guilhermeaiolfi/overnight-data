@@ -54,19 +54,20 @@ final class ProjectionAttachmentTest extends TestCase
 		self::assertNotNull($record);
 		self::assertSame($session->recordStore->find($items->getKey($id)), $record);
 
+		$rep = $session->representations->getRepresentation($dto);
 		if ($entry === 'adopt') {
 			// Adoption binds identity without confirming unverified DTO values in the store.
 			self::assertFalse($record->has('title'));
 			self::assertFalse($record->has('code'));
-			self::assertFalse($record->has('label', $dto));
-			self::assertFalse($record->has('details.code', $dto));
+			self::assertFalse($rep->has('label'));
+			self::assertFalse($rep->has('details.code'));
 		} else {
-			self::assertTrue($record->has('label', $dto));
-			self::assertSame('Alpha', $record->get('label', $dto));
-			self::assertTrue($record->has('details.code', $dto));
-			self::assertSame('A1', $record->get('details.code', $dto));
+			self::assertTrue($rep->has('label'));
+			self::assertSame('Alpha', $rep->get('label'));
+			self::assertTrue($rep->has('details.code'));
+			self::assertSame('A1', $rep->get('details.code'));
 		}
-		self::assertFalse($record->has('note', $dto));
+		self::assertFalse($rep->has('note'));
 
 		// Untouched flush is a no-op across all four entry points.
 		$changes = $db->fetchOne('SELECT total_changes() AS n')['n'];
@@ -81,8 +82,8 @@ final class ProjectionAttachmentTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame(['title' => 'Alpha', 'code' => 'B2', 'note' => $id === 1 ? 'kept' : null], $db->fetchOne("SELECT title, code, note FROM items WHERE id = {$id}"));
 		self::assertSame('B2', $sibling->details->code);
-		self::assertSame('B2', $record->get('details.code', $dto));
-		self::assertSame('B2', $record->get('details.code', $sibling));
+		self::assertSame('B2', $session->representations->getRepresentation($dto)->get('details.code'));
+		self::assertSame('B2', $session->representations->getRepresentation($sibling)->get('details.code'));
 
 		// Dropping the DTO releases it from the session while the canonical Record survives.
 		$weak = WeakReference::create($dto);
@@ -102,14 +103,14 @@ final class ProjectionAttachmentTest extends TestCase
 		// Pre-existing local edit on a grouped path stays dirty relative to the confirmed row.
 		$dto = $this->groupedDto(1, 'Alpha', 'EditedBeforeLoad');
 		$record = $session->load($items, ['id' => 1, 'title' => 'Alpha', 'code' => 'A1'], $dto, $schema);
-		self::assertSame('A1', $record->get('details.code', $dto));
-		self::assertFalse($record->has('note', $dto));
+		self::assertSame('A1', $session->representations->getRepresentation($dto)->get('details.code'));
+		self::assertFalse($session->representations->getRepresentation($dto)->has('note'));
 
 		self::assertTrue($session->flush());
 		self::assertSame(['title' => 'Alpha', 'code' => 'EditedBeforeLoad'], $db->fetchOne('SELECT title, code FROM items WHERE id = 1'));
-		self::assertSame('EditedBeforeLoad', $record->get('details.code', $dto));
+		self::assertSame('EditedBeforeLoad', $session->representations->getRepresentation($dto)->get('details.code'));
 
-		// Manual load inside an aborted atomic block detaches the DTO and restores contextual bindings.
+		// Manual load inside an aborted atomic block detaches the DTO and restores representations.
 		$aborted = $this->groupedDto(1, 'Alpha', 'EditedBeforeLoad');
 
 		try {
@@ -124,8 +125,8 @@ final class ProjectionAttachmentTest extends TestCase
 		}
 
 		self::assertNull($session->representations->getTracked($aborted));
-		self::assertNull($record->context($aborted));
-		self::assertSame('EditedBeforeLoad', $record->get('details.code', $dto));
+		self::assertNull($session->representations->getRepresentation($aborted));
+		self::assertSame('EditedBeforeLoad', $session->representations->getRepresentation($dto)->get('details.code'));
 	}
 
 	public function testManualLoadRejectsSchemaForDifferentCollectionWithoutIngesting(): void
@@ -162,7 +163,7 @@ final class ProjectionAttachmentTest extends TestCase
 		$dto = $session->query($usersCol)->select('name')->to(stdClass::class)->writable($session)->fetchOne(1);
 		$original = $session->recordStore->find($usersCol->getKey(1));
 		self::assertSame($original, $session->representations->getRecord($dto));
-		self::assertSame('John', $original->get('name', $dto));
+		self::assertSame('John', $session->representations->getRepresentation($dto)->get('name'));
 
 		try {
 			$session->load($usersCol, ['id' => 2, 'name' => 'Jim'], $dto);
@@ -172,7 +173,7 @@ final class ProjectionAttachmentTest extends TestCase
 		}
 
 		self::assertSame($original, $session->representations->getRecord($dto));
-		self::assertSame('John', $original->get('name', $dto));
+		self::assertSame('John', $session->representations->getRepresentation($dto)->get('name'));
 		self::assertNull($session->recordStore->find($usersCol->getKey(2)));
 		self::assertTrue($session->flush());
 		self::assertSame(
@@ -311,7 +312,7 @@ final class ProjectionAttachmentTest extends TestCase
 
 		$record = $session->load($items, ['id' => 1, 'title' => 'Alpha'], $dto, $schema);
 		self::assertSame($record, $session->recordStore->find($items->getKey(1)));
-		self::assertSame('ALPHA', $record->get('display', $dto));
+		self::assertSame('ALPHA', $session->representations->getRepresentation($dto)->get('display'));
 	}
 
 	public function testTwoDtosShareIdentityAndCreatedObjectRejectsReassignment(): void

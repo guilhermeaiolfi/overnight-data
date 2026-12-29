@@ -76,7 +76,7 @@ final class Reconciler
 			}
 			$tracked = $this->attacher->attachRecord($dto, $created->schema, $rec, reader: $reader);
 			[$boundFields, $boundValues] = $this->reconcileScalars($dto, $tracked, $reader, null, $evidence, $issues);
-			$representations->syncContext($dto, $tracked, $boundFields, $boundValues);
+			$representations->syncRepresentation($tracked, $boundFields, $boundValues);
 			$createdDtoIds[spl_object_id($dto)] = true;
 		}
 
@@ -119,7 +119,7 @@ final class Reconciler
 				);
 			}
 
-			$representations->syncContext($dto, $tracked, $boundFields, $boundValues);
+			$representations->syncRepresentation($tracked, $boundFields, $boundValues);
 		}
 
 		return new ReconciliationReport($issues);

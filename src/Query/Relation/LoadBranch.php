@@ -16,7 +16,6 @@ use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Support\ValueComparison;
 use RuntimeException;
-use stdClass;
 use WeakMap;
 
 abstract class LoadBranch
@@ -167,15 +166,6 @@ abstract class LoadBranch
 	/** @var WeakMap<Record, array<string, mixed>>|null */
 	private ?WeakMap $projections = null;
 
-	/** A distinct key for this branch's unified contextual Record::get() selection entries. */
-	private ?object $readContext = null;
-
-	/** @internal */
-	public function readContext(): object
-	{
-		return $this->readContext ??= new stdClass();
-	}
-
 	/** @internal */
 	public function setExtras(Record $record, array $extras): void
 	{
@@ -203,7 +193,6 @@ abstract class LoadBranch
 	/** @internal Release weak keys and scratch state even if a loader keeps the branch graph alive. */
 	public function releaseSelections(): void
 	{
-		$this->readContext = null;
 		$this->extras = $this->expressions = $this->projections = null;
 		foreach ($this->children as $child) {
 			$child->releaseSelections();

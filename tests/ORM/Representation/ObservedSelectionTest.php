@@ -48,17 +48,20 @@ final class ObservedSelectionTest extends TestCase
 		self::assertSame($tracker->getRecord($all), $tracker->getRecord($page));
 		self::assertSame([16, 15, 14], array_column($all->images, 'id'));
 		$post = $tracker->getRecord($all);
-		self::assertTrue($post->has('id', $page));
-		self::assertSame(1, $post->get('id', $page));
-		self::assertTrue($post->has('images', $all));
-		self::assertSame($baseline['images']['members'], $post->get('images', $all));
-		self::assertSame([$tracker->getRecord($page->images[0])], $post->get('images', $page));
-		self::assertTrue($post->has('latestImage', $all));
-		self::assertSame($tracker->getRecord($all->images[0]), $post->get('latestImage', $all));
-		self::assertTrue($tracker->getRecord($empty)->has('latestImage', $empty));
-		self::assertNull($tracker->getRecord($empty)->get('latestImage', $empty));
-		self::assertTrue($tracker->getRecord($empty)->has('images', $empty));
-		self::assertSame([], $tracker->getRecord($empty)->get('images', $empty));
+		$allRep = $tracker->getRepresentation($all);
+		$pageRep = $tracker->getRepresentation($page);
+		$emptyRep = $tracker->getRepresentation($empty);
+		self::assertTrue($pageRep->has('id'));
+		self::assertSame(1, $pageRep->get('id'));
+		self::assertTrue($allRep->has('images'));
+		self::assertSame($baseline['images']['members'], $allRep->get('images'));
+		self::assertSame([$tracker->getRecord($page->images[0])], $pageRep->get('images'));
+		self::assertTrue($allRep->has('latestImage'));
+		self::assertSame($tracker->getRecord($all->images[0]), $allRep->get('latestImage'));
+		self::assertTrue($emptyRep->has('latestImage'));
+		self::assertNull($emptyRep->get('latestImage'));
+		self::assertTrue($emptyRep->has('images'));
+		self::assertSame([], $emptyRep->get('images'));
 		self::assertSame(16, $all->latestImage->id);
 		self::assertSame([$tracker->getRecord($all->images[0])], $baseline['latestImage']['members']);
 		self::assertSame($tracker->getRecord($all->latestImage), $baseline['images']['members'][0]);
@@ -72,7 +75,7 @@ final class ObservedSelectionTest extends TestCase
 		$session->update(['id' => 16, 'caption' => 'updated'], $images);
 		self::assertTrue($session->flush());
 		self::assertSame('updated', $all->latestImage->caption);
-		self::assertSame('updated', $post->get('latestImage', $all)->get('caption', $all->latestImage));
+		self::assertSame('updated', $tracker->getRepresentation($all->latestImage)->get('caption'));
 		self::assertSame('updated', $all->images[0]->caption);
 		self::assertSame([16, 15, 14], array_column($all->images, 'id'));
 		self::assertSame([14], array_column($page->images, 'id'));
@@ -89,7 +92,8 @@ final class ObservedSelectionTest extends TestCase
 		$store = $session->recordStore;
 		$held = $query->fetchOne(1);
 		$record = $session->representations->getRecord($held);
-		$members = $record->get('images', $held);
+		$heldRep = $session->representations->getRepresentation($held);
+		$members = $heldRep->get('images');
 		for ($pass = 0; $pass < 10; ++$pass) {
 			$dto = null;
 
@@ -102,7 +106,7 @@ final class ObservedSelectionTest extends TestCase
 				});
 			} catch (RuntimeException $error) {
 				self::assertSame('abort', $error->getMessage());
-				self::assertNull($record->context($dto));
+				self::assertNull($session->representations->getRepresentation($dto));
 				unset($error);
 			}
 			$weak = WeakReference::create($dto);
@@ -112,7 +116,7 @@ final class ObservedSelectionTest extends TestCase
 			self::assertNull($weak->get());
 			self::assertNull($child->get());
 		}
-		self::assertSame($members, $record->get('images', $held));
+		self::assertSame($members, $heldRep->get('images'));
 		self::assertCount(3, $store->query($images)->getAll());
 	}
 
@@ -123,17 +127,16 @@ final class ObservedSelectionTest extends TestCase
 		$query->latestImage->select('caption');
 		$dto = $query->to(stdClass::class)->writable($session)->fetchOne(1);
 		$record = $session->representations->getRecord($dto);
-		$image = $record->get('latestImage', $dto);
+		$image = $session->representations->getRepresentation($dto)->get('latestImage');
+		$childRep = $session->representations->getRepresentation($dto->latestImage);
 		self::assertTrue($image->has('id'));
-		foreach ([[$record, 'id', $dto->latestImage], [$image, 'id', $dto->latestImage]] as [$source, $path, $context]) {
-			self::assertFalse($source->has($path, $context));
+		self::assertFalse($childRep->has('id'));
 
-			try {
-				$source->get($path, $context);
-				self::fail('Unselected path was readable.');
-			} catch (OutOfBoundsException $error) {
-				self::assertStringContainsString('not loaded', $error->getMessage());
-			}
+		try {
+			$childRep->get('id');
+			self::fail('Unselected path was readable.');
+		} catch (OutOfBoundsException $error) {
+			self::assertStringContainsString('not loaded', $error->getMessage());
 		}
 	}
 
@@ -467,9 +470,9 @@ final class ObservedSelectionTest extends TestCase
 			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
 			{
 				++$this->attachCalls;
-				foreach ($bindings as $dto => [$record, $context]) {
-					$this->executionContexts[] = WeakReference::create($context);
-					TestCase::assertInstanceOf(Record::class, $record);
+				foreach ($bindings as $dto => $representation) {
+					$this->executionContexts[] = WeakReference::create($representation);
+					TestCase::assertInstanceOf(Record::class, $representation->getRootRecord());
 				}
 				$this->session->attach($schema, $objects, $bindings);
 			}
@@ -491,10 +494,10 @@ final class ObservedSelectionTest extends TestCase
 			self::assertNull($contextRef->get());
 		}
 
-		$post = $session->representations->getRecord($nested);
-		self::assertNotNull($post);
-		self::assertTrue($post->has('images', $nested));
-		self::assertCount(3, $post->get('images', $nested));
+		$nestedRep = $session->representations->getRepresentation($nested);
+		self::assertNotNull($nestedRep);
+		self::assertTrue($nestedRep->has('images'));
+		self::assertCount(3, $nestedRep->get('images'));
 	}
 
 	/**

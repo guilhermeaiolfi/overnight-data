@@ -4,146 +4,40 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Record;
 
+use ArgumentCountError;
 use LogicException;
 use ON\Data\Definition\Definitions;
-use ON\Data\Query\Result\ResultContext;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordContextInterface;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage as Coverage;
-use OutOfBoundsException;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
-use WeakReference;
 
 final class AtomicRecordStoreTest extends TestCase
 {
-	public function testContextSavepointsKeepFirstChangeAndNeverRetainTheOwner(): void
-	{
-		$definitions = new Definitions();
-		$definitions->collection('items')->primaryKey('id')->field('id', 'int');
-		$store = new RecordStore();
-		$record = $store->ingest($definitions->build()->getCollection('items'), ['id' => 1]);
-		$owner = new stdClass();
-		$other = new stdClass();
-		$makeContext = static fn (mixed $price): RecordContextInterface => new readonly class ($price) implements RecordContextInterface {
-			public function __construct(private mixed $price)
-			{
-			}
-
-			public function has(string $path): bool
-			{
-				return $path === 'price';
-			}
-
-			public function get(string $path): mixed
-			{
-				if ($path !== 'price') {
-					throw new OutOfBoundsException("Path '{$path}' is not loaded in this context.");
-				}
-
-				return $this->price;
-			}
-		};
-		$store->bind($record, $owner, $makeContext(10));
-
-		try {
-			$store->atomic(function () use ($record, $owner, $other, $store, $makeContext): void {
-				$store->bind($record, $owner, $makeContext(20));
-
-				try {
-					$store->atomic(function () use ($record, $owner, $store, $makeContext): void {
-						$store->bind($record, $owner, $makeContext(30));
-						$store->bind($record, $owner, null);
-
-						throw new RuntimeException('inner');
-					});
-				} catch (RuntimeException $error) {
-					self::assertSame('inner', $error->getMessage());
-				}
-				self::assertTrue($record->has('price', $owner));
-				self::assertSame(20, $record->get('price', $owner));
-				$store->atomic(function () use ($record, $owner, $other, $store, $makeContext): void {
-					$store->bind($record, $owner, $makeContext(40));
-					$store->bind($record, $other, $makeContext(null));
-				});
-				self::assertSame(40, $record->get('price', $owner));
-				self::assertTrue($record->has('price', $other));
-				self::assertNull($record->get('price', $other));
-				$temporary = new stdClass();
-				$weak = WeakReference::create($temporary);
-				$store->bind($record, $temporary, $makeContext(0));
-				unset($temporary);
-				self::assertNull($weak->get());
-
-				throw new RuntimeException('outer');
-			});
-		} catch (RuntimeException $error) {
-			self::assertSame('outer', $error->getMessage());
-		}
-		self::assertSame(10, $record->get('price', $owner));
-		self::assertFalse($record->has('price', $other));
-		self::assertNull($record->context($other));
-		$weak = WeakReference::create($owner);
-		unset($owner, $error);
-		self::assertNull($weak->get());
-	}
-
-	public function testContextualGetAndHasNeverFallBackToUnselectedCanonicalFields(): void
+	public function testRecordHasAndGetRejectExtraContextArgument(): void
 	{
 		$definitions = new Definitions();
 		$items = $definitions->collection('items')->primaryKey('id');
 		$items->field('id', 'int');
-		$items->field('name', 'string')->nullable(true);
-		$items->field('secret', 'string');
+		$items->field('name', 'string');
 		$collection = $definitions->build()->getCollection('items');
 
-		$store = new RecordStore();
-		$record = $store->ingest($collection, ['id' => 1, 'name' => null, 'secret' => 'hidden']);
+		$record = new Record($collection, initialFields: ['id' => 1, 'name' => 'Alpha']);
+		self::assertTrue($record->has('name'));
+		self::assertSame('Alpha', $record->get('name'));
+
 		$context = new stdClass();
-		$store->bind($record, $context, new ResultContext(
-			fields: [
-				'title' => ['', 'name'],
-				'optionalFlat' => ['missing', 'label'],
-			],
-			sources: ['' => $record],
-			values: ['computedNull' => null],
-			relations: [
-				'cover' => ['members' => [], 'singular' => true],
-				'tags' => ['members' => [], 'singular' => false],
-			],
-		));
-
-		// Context-free path reads canonical shared fields only.
-		self::assertTrue($record->has('secret'));
-		self::assertSame('hidden', $record->get('secret'));
-		self::assertFalse($record->has('title'));
-		self::assertFalse($record->has('computedNull'));
-		self::assertFalse($record->has('cover'));
-
-		// Contextual path resolves selected aliases, optional nulls, computed values and relations.
-		self::assertTrue($record->has('title', $context));
-		self::assertNull($record->get('title', $context));
-		self::assertTrue($record->has('optionalFlat', $context));
-		self::assertNull($record->get('optionalFlat', $context));
-		self::assertTrue($record->has('computedNull', $context));
-		self::assertNull($record->get('computedNull', $context));
-		self::assertTrue($record->has('cover', $context));
-		self::assertNull($record->get('cover', $context));
-		self::assertTrue($record->has('tags', $context));
-		self::assertSame([], $record->get('tags', $context));
-
-		// Unselected canonical fields and unknown contexts stay unavailable.
-		self::assertFalse($record->has('secret', $context));
-		self::assertFalse($record->has('id', $context));
-		self::assertFalse($record->has('title', new stdClass()));
-		foreach ([['secret', $context], ['id', $context], ['title', new stdClass()]] as [$path, $ctx]) {
+		foreach ([
+			static fn () => $record->has('name', $context),
+			static fn () => $record->get('name', $context),
+		] as $call) {
 			try {
-				$record->get($path, $ctx);
-				self::fail("Expected '{$path}' to throw OutOfBoundsException.");
-			} catch (OutOfBoundsException) {
+				$call();
+				self::fail('Expected ArgumentCountError for extra context argument.');
+			} catch (ArgumentCountError) {
 				$this->addToAssertionCount(1);
 			}
 		}

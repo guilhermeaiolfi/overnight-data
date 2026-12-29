@@ -52,7 +52,7 @@ On attachment with unconfirmed output fields (for example, adoption), the ORM ca
 
 Managed computed values use structural equality for scalars, enums, arrays, ordinary objects whose state lives in properties, and native dates including their timezone. A shared child is compared by value. Resources, opaque internal objects, cycles and trees beyond depth 32 or 4,096 values fail with the computed path. Detached reads need no baseline.
 
-Keep `get()` pure and return fresh mutable results. Each contextual `Record::get()` evaluates the getter using that occurrence's confirmed inputs, without querying the database. Managed inputs can include scalars, enums, arrays, native dates, `stdClass` and deeply immutable readonly objects. Mutable application objects as inputs require conversion to one of these forms first.
+Keep `get()` pure and return fresh mutable results. Each `RecordRepresentation::get()` evaluates the getter using that occurrence's confirmed inputs, without querying the database. Managed inputs can include scalars, enums, arrays, native dates, `stdClass` and deeply immutable readonly objects. Mutable application objects as inputs require conversion to one of these forms first.
 
 ```php
 final readonly class Total extends Computed

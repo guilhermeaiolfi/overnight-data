@@ -143,9 +143,9 @@ final class WritableComputedTest extends TestCase
 		};
 		$dto = (object) ['id' => 1];
 		$session->load($event, ['id' => 1, 'schedule' => $immutable], $dto, $schema);
-		$record = $session->representations->getRecord($dto);
-		self::assertSame('2026-05-01', $record->get('formatted', $dto));
-		self::assertSame('2026-05-01', $record->get('formatted', $dto));
+		$rep = $session->representations->getRepresentation($dto);
+		self::assertSame('2026-05-01', $rep->get('formatted'));
+		self::assertSame('2026-05-01', $rep->get('formatted'));
 
 		$mutable = new readonly class (new DateTime('2026-05-01T00:00:00+00:00')) {
 			public function __construct(public DateTime $at)
@@ -211,9 +211,9 @@ final class WritableComputedTest extends TestCase
 		self::assertStringNotContainsString('currency', $updates[0]);
 		self::assertSame(['amount' => 2500, 'currency' => 'USD'], $db->fetchOne('SELECT amount, currency FROM invoices WHERE id = 1'));
 
-		// Context-aware record lookup reflects confirmed computed value
-		$record = $session->representations->getRecord($invoice);
-		self::assertEquals(new Money(2500, 'USD'), $record->get('total', $invoice));
+		// Representation lookup reflects confirmed computed value
+		$rep = $session->representations->getRepresentation($invoice);
+		self::assertEquals(new Money(2500, 'USD'), $rep->get('total'));
 
 		// Subsequent flush is a no-op
 		$pdo->statements = [];
@@ -228,11 +228,11 @@ final class WritableComputedTest extends TestCase
 		self::assertSame(2500, $mutableInvoice->total->amount);
 
 		// Mutate and revert before flush -> no SQL
-		$confirmed = $session2->representations->getRecord($mutableInvoice);
+		$confirmed = $session2->representations->getRepresentation($mutableInvoice);
 		$mutableInvoice->total->amount = 9999;
-		self::assertSame(2500, $confirmed->get('total', $mutableInvoice)->amount);
-		$confirmed->get('total', $mutableInvoice)->amount = 8888;
-		self::assertSame(2500, $confirmed->get('total', $mutableInvoice)->amount);
+		self::assertSame(2500, $confirmed->get('total')->amount);
+		$confirmed->get('total')->amount = 8888;
+		self::assertSame(2500, $confirmed->get('total')->amount);
 		$mutableInvoice->total->amount = 2500;
 		$pdo->statements = [];
 		self::assertTrue($session2->flush());
@@ -246,9 +246,10 @@ final class WritableComputedTest extends TestCase
 		self::assertCount(1, $updates);
 		self::assertStringContainsString('amount', $updates[0]);
 		self::assertStringNotContainsString('currency', $updates[0]);
-		$confirmed->get('total', $mutableInvoice)->amount = 7777;
+		$confirmed = $session2->representations->getRepresentation($mutableInvoice);
+		$confirmed->get('total')->amount = 7777;
 		self::assertSame(4000, $mutableInvoice->total->amount);
-		self::assertSame(4000, $confirmed->get('total', $mutableInvoice)->amount);
+		self::assertSame(4000, $confirmed->get('total')->amount);
 		self::assertSame(['amount' => 4000, 'currency' => 'USD'], $db->fetchOne('SELECT amount, currency FROM invoices WHERE id = 1'));
 		self::assertTrue($session2->flush());
 	}

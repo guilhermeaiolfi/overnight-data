@@ -94,8 +94,8 @@ final class WritableQueryExportTest extends TestCase
 		self::assertTrue($schema->hasFieldForSource([], 'name'));
 		self::assertFalse($schema->hasField('postCount'));
 		self::assertFalse($state->getRootRecord()->has('postCount'));
-		self::assertTrue($state->getRootRecord()->has('postCount', $row));
-		self::assertSame(2, $state->getRootRecord()->get('postCount', $row));
+		self::assertTrue($state->representation->has('postCount'));
+		self::assertSame(2, $state->representation->get('postCount'));
 
 		self::assertTrue($state->getRootRecord()->has('id'));
 		self::assertTrue($state->getRootRecord()->has('name'));
@@ -219,12 +219,13 @@ final class WritableQueryExportTest extends TestCase
 			$query = new SelectQuery($users, new WritableExportRecordingExecutor(fetchOneRow: ['id' => 1]));
 			$dto = $query->select('id', 'name')->to(stdClass::class)->writable($session)->fetchOne(1);
 		}
+		$rep = $session->representations->getRepresentation($dto);
 		self::assertSame('old', $record->get('name'));
-		self::assertTrue($record->has('id', $dto));
-		self::assertSame(1, $record->get('id', $dto));
-		self::assertFalse($record->has('name', $dto));
+		self::assertTrue($rep->has('id'));
+		self::assertSame(1, $rep->get('id'));
+		self::assertFalse($rep->has('name'));
 		$this->expectException(OutOfBoundsException::class);
-		$record->get('name', $dto);
+		$rep->get('name');
 	}
 
 	private function session(): Session

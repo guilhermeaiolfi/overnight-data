@@ -316,14 +316,14 @@ final class TypedReconciliationTest extends TestCase
 		self::assertSame([], $first->articles);
 		self::assertFalse(property_exists($first, 'posts'));
 		self::assertSame([], $session->representations->getTracked($first)?->relationBaselines['posts']['members']);
-		self::assertTrue($firstRec->has('posts', $first));
-		self::assertSame([], $firstRec->get('posts', $first));
+		self::assertTrue($session->representations->getRepresentation($first)->has('posts'));
+		self::assertSame([], $session->representations->getRepresentation($first)->get('posts'));
 
 		self::assertSame([$movedPost], $second->articles);
 		self::assertFalse(property_exists($second, 'posts'));
 		self::assertSame([$movedPost], $session->representations->getTracked($second)?->relationBaselines['posts']['members']);
-		self::assertTrue($secondRec->has('posts', $second));
-		self::assertSame([$movedPost], $secondRec->get('posts', $second));
+		self::assertTrue($session->representations->getRepresentation($second)->has('posts'));
+		self::assertSame([$movedPost], $session->representations->getRepresentation($second)->get('posts'));
 
 		// A follow-up flush must not emit phantom unlinks or updates.
 		$writes = $database->fetchOne('SELECT total_changes() AS writes');

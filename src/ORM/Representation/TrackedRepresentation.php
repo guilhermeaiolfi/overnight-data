@@ -7,6 +7,7 @@ namespace ON\Data\ORM\Representation;
 use LogicException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\ResolvedMember;
+use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Record\Record;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\FieldNode;
@@ -19,12 +20,13 @@ use function spl_object_id;
 /**
  * Per-DTO tracked representation state:
  * - Required RepresentationSchema shared by the projection (memoizes getSources());
+ * - Immutable confirmed {@see RecordRepresentation} alongside mutable edit baselines;
  * - Lightweight map of canonical Record by source ($recordsBySourceKey, relative to the iterated item);
  * - Per-path baselines, per-relation coverage, and ignored flag.
- * No duplicated fieldBindings per DTO and no redundant root $record.
  */
 final class TrackedRepresentation
 {
+	public RecordRepresentation $representation;
 	/** @var array<string, mixed> */
 	public array $fieldBaseline = [];
 	/** @var array<string, array{snapshot: mixed, decomposed?: array<string, mixed>}> */
@@ -39,16 +41,27 @@ final class TrackedRepresentation
 	/**
 	 * @param array<string|int, Record> $recordsBySourceKey
 	 * @param array<array-key, mixed> $properties
+	 * @param array<string, array{int|string, string}> $fieldBindings
+	 * @param array<string, mixed> $computed
 	 */
 	public function __construct(
 		public RepresentationSchema $schema,
 		public readonly array $recordsBySourceKey,
 		array $properties,
+		array $fieldBindings = [],
+		array $computed = [],
 	) {
 		if (! isset($recordsBySourceKey[$schema->getRepresentedSourceKey()])) {
 			throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no root source identity.");
 		}
 		$this->occurrence = $schema->getRepresentedPath() === [] ? null : ($recordsBySourceKey[''] ?? null);
+		$this->representation = new RecordRepresentation(
+			$schema,
+			$this->getRootRecord(),
+			$fieldBindings,
+			$recordsBySourceKey,
+			$computed,
+		);
 
 		foreach ($schema->fieldBindings() as $path => [$source]) {
 			if (isset($recordsBySourceKey[$source]) && array_key_exists($path, $properties)) {
@@ -138,6 +151,7 @@ final class TrackedRepresentation
 			return;
 		}
 		$this->schema = $this->schema->withAdditionalFields(...$fields);
+		$this->representation = $this->representation->withBindings(schema: $this->schema);
 		foreach ($fields as $field) {
 			unset($this->unselectedBaseline[$field->getPath()]);
 		}

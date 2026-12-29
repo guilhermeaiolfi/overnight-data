@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace ON\Data\Record;
 
+use ArgumentCountError;
 use function array_key_exists;
 use function array_replace;
+use function func_num_args;
 use InvalidArgumentException;
 use function is_int;
 use function is_string;
@@ -13,38 +15,16 @@ use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use OutOfBoundsException;
-use WeakMap;
 
 /**
- * Stable identity with replaceable shared values and weakly owned context bindings.
- * Canonical fields alone participate in keys, indexes and persistence.
+ * Stable identity with replaceable canonical logical fields.
+ * Holds only this database row's own columns; occurrence-specific projections live on RecordRepresentation.
  *
  * Boundary: no Attempt may mutate a Record before confirmed COMMIT;
  * provisional results live on the attempt until post-commit publication.
  */
 final class Record
 {
-	/** @var WeakMap<object, RecordContextInterface>|null */
-	private ?WeakMap $contexts = null;
-
-	/** @internal */
-	public function context(object $owner): ?RecordContextInterface
-	{
-		return $this->contexts[$owner] ?? null;
-	}
-
-	/** @internal Use RecordStore::bind() for durable contexts. */
-	public function setContext(object $owner, ?RecordContextInterface $entry): void
-	{
-		if ($entry === null) {
-			unset($this->contexts[$owner]);
-
-			return;
-		}
-		$this->contexts ??= new WeakMap();
-		$this->contexts[$owner] = $entry;
-	}
-
 	private SharedState $state;
 
 	/**
@@ -84,31 +64,25 @@ final class Record
 		return ValueRef::fieldOf($this, $field);
 	}
 
-	public function has(string $field, ?object $context = null): bool
+	public function has(string $field): bool
 	{
-		if ($context === null) {
-			return array_key_exists($field, $this->state->fields);
+		if (func_num_args() > 1) {
+			throw new ArgumentCountError('Record::has() expects 1 argument; read contextual values from RecordRepresentation instead.');
 		}
 
-		return ($this->contexts[$context] ?? null)?->has($field) ?? false;
+		return array_key_exists($field, $this->state->fields);
 	}
 
-	public function get(string $field, ?object $context = null): mixed
+	public function get(string $field): mixed
 	{
-		if ($context === null) {
-			if (! array_key_exists($field, $this->state->fields)) {
-				throw new OutOfBoundsException("Field '{$this->collection->getName()}.{$field}' is not loaded on Record.");
-			}
-
-			return $this->state->fields[$field];
+		if (func_num_args() > 1) {
+			throw new ArgumentCountError('Record::get() expects 1 argument; read contextual values from RecordRepresentation instead.');
+		}
+		if (! array_key_exists($field, $this->state->fields)) {
+			throw new OutOfBoundsException("Field '{$this->collection->getName()}.{$field}' is not loaded on Record.");
 		}
 
-		$entry = $this->contexts[$context] ?? null;
-		if ($entry !== null) {
-			return $entry->get($field);
-		}
-
-		throw new OutOfBoundsException("Path '{$field}' is not loaded in this context.");
+		return $this->state->fields[$field];
 	}
 
 	/** @return array<string, mixed> */

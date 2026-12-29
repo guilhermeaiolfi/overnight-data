@@ -32,8 +32,8 @@ final class FetchedValuesTest extends TestCase
 		self::assertNotSame($first->customer, $second->customer);
 		$record = $session->representations->getRecord($first->customer);
 		self::assertSame($record, $session->representations->getRecord($second->customer));
-		self::assertSame('009', $record->get('code', $first->customer));
-		self::assertSame('009', $record->get('code', $second->customer));
+		self::assertSame('009', $session->representations->getRepresentation($first->customer)->get('code'));
+		self::assertSame('009', $session->representations->getRepresentation($second->customer)->get('code'));
 
 		$first->customer->code = '010';
 		self::assertTrue($session->flush());
@@ -74,10 +74,10 @@ final class FetchedValuesTest extends TestCase
 		$query->select($query->id->as('number'), $query->code->as('label'));
 		[$order] = $query->orderBy($query->id->asc())->to(OrderSummary::class)->writable($session)->fetchAll();
 		$tracked = $session->representations->getTracked($order);
-		self::assertTrue($tracked->getRootRecord()->has('number', $order));
-		self::assertSame(1, $tracked->getRootRecord()->get('number', $order));
-		self::assertTrue($tracked->getRootRecord()->has('label', $order));
-		self::assertSame('007', $tracked->getRootRecord()->get('label', $order));
+		self::assertTrue($tracked->representation->has('number'));
+		self::assertSame(1, $tracked->representation->get('number'));
+		self::assertTrue($tracked->representation->has('label'));
+		self::assertSame('007', $tracked->representation->get('label'));
 		self::assertSame(['number' => 101, 'label' => 'REF-007'], $tracked->fieldBaseline);
 		self::assertSame(['id' => 1, 'code' => '007'], $tracked->getRootRecord()->getFields());
 		self::assertNull($session->recordStore->find($query->getCollection()->getKey(101)));
@@ -102,12 +102,12 @@ final class FetchedValuesTest extends TestCase
 		self::assertArrayHasKey('code', $second->getRecordForSourceKey('customer')->getFields());
 		self::assertNull($second->getRecordForSourceKey('customer')->get('code'));
 		self::assertSame('missing', $three->info->label);
-		self::assertTrue($first->getRootRecord()->has('info.label', $one));
-		self::assertSame('009', $first->getRootRecord()->get('info.label', $one));
-		self::assertTrue($second->getRootRecord()->has('info.label', $two));
-		self::assertNull($second->getRootRecord()->get('info.label', $two));
-		self::assertTrue($session->representations->getRecord($three)->has('info.label', $three));
-		self::assertNull($session->representations->getRecord($three)->get('info.label', $three));
+		self::assertTrue($first->representation->has('info.label'));
+		self::assertSame('009', $first->representation->get('info.label'));
+		self::assertTrue($second->representation->has('info.label'));
+		self::assertNull($second->representation->get('info.label'));
+		self::assertTrue($session->representations->getRepresentation($three)->has('info.label'));
+		self::assertNull($session->representations->getRepresentation($three)->get('info.label'));
 		self::assertNull($session->representations->getTracked($three)->getRecordForSourceKey('customer'));
 
 		self::assertTrue($session->flush());
