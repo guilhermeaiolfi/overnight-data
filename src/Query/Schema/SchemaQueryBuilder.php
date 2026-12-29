@@ -265,12 +265,7 @@ final class SchemaQueryBuilder
 			return;
 		}
 
-		$wrapped = $child;
-		for ($i = count($segments) - 1; $i >= 1; --$i) {
-			$parentPath = implode('.', array_slice($segments, 0, $i));
-			$wrapped = new ObjectNode($parentPath, [$segments[$i] => $wrapped]);
-		}
-		$selections[] = $wrapped;
+		$selections[] = ObjectNode::wrap($segments, $child);
 	}
 
 	private static function reopenExpression(

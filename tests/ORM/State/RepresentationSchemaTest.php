@@ -548,6 +548,108 @@ final class RepresentationSchemaTest extends TestCase
 		self::assertTrue($schema->hasField('name'));
 	}
 
+	public function testObjectNodeCopiesChildrenByValueValidatesAndOwnsTreeOps(): void
+	{
+		$users = $this->users();
+		$originalLeaf = new FieldNode('card.name', $users, 'name');
+		$emailLeaf = new FieldNode('card.name', $users, 'email');
+
+		foreach (['finishProjection', 'lock'] as $freezeMethod) {
+			$leafRef = $originalLeaf;
+			$children = ['name' => &$leafRef];
+			$object = new ObjectNode('card', $children);
+			$schema = new RepresentationSchema($users);
+			$schema->insert($object);
+			$schema->{$freezeMethod}();
+
+			// Warm caches before attempting caller mutation through the captured reference.
+			self::assertSame($originalLeaf, $schema->getField('card.name'));
+			$leafRef = $emailLeaf;
+
+			self::assertSame($originalLeaf, $schema->getNodes()['card']->children['name']);
+			self::assertSame($originalLeaf, $schema->getField('card.name'));
+			self::assertSame('name', $schema->getField('card.name')->getFieldName());
+		}
+
+		// Direct self-validation on ObjectNode::__construct().
+		foreach ([
+			'empty segment' => ['card', ['' => new FieldNode('card.', $users, 'name')]],
+			'dotted segment' => ['card', ['a.b' => new FieldNode('card.a.b', $users, 'name')]],
+			'non-string segment' => ['card', [0 => new FieldNode('card.0', $users, 'name')]],
+			'non-value child' => ['card', ['posts' => $this->relationSchema('posts')]],
+			'mismatched child path' => ['card', ['name' => new FieldNode('other.name', $users, 'name')]],
+		] as $label => [$path, $badChildren]) {
+			try {
+				new ObjectNode($path, $badChildren);
+				self::fail("Expected ObjectNode validation failure for {$label}.");
+			} catch (InvalidSchemaException) {
+				$this->addToAssertionCount(1);
+			}
+		}
+
+		$wrapped = ObjectNode::wrap(['card', 'nested', 'name'], new FieldNode('card.nested.name', $users, 'name'));
+		self::assertSame('card', $wrapped->getPath());
+		self::assertSame($wrapped, $wrapped->find('card'));
+		self::assertSame($wrapped->children['nested'], $wrapped->find('card.nested'));
+		self::assertSame('name', $wrapped->find('card.nested.name')?->getFieldName());
+		self::assertNull($wrapped->find('card.nested.missing'));
+		self::assertNull($wrapped->find('other.nested.name'));
+
+		$merged = $wrapped->merge(ObjectNode::wrap(['card', 'nested', 'email'], new FieldNode('card.nested.email', $users, 'email')));
+		self::assertSame(['name', 'email'], array_keys($merged->find('card.nested')->children));
+
+		try {
+			$merged->merge(ObjectNode::wrap(['card', 'nested', 'name'], new FieldNode('card.nested.name', $users, 'email')));
+			self::fail('Expected duplicate leaf merge conflict.');
+		} catch (InvalidSchemaException $error) {
+			self::assertStringContainsString('card.nested.name', $error->getMessage());
+		}
+
+		try {
+			$merged->merge(new ObjectNode('card', ['nested' => new FieldNode('card.nested', $users, 'name')]));
+			self::fail('Expected group/leaf merge conflict.');
+		} catch (InvalidSchemaException $error) {
+			self::assertStringContainsString("Conflicting dotted-key path 'card.nested'", $error->getMessage());
+		}
+	}
+
+	public function testWithAdditionalFieldsPreservesMutabilityOfOpenAndSelfReferencingSchemas(): void
+	{
+		$users = $this->users();
+		$posts = $this->posts();
+
+		$parent = new RepresentationSchema($users);
+		$child = new RepresentationSchema($posts);
+		$child->insert(new FieldNode('title', $posts, 'title'));
+		$parent->insert(new FieldNode('id', $users, 'id'));
+		$parent->insert(new RelationNode('posts', $users, 'posts', $child));
+
+		$extended = $parent->withAdditionalFields(new FieldNode('name', $users, 'name'));
+		$child->insert(new FieldNode('id', $posts, 'id'));
+		$parent->insert(new FieldNode('email', $users, 'email'));
+		$extended->insert(new FieldNode('email', $users, 'email'));
+		self::assertTrue($child->hasField('id'));
+		self::assertTrue($parent->hasField('email'));
+		self::assertTrue($extended->hasField('name'));
+		self::assertTrue($extended->hasField('email'));
+
+		$selfRef = new RepresentationSchema($users);
+		$selfRef->insert(new FieldNode('id', $users, 'id'));
+		$selfRef->insert(new RelationNode('manager', $users, 'manager', $selfRef));
+		$selfExtended = $selfRef->withAdditionalFields(new FieldNode('name', $users, 'name'));
+		$selfRef->insert(new FieldNode('email', $users, 'email'));
+		self::assertTrue($selfRef->hasField('email'));
+		self::assertTrue($selfExtended->hasField('name'));
+
+		$locked = new RepresentationSchema($users);
+		$locked->insert(new FieldNode('id', $users, 'id'));
+		$locked->lock();
+		$lockedExtended = $locked->withAdditionalFields(new FieldNode('name', $users, 'name'));
+		$this->expectException(InvalidSchemaException::class);
+		$this->expectExceptionMessage('immutable');
+		$lockedExtended->insert(new FieldNode('email', $users, 'email'));
+	}
+
 	private function fieldSchema(
 		string $path,
 		bool $writable = true,

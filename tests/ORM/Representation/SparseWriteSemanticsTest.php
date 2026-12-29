@@ -13,13 +13,16 @@ use ON\Data\Mapper\Attribute\Hidden;
 use ON\Data\Mapper\Attribute\MapFrom;
 use ON\Data\Mapper\Attribute\MapTo;
 use ON\Data\Operation\OperationContext;
+use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\Policy\AbstractPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\SelectQuery;
+use function ON\Data\Query\x;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
@@ -480,6 +483,50 @@ final class SparseWriteSemanticsTest extends TestCase
 		self::assertSame(1, $completeRep->get('id'));
 		self::assertSame('Stored', $completeRep->get('name'));
 		self::assertSame($schema->getFields(public: true), $completeRep->getFields());
+	}
+
+	public function testGroupedExpressionWithWritableSiblingSyncsAndReconcilesCleanly(): void
+	{
+		[$db, $users, $session] = $this->fixture();
+		$query = $session->query($users);
+		$query->select(
+			$query->id,
+			$query->name->as('details.name'),
+			x()->upper($query->name)->as('details.upper'),
+		);
+		$schema = $query->getRepresentationSchema();
+		self::assertSame([
+			'details.name' => ['details', 'name'],
+			'details.upper' => ['details', 'upper'],
+		], $schema->getGroupedPaths());
+
+		$dto = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		self::assertInstanceOf(stdClass::class, $dto->details);
+		self::assertSame('Stored', $dto->details->name);
+		self::assertSame('STORED', $dto->details->upper);
+		$rep = $session->representations->getRepresentation($dto);
+		self::assertSame('Stored', $rep->get('details.name'));
+		self::assertSame('STORED', $rep->get('details.upper'));
+
+		$enrichCalls = 0;
+		$session->on(CommandHook::Enrich, static function (Command $command) use (&$enrichCalls): void {
+			++$enrichCalls;
+			$command->values->set('name', strtoupper((string) $command->values->get('name')));
+		});
+
+		$dto->details->name = 'Updated';
+		$dto->details->upper = 'LOCAL_IGNORED';
+		self::assertTrue($session->flush());
+		self::assertSame(1, $enrichCalls);
+
+		self::assertSame('UPDATED', $db->fetchOne('SELECT name FROM users WHERE id = 1')['name']);
+		self::assertSame('UPDATED', $dto->details->name);
+		self::assertSame('LOCAL_IGNORED', $dto->details->upper);
+		$afterRep = $session->representations->getRepresentation($dto);
+		self::assertSame('UPDATED', $afterRep->get('details.name'));
+		self::assertSame('STORED', $afterRep->get('details.upper'));
+		self::assertTrue($session->flush());
+		self::assertSame(1, $enrichCalls);
 	}
 
 	private function assertNotReadable(RecordRepresentation $representation, string $path): void

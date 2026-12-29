@@ -31,7 +31,6 @@ use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Support\ValueComparison;
 use function sprintf;
 use stdClass;
 use Throwable;
@@ -617,36 +616,14 @@ final class WriteIntent
 	 */
 	private function extractValuesForSourcePath(array $segments, PropertySnapshot $reader): array
 	{
-		$raw = $reader->read($this->data, $this->schema?->getGroupedPaths() ?? []);
-		foreach ($this->schema?->getSources() ?? [] as $source) {
-			if ($source->getSelectionPath() === $segments) {
-				$values = $source->writeValues($raw);
-				foreach ($this->schema->getComputedNodes() as $computed) {
-					if (! $computed->isWritable() || ! array_key_exists($computed->getPath(), $raw)) {
-						continue;
-					}
-					$assignments = $computed->decompose($raw[$computed->getPath()]);
-					foreach ($assignments as $outputKey => $val) {
-						$outputField = $computed->getOutputs()[$outputKey];
-						if ($outputField->getSelectionPath() !== $segments) {
-							continue;
-						}
-						if (! $outputField->isWritable()) {
-							throw new InvalidArgumentException("Computed '{$computed->getPath()}' cannot write read-only field '{$outputField->getCollectionName()}.{$outputField->getFieldName()}'.");
-						}
-						$name = $outputField->getFieldName();
-						if (array_key_exists($name, $values) && ! ValueComparison::equals($values[$name], $val)) {
-							throw new InvalidArgumentException("Projection aliases disagree on field '{$name}' of '{$outputField->getCollectionName()}'.");
-						}
-						$values[$name] = $val;
-					}
-				}
-
-				return ['collection' => $source->getCollection(), 'values' => $values];
-			}
+		if ($this->schema === null) {
+			return ['collection' => null, 'values' => []];
 		}
 
-		return ['collection' => null, 'values' => []];
+		return $this->schema->getSelectionValues(
+			$segments,
+			$reader->read($this->data, $this->schema->getGroupedPaths()),
+		);
 	}
 
 	/**

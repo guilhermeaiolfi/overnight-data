@@ -228,7 +228,7 @@ final class QueryRepresentationSchemaCompiler
 	private function insertField(RepresentationSchema $schema, FieldNode $field, ?array $segments = null): void
 	{
 		if ($segments === null) {
-			$existing = $schema->find($field->getPath());
+			$existing = $schema->getNodes(includeImplicit: true)[$field->getPath()] ?? null;
 			if ($existing instanceof FieldNode
 				&& $existing->getCollection() === $field->getCollection()
 				&& $existing->getSourcePath() === $field->getSourcePath()

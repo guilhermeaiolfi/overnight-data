@@ -6,12 +6,15 @@ namespace Tests\ON\Data\ORM\Representation\Schema;
 
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
+use ON\Data\Query\Expression\AliasedExpression;
 use function ON\Data\Query\query;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Record\RelationCoverage;
+use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ExpressionNode;
+use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
 use PHPUnit\Framework\TestCase;
@@ -753,6 +756,53 @@ final class QueryRepresentationSchemaCompilerTest extends TestCase
 	private function makeRegistryWithCompany(): Registry
 	{
 		return $this->makeDefinitionsWithCompany()->build();
+	}
+
+	public function testGroupedDescendantAndLiteralDottedSelectionConflictInBothOrders(): void
+	{
+		$registry = $this->makeRegistry();
+		$users = $registry->getCollection('users');
+
+		// Duplicate top-level flat selection continues to deduplicate cleanly.
+		$dedup = query($users, static fn (SelectQuery $query) => $query->select($query->all(), $query->name));
+		$dedupSchema = $this->compiler->compile($dedup);
+		self::assertTrue($dedupSchema->hasField('name'));
+
+		foreach ([true, false] as $groupedFirst) {
+			$query = query($users, static function (SelectQuery $query) use ($groupedFirst): void {
+				$grouped = new ObjectSelection('details', 'name');
+				$literal = AliasedExpression::label($query->name, 'details.name');
+				$query->select(...($groupedFirst ? [$grouped, $literal] : [$literal, $grouped]));
+			});
+
+			try {
+				$this->compiler->compile($query);
+				self::fail('Expected grouped/literal dotted conflict to throw InvalidSchemaException.');
+			} catch (InvalidSchemaException $error) {
+				self::assertStringContainsString('details.name', $error->getMessage());
+			}
+		}
+
+		$definitions = new Definitions();
+		$dotted = $definitions->collection('dotted_users')->primaryKey('id');
+		$dotted->field('id', 'int')->end();
+		$dotted->field('details.name', 'string')->end();
+		$dottedUsers = $definitions->build()->getCollection('dotted_users');
+
+		foreach ([true, false] as $groupedFirst) {
+			$query = query($dottedUsers, static function (SelectQuery $query) use ($groupedFirst): void {
+				$grouped = $query->field('details.name')->as('details.name');
+				$literal = $query->field('details.name');
+				$query->select(...($groupedFirst ? [$grouped, $literal] : [$literal, $grouped]));
+			});
+
+			try {
+				$this->compiler->compile($query);
+				self::fail('Expected grouped/literal dotted field conflict to throw InvalidSchemaException.');
+			} catch (InvalidSchemaException $error) {
+				self::assertStringContainsString('details.name', $error->getMessage());
+			}
+		}
 	}
 
 	private function makeDefinitionsWithCompany(): Definitions

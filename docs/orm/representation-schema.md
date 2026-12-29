@@ -169,9 +169,9 @@ Value nodes implement `ValueNodeInterface::getInputFields()`, and `ObjectNode::g
 | **Public** (`public: true`) | `$field->isPublic()` | Yes |
 | **Implicit** (`public: false`) | `$field->isImplicit()` | No |
 
-- Selected `$q->id` → **Public** (even though it is a PK)  
-- Compiler PK backfill when `id` was not selected → **Implicit**  
-- Do **not** infer visibility from “is in collection primary key” alone  
+- Selected `$q->id` → **Public** (even though it is a PK)
+- Compiler PK backfill when `id` was not selected → **Implicit**
+- Do **not** infer visibility from “is in collection primary key” alone
 
 Expressions have no visibility flag: they are always non-writable paths (public scalars when present). Sync ignores expression paths.
 
