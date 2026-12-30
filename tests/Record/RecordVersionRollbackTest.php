@@ -107,6 +107,39 @@ final class RecordVersionRollbackTest extends TestCase
 		self::assertNull($store->find($links->getKey([5, 42])));
 	}
 
+	public function testCompletingPartialCompositeKeyUsesManagedFieldsAndIndexes(): void
+	{
+		$definitions = new Definitions();
+		$links = $definitions->collection('links')->primaryKey('tenant', 'item')->unique('token');
+		$links->field('tenant', 'int');
+		$links->field('item', 'int');
+		$links->field('token', 'string');
+		$links->field('owner', 'int');
+		$links->field('note', 'string');
+		$links = $definitions->build()->getCollection('links');
+		$store = new RecordStore();
+		$partial = $store->ingest($links, ['tenant' => 5, 'token' => 'old', 'owner' => 7]);
+		$managed = $store->ingest($links, ['tenant' => 5, 'item' => 42, 'token' => 'new', 'owner' => 8, 'note' => 'kept']);
+		$slice = $store->query($links)->where('owner', 8);
+		self::assertSame([$managed], $slice->getAll());
+
+		$completed = $store->ingest($links, ['item' => 42], $partial);
+		self::assertSame($managed, $completed);
+		self::assertSame($managed, $store->find($links->getKey([5, 42])));
+		self::assertSame($managed, $store->findUnique($links, ['token' => 'new']));
+		self::assertNull($store->findUnique($links, ['token' => 'old']));
+		self::assertSame([$managed], $slice->getAll());
+		self::assertTrue($store->query($links)->where('owner', 7)->isEmpty());
+		self::assertSame('kept', $completed->get('note'));
+		self::assertFalse($partial->hasKey());
+		self::assertSame('old', $partial->get('token'));
+
+		$updated = $store->ingest($links, ['item' => 42, 'note' => null], $partial);
+		self::assertNull($updated->get('note'));
+		self::assertSame('new', $updated->get('token'));
+		self::assertSame([$updated], $slice->getAll());
+	}
+
 	public function testStaleTargetMergesIntoLatestVersionAndCannotReviveADeletedRow(): void
 	{
 		$definitions = new Definitions();

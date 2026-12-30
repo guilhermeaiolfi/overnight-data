@@ -334,6 +334,11 @@ final class RecordStore implements RecordIndexInterface
 		if ($targetRecord !== null && $targetRecord->collection !== $collection) {
 			throw new LogicException('Target record belongs to another collection.');
 		}
+		// Completing a partial key can reveal a newer managed row. Only the
+		// fields confirmed by this call may override that row.
+		if ($targetRecord !== null && ! $targetRecord->hasKey() && $collection->hasPrimaryKey()) {
+			$targetRecord = $targetRecord->withValues($confirmedFields);
+		}
 		$target = $targetRecord === null ? null : $this->getCurrent($targetRecord);
 		if ($target?->isDeleted()) {
 			throw new LogicException("Cannot ingest into a deleted Record on '{$collection->getName()}'.");
