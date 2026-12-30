@@ -6,6 +6,7 @@ namespace ON\Data\Query\Relation\Loader;
 
 use Closure;
 use LogicException;
+use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Join;
@@ -13,11 +14,11 @@ use ON\Data\Query\JoinType;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
-use ON\Data\Query\Relation\RelationKeyQuery;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
+use function ON\Data\Query\x;
 use ON\Data\Record\RelationCoverage;
 
 abstract class AbstractLoader implements SqlLoaderInterface
@@ -78,7 +79,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		);
 		$join->preserveParentWhenScoped($definition->getCollection());
 
-		RelationKeyQuery::addJoinConditions($keyPairing, $join, $source);
+		$join->onKeys($keyPairing);
 		if ($query !== null) {
 			foreach ($query->getConditionList()->rebind(SourceMap::of($query, $join)) as $item) {
 				$join->getConditionList()->addItem($item);
@@ -91,7 +92,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 
 	public function fetch(Load $load): ?Closure
 	{
-		throw RelationLoaderException::loadingNotImplemented($load->selection);
+		throw RelationLoaderException::loadingNotImplemented($load->getSelection());
 	}
 
 	public function load(Load $load): void
@@ -109,12 +110,11 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		$parentQuery = $relation->getQuery();
 		$target = $query?->copy() ?? $this->newQuery($relation);
 
-		RelationKeyQuery::correlateRightToLeft(
-			$relation->getRelationPath()->ownerKeyPairing(),
-			$target,
+		$target->where(x()->matchKeys(
 			$target,
 			$relation->getParentRelation() ?? $parentQuery,
-		);
+			$relation->getRelationPath()->ownerKeyPairing()->reverse(),
+		));
 
 		return $target;
 	}
@@ -133,7 +133,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 
 	private function assertMembershipQuery(Load|RelationRef $target, SelectQuery $query): void
 	{
-		$relation = $target instanceof Load ? $target->selection : $target;
+		$relation = $target instanceof Load ? $target->getSelection() : $target;
 		$name = $relation->getName();
 		if ($query->getFrom() !== $target->getCollection() || $query === $relation->getQuery()
 			|| $query->getScopeContext()->getScopes() !== $relation->getQuery()->getScopeContext()->getScopes()) {
@@ -154,31 +154,15 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		}
 	}
 
-	protected function queryRelation(Load $branch): RelationRef
+	protected function resolveStrategy(Load $branch, LoadStrategy $default = LoadStrategy::SEPARATE_QUERY): LoadStrategy
 	{
-		$parent = $branch->parent;
-
-		if (! $branch->getFetchMapping()->isMapped($parent)) {
-			throw RelationLoaderException::joinedLoadRequiresParentQuery($branch->selection);
-		}
-
-		$source = $branch->getFetchMapping()->anchor($parent);
-		if ($branch !== $branch->first) {
-			return new RelationRef($source->getQuery(), $branch->getRelation(), $source instanceof RelationRef ? $source : null);
-		}
-
-		return $source->relation($branch->getRelation()->getName(), $branch->selection->getAlias());
-	}
-
-	protected function strategy(Load $branch, LoadStrategy $default = LoadStrategy::SEPARATE_QUERY): LoadStrategy
-	{
-		$explicit = $branch->selectionOptions()?->getStrategy();
+		$explicit = $branch->getSelectionOptions()?->getStrategy();
 
 		if ($explicit !== null) {
 			return $explicit;
 		}
 
-		if ($default === LoadStrategy::JOIN && ! $branch->getFetchMapping()->isMapped($branch->parent)) {
+		if ($default === LoadStrategy::JOIN && ! $branch->canJoin()) {
 			return LoadStrategy::SEPARATE_QUERY;
 		}
 
@@ -188,7 +172,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 	/** Start with the current read's executor, services and nested scopes. */
 	protected function newQuery(Load|RelationRef $target): SelectQuery
 	{
-		$relation = $target instanceof Load ? $target->selection : $target;
+		$relation = $target instanceof Load ? $target->getSelection() : $target;
 
 		return $relation->getQuery()->related($target->getCollection());
 	}
@@ -196,7 +180,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 	/** Load a collection using the caller's projection, filters, ordering and per-owner page. */
 	protected function fetchMany(Load $load, SelectQuery $query): Closure
 	{
-		$relation = $load->selection;
+		$relation = $load->getSelection();
 		if ($relation->hasPagination() && $relation->getSorts() === []) {
 			throw RelationLoaderException::hasManyLimitOffsetOrderRequired($relation);
 		}
@@ -255,7 +239,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 
 	protected function assertNoJoinedSelectionOptions(Load $branch): void
 	{
-		$relation = $branch->selection;
+		$relation = $branch->getSelection();
 
 		if ($relation->getConditions() !== []) {
 			throw RelationLoaderException::relationWhereNotSupported($relation);
@@ -268,14 +252,14 @@ abstract class AbstractLoader implements SqlLoaderInterface
 
 	protected function applySeparateQueryConditions(Load $branch): void
 	{
-		$conditions = $branch->selection->getConditionList();
+		$conditions = $branch->getSelection()->getConditionList();
 
 		if ($conditions->count() === 0) {
 			return;
 		}
 
 		$query = $branch->getQuery();
-		$rebound = $conditions->rebind($branch->getFetchMapping()->sourceMap($branch));
+		$rebound = $conditions->rebind($branch->getSourceMap());
 		foreach ($rebound->getItems() as $item) {
 			$query->getConditionList()->addItem($item);
 		}
@@ -284,13 +268,13 @@ abstract class AbstractLoader implements SqlLoaderInterface
 	/** @return list<Sort> */
 	private function rebindSorts(Load $branch): array
 	{
-		$relation = $branch->selection;
+		$relation = $branch->getSelection();
 		$sorts = $relation->getSorts();
 		if ($sorts === []) {
 			return [];
 		}
 
-		$sources = $branch->getFetchMapping()->sourceMap($branch);
+		$sources = $branch->getSourceMap();
 
 		return array_map(static fn (Sort $sort): Sort => $sort->rebind($sources), $sorts);
 	}
@@ -310,8 +294,8 @@ abstract class AbstractLoader implements SqlLoaderInterface
 	 */
 	protected function prepareCollectionQuery(Load $input, string $alias): ?SelectQuery
 	{
-		$branch = $input->result;
-		$relation = $branch->selection;
+		$branch = $input->getResult();
+		$relation = $branch->getSelection();
 		if (! $relation->hasPagination()) {
 			$this->applySeparateQueryOptions($branch);
 
@@ -323,9 +307,9 @@ abstract class AbstractLoader implements SqlLoaderInterface
 
 		$source = $input->getSource();
 		if (! $source instanceof SelectQuery && ! $source instanceof Join) {
-			throw new RelationLoaderException("Pagination requires a query or join for {$input->label()}.");
+			throw new RelationLoaderException("Pagination requires a query or join for {$input->getLabel()}.");
 		}
-		$partitioned = new PartitionedRelationQuery($source, $input->keys()->getRightFields(), $alias);
+		$partitioned = new PartitionedRelationQuery($source, $input->getKeys()->getRightFields(), $alias);
 
 		return $partitioned->page($orderBy, $relation->getOffset(), $relation->getLimit());
 	}
@@ -338,26 +322,32 @@ abstract class AbstractLoader implements SqlLoaderInterface
 
 	private function queryBatches(Load $branch, ?SelectQuery $statement): iterable
 	{
-		$pairing = $branch->keys();
-		$references = $branch->parent->getDistinctKeyValues($pairing->getLeftFields());
-		$size = max(1, $this->separateQueryBatchSize());
+		$references = $branch->getReferences();
+		if ($references === []) {
+			return;
+		}
+		$pairing = $branch->getKeys();
+		$size = max(1, $this->getSeparateQueryBatchSize());
 		$source = $branch->getSource();
 		$query = $source->getQuery();
 		foreach (array_chunk($references, $size) as $chunk) {
-			RelationKeyQuery::filterRightByLeftReferences($pairing, $query, $source, $chunk);
+			$query->getConditionList()->replaceByTag(
+				ConditionTag::CORRELATION,
+				x()->inKeys($source, $pairing, $chunk),
+			);
 			yield ($statement ?? $query)->fetchAll();
 		}
 	}
 
 	protected function resolveSliceCoverage(Load $branch): RelationCoverage
 	{
-		$relation = $branch->selection;
+		$relation = $branch->getSelection();
 
 		// A definition filter also narrows the underlying record slice.
 		return ! $this instanceof MatchesByKeyInterface || $relation->getDefinition()->getWhere() !== [] ? RelationCoverage::Partial : $relation->getCoverage();
 	}
 
-	protected function separateQueryBatchSize(): int
+	protected function getSeparateQueryBatchSize(): int
 	{
 		return self::SEPARATE_QUERY_BATCH_SIZE;
 	}

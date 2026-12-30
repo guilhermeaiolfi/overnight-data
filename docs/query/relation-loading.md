@@ -225,7 +225,7 @@ Each user gets up to three distinct posts.
 
 For direct field sorts, `DENSE_RANK()` gives all SQL copies of an item the same position. The loader folds those copies during attachment. For a joined sort or expression, values can vary across copies. An inner `ROW_NUMBER()` picks the first row of each item before the outer window numbers the page. Both plans keep the owner filter inside the windowed query and reuse the plan across owner batches. `RelationRef::hasPagination()` includes an explicit `offset(0)`, which still marks the selection as partial.
 
-Built-in `M2M` loading and correlated subqueries both start from the target and require a matching through row. A missing or scoped-out target leaves the owner with an empty list in a separate load. Flat joins start from the owner and preserve it with left joins when the relation is nullable or either collection is scoped. The first `Load` represents the order item. Its `next` level represents the product. Each uses the oriented definition returned by `getRelation()`. Both retain the public `selection` for filters, aliases and ordering. The product loader participates even when the item loader mapped the same statement for both levels.
+Built-in `M2M` loading and correlated subqueries both start from the target and require a matching through row. A missing or scoped-out target leaves the owner with an empty list in a separate load. Flat joins start from the owner and preserve it with left joins when the relation is nullable or either collection is scoped. The first `Load` represents the order item. Its `getNext()` level represents the product. Each uses the oriented definition returned by `getRelation()`. Both retain the public `getSelection()` for filters, aliases and ordering. The product loader participates even when the item loader mapped the same statement for both levels.
 
 The output processor follows the ordered items to their shared destinations. Each keyed item keeps its own fields and expression values. Only requested fields appear in the output.
 
@@ -247,7 +247,7 @@ For `fetchOne()` with a custom joined to-many branch in the root SQL query, the 
 
 ### Custom loaders
 
-`fetch(Load $load): ?Closure` prepares the read before any SQL runs. Return a closure for work that needs the parent records. Each closure receives the same level and can return the next closure. The engine calls `load(Load $load): void` once per ready batch, even when empty.
+`fetch(Load $load): ?Closure` prepares the read before any SQL runs. Return a closure for work that needs the parent records. Each closure receives the same `Load` extension contract (wrapping internal `LoadBranch`/`RelationLoadBranch` runtime plumbing without exposing it) and can return the next closure. The engine calls `load(Load $load): void` once per ready batch, even when empty.
 
 #### Customizing a collection query
 
@@ -292,7 +292,7 @@ final class PublishedPosts extends AbstractLoader
 
     public function fetch(Load $load): ?Closure
     {
-        return $this->fetchMany($load, $this->query($load->selection));
+        return $this->fetchMany($load, $this->query($load->getSelection()));
     }
 }
 ```
@@ -309,7 +309,7 @@ Implement `LoaderInterface` directly when you want to choose every field or read
 public function fetch(Load $load): ?Closure
 {
     return function (Load $load): iterable {
-        $ids = $load->references();
+        $ids = $load->getReferences();
 
         return $ids === [] ? [] : $this->catalog->items($ids, $load->getRequiredFieldNames());
     };
@@ -331,11 +331,11 @@ A plain `LoaderInterface` can also run a `SelectQuery` directly. For example, re
 public function fetch(Load $load): ?Closure
 {
     return static function (Load $load): array {
-        $ids = $load->references();
+        $ids = $load->getReferences();
         if ($ids === []) {
             return [];
         }
-        $posts = $load->selection->getQuery()->related($load->getCollection());
+        $posts = $load->getSelection()->getQuery()->related($load->getCollection());
 
         return $posts->where(x()->in($posts->userId, $ids))->fetchAll();
     };
@@ -351,7 +351,7 @@ When the framework should add required columns, expressions or joined descendant
 ```php
 public function fetch(Load $load): ?Closure
 {
-    $load->bindSource($this->queryRelation($load));
+    $load->bindSource($load->getQueryRelation());
 
     return null;
 }
@@ -359,7 +359,7 @@ public function fetch(Load $load): ?Closure
 
 Returning `null` also works when `fetch()` already supplied rows. Only rows inherit. The nearest supplied input wins, including an empty iterable. A loader can transform a batch in `load()` and call `setRows()` to pass the transformed rows to its children. Siblings keep the original input. Each one-shot batch is buffered once in iteration order, even when keys repeat.
 
-Use `save()`, `has()` and `get()` for execution-local information. Access another level explicitly with `$load->parent->get('catalog')`. Submit declared logical fields in canonical PHP. A fragment needs an identity. Supply `owner: $owner` from `$load->parent->getRecords()` when there is no structural pairing. Declared links are checked on attachment.
+Use `save()`, `has()` and `get()` for execution-local scratch state on the current `Load` handle. Access owner records through `$load->getOwners()`, distinct owner key values through `$load->getReferences(?array $fields = null)` (single-field keys yield scalars; composite keys yield associative maps; explicit `[]` returns `[]`), request owner columns during planning with `$load->requireOwnerFields($fields)`, and check whether the parent has a mapped SQL source with `$load->canJoin()`. Handles are execution-scoped: once the fetch finishes or fails, retained handles are closed and reject further calls with `LoadRuntimeException` (`clone $load` throws `LogicException`). Submit declared logical fields in canonical PHP. A fragment needs an identity. Supply `owner: $owner` from `$load->getOwners()` when there is no structural pairing. Declared links are checked on attachment.
 
 The loader resolves row-dependent links with `$load->resolve($owner)`. A destination group runs with its own fields, scopes and policies. Returning several rows for a singular owner fails. Only matched records supply references to descendants.
 
@@ -371,7 +371,7 @@ For example, `posts` can include every post matching `userId`, while `featuredPo
 
 To share a separate query, call `$load->bindSource($query)` during preparation. The callback can capture `$query` or retrieve it with `$load->getQuery()` and return `$query->fetchAll()` after applying the owner filter. To read two levels from one statement, [bind each source](../definition-extension-guide.md#structural-links) to its own level. Use `hasSource()` to check for an existing binding and `getSource()` to retrieve the query or join.
 
-`AbstractLoader::load()` calls `$load->putRow($row)` for each planned row. This preserves expressions, flat columns and private keys for writable results, and skips absent optional joins. A separate result must supply a complete identity when the collection has a primary key. `$load->extract($row)` returns only declared logical fields for custom transformations. Use `$load->getFetchMapping()->allocateColumn($query, $expression)` for a loader-only expression. Without a bound parent source, SQL descendants default to separate loading. An explicit unsupported join fails.
+`AbstractLoader::load()` calls `$load->putRow($row)` for each planned row. This preserves expressions, flat columns and private keys for writable results, and skips absent optional joins. A separate result must supply a complete identity when the collection has a primary key. `$load->extract($row)` returns only declared logical fields for custom transformations. Use `$load->allocateColumn($expression)` for a loader-only expression after calling `bindSource()` during planning. Without a bound parent source, SQL descendants default to separate loading. An explicit unsupported join fails.
 
 ## Batch size and separate-query correlation
 
@@ -387,15 +387,15 @@ Practical guidance:
 - Prefer `join()` for shallow to-one or small to-many loads when the loader accepts JOIN for that relation and option set.
 - Keep parent `fetchAll()` batches bounded when using separate-query HasMany/M2M/FirstOfMany (page roots); chunking bounds SQL size, not PHP memory for the full parent set.
 - Nested separate-query branches multiply round-trips (one continuation query per loaded branch level per key chunk, not one query per parent row).
-- Override batch size by providing a custom `AbstractLoader` subclass that overrides `separateQueryBatchSize()` (built-in loaders are final; no public RelationRef knob yet).
+- Override batch size by providing a custom `AbstractLoader` subclass that overrides `getSeparateQueryBatchSize()` (built-in loaders are final; no public RelationRef knob yet).
 
 ## Path vs fetch (assemble)
 
 A public selection may span several [structural links](../definition-extension-guide.md#structural-links). Each link gets a `Load` in the existing branch tree. The schema determines the public path. For instance, `orders.products` contains products even though a private level first matches order items. Flat related fields such as `authorName` from `posts.author` stay on the parent path without adding a nested `author`.
 
-`FetchMapping` maps schema bindings and fields requested through `LoadBranch::requireFields()` to compact SQL aliases (`c0`, `c1`, ...). Each branch reads its columns from a shared row using [compiled array paths](../mapper-runtime-guide.md#compiling-repeated-array-paths). The plan uses literal destination segments so a logical field named `c0` can coexist with a projection stored under the SQL alias `c0`. Expressions that vary by item have a separate plan. Public aliases such as `line.units` use the [nested output rules](bound-execution.md#dotted-aliases).
+`FetchMapping` maps schema bindings and fields requested through `LoadBranch::requireFields()` (internal runtime plumbing; loader authors use `Load::requireFields()` / `Load::requireOwnerFields()`) to compact SQL aliases (`c0`, `c1`, ...). Each branch reads its columns from a shared row using [compiled array paths](../mapper-runtime-guide.md#compiling-repeated-array-paths). The plan uses literal destination segments so a logical field named `c0` can coexist with a projection stored under the SQL alias `c0`. Expressions that vary by item have a separate plan. Public aliases such as `line.units` use the [nested output rules](bound-execution.md#dotted-aliases).
 
-`$load->getColumns()` lists logical fields and their SQL aliases. `$load->extractRow($row)` returns only the logical fields supplied by that row. `$load->extract($row)` and `$load->putRow($row)` require every planned branch column and check joined identity. A missing column differs from an explicit null. The loader still correlates records and folds repeated links. Private identities stay off the public result. See [attachment and assembly](../orm/representation-schema.md#attachment).
+`$load->getColumns()` lists logical fields and their SQL aliases. `$load->extract($row)` and `$load->putRow($row)` require every planned branch column and check joined identity (`FetchColumns::extract()` returns only the logical fields supplied by a sparse row). A missing column differs from an explicit null. The loader still correlates records and folds repeated links. Private identities stay off the public result. See [attachment and assembly](../orm/representation-schema.md#attachment).
 
 ## Architecture Guardrails
 

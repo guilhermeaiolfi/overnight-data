@@ -8,6 +8,7 @@ use BackedEnum;
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
+use ON\Data\Definition\Relation\RelationKeyPairing;
 use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Condition\ConditionList;
 use ON\Data\Query\Condition\ConditionTag;
@@ -72,6 +73,15 @@ final class Join implements QuerySourceInterface
 		return $this->withConditionTags($tags, function () use ($conditions): void {
 			$this->on(...$conditions);
 		});
+	}
+
+	public function onKeys(RelationKeyPairing $pairing): self
+	{
+		foreach ($pairing->getPairs() as $pair) {
+			$this->on(x()->eq($this->source->field($pair['left']), $this->field($pair['right'])));
+		}
+
+		return $this;
 	}
 
 	public function getQuery(): SelectQuery

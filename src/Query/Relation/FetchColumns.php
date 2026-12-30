@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Mapper\Support\CompiledArrayPaths;
 use ON\Data\Query\Exception\LoadRuntimeException;
+use ON\Data\Query\Exception\RelationLoaderException;
 
 /** @internal One branch's destinations within a potentially shared SQL row. */
 final class FetchColumns
@@ -23,7 +25,7 @@ final class FetchColumns
 	private int $width = 0;
 
 	/** @return array<string, string> */
-	public function fields(): array
+	public function getFields(): array
 	{
 		return $this->fields;
 	}
@@ -41,7 +43,7 @@ final class FetchColumns
 		$this->plan = null;
 	}
 
-	public function projectionAlias(string $path): ?string
+	public function getProjectionAlias(string $path): ?string
 	{
 		return $this->projections[$path] ?? null;
 	}
@@ -52,7 +54,7 @@ final class FetchColumns
 		$this->plan = null;
 	}
 
-	public function privateAlias(string $sourceKey, string $fieldName): ?string
+	public function getPrivateAlias(string $sourceKey, string $fieldName): ?string
 	{
 		return $this->privateSlots[$sourceKey . "\0" . $fieldName] ?? null;
 	}
@@ -84,6 +86,34 @@ final class FetchColumns
 		}
 
 		return $result;
+	}
+
+	/** @return array{array, array}|null */
+	public function extractMappedRow(array $row, CollectionInterface $collection, bool $joined, string $label): ?array
+	{
+		[$values, $extras] = $this->extractRequired($row);
+		if ($collection->hasPrimaryKey()) {
+			$nulls = 0;
+			$key = $collection->getPrimaryKey();
+			foreach ($key as $field) {
+				if (! array_key_exists($field, $values)) {
+					throw LoadRuntimeException::missingRecordField($field);
+				}
+				if ($values[$field] === null) {
+					++$nulls;
+				}
+			}
+			if ($nulls === count($key) && $joined) {
+				return null;
+			}
+			if ($nulls > 0) {
+				throw new RelationLoaderException("Incomplete identity for {$label}.");
+			}
+		} elseif ($joined && array_filter($values, static fn ($value) => $value !== null) === []) {
+			return null;
+		}
+
+		return [$values, $extras];
 	}
 
 	private function compile(): CompiledArrayPaths

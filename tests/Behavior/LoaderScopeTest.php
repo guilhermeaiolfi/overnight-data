@@ -85,7 +85,7 @@ final class CategorizedPosts extends AbstractLoader
 
 	public function fetch(Load $load): ?Closure
 	{
-		return $this->fetchMany($load, $this->query($load->selection));
+		return $this->fetchMany($load, $this->query($load->getSelection()));
 	}
 
 	public function join(RelationRef $relation): QuerySourceInterface

@@ -47,7 +47,7 @@ final class RelationDispatcher
 		RecordIndexInterface $recordStore,
 		ServiceResolverInterface $services,
 	): array {
-		$loader = LoaderResolver::loaderClass($relation);
+		$loader = LoaderResolver::getLoaderClass($relation);
 		if ($loader !== null && is_a($loader, RecordNavigatorInterface::class, true)) {
 			$navigator = $services->resolve($loader);
 			if (! $navigator instanceof RecordNavigatorInterface) {

@@ -35,7 +35,7 @@ final class LoaderResolver
 
 	public static function resolve(RelationRef $ref, ?ServiceResolverInterface $services, ?RelationInterface $role = null): LoaderInterface
 	{
-		$loader = self::loaderClass($role ?? $ref->getDefinition())
+		$loader = self::getLoaderClass($role ?? $ref->getDefinition())
 			?? throw RelationLoaderException::missingLoader($ref);
 
 		if ($services !== null) {
@@ -74,7 +74,7 @@ final class LoaderResolver
 	}
 
 	/** @return class-string<LoaderInterface>|null */
-	public static function loaderClass(RelationInterface $relation): ?string
+	public static function getLoaderClass(RelationInterface $relation): ?string
 	{
 		$loader = RelationMetadata::resolve(
 			$relation,

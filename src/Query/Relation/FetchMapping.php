@@ -33,24 +33,27 @@ final class FetchMapping
 	/** @var array<int, FetchColumns> */
 	private array $columns = [];
 
+	/** @var array<int, array<string, array{CollectionInterface, array<string, string>}>> */
+	private array $flatKeys = [];
+
 	/** @internal */
-	public function columnsFor(LoadBranch $branch): FetchColumns
+	public function getColumns(LoadBranch $branch): FetchColumns
 	{
 		return $this->columns[spl_object_id($branch)] ??= new FetchColumns();
 	}
 
 	/** @internal */
-	public function bind(Load $load, QuerySourceInterface $source): void
+	public function bind(RelationLoadBranch $load, QuerySourceInterface $source): void
 	{
 		$query = $source->getQuery();
 		$actual = $source instanceof RelationRef ? $source->getJoinedSource() : $source;
 		if ($load->getFetchMapping() !== $this || $this->isMapped($load)
 			|| $actual->getQuery() !== $query || $actual->getCollection() !== $load->getCollection()) {
-			throw new RelationLoaderException("Invalid or duplicate query source for {$load->label()}.");
+			throw new RelationLoaderException("Invalid or duplicate query source for {$load->getLabel()}.");
 		}
 
 		if (! $source instanceof SelectQuery && ! $source instanceof RelationRef) {
-			$source = new RelationRef($query, $load->getRelation(), alias: $load === $load->first ? $load->selection->getAlias() : null);
+			$source = new RelationRef($query, $load->getRelation(), alias: $load === $load->getFirst() ? $load->getSelection()->getAlias() : null);
 			$source->setJoinedSource($actual);
 		}
 		$this->bindings[spl_object_id($load)] = $source;
@@ -61,17 +64,57 @@ final class FetchMapping
 		return $level instanceof RootLoadBranch || isset($this->bindings[spl_object_id($level)]);
 	}
 
-	public function anchor(LoadBranch $level): SelectQuery|RelationRef
+	public function getAnchor(LoadBranch $level): SelectQuery|RelationRef
 	{
 		return $level instanceof RootLoadBranch ? $level->getProjectionLevel()
-			: $this->bindings[spl_object_id($level)] ?? throw new RelationLoaderException("No SQL source for {$level->label()}.");
+			: $this->bindings[spl_object_id($level)] ?? throw new RelationLoaderException("No SQL source for {$level->getLabel()}.");
 	}
 
-	public function source(LoadBranch $level): QuerySourceInterface
+	public function getSource(LoadBranch $level): QuerySourceInterface
 	{
-		$anchor = $this->anchor($level);
+		$anchor = $this->getAnchor($level);
 
 		return $anchor instanceof RelationRef ? $anchor->getJoinedSource() : $anchor;
+	}
+
+	public function getQuery(LoadBranch $branch): SelectQuery
+	{
+		return $this->getAnchor($branch)->getQuery();
+	}
+
+	public function isJoinedAttachment(RelationLoadBranch $branch): bool
+	{
+		$parent = $branch->getParent();
+
+		return $this->isMapped($branch)
+			&& $this->isMapped($parent)
+			&& $this->getAnchor($branch)->getQuery() === $this->getAnchor($parent)->getQuery();
+	}
+
+	public function getQueryRelation(RelationLoadBranch $branch): RelationRef
+	{
+		$parent = $branch->getParent();
+		if (! $this->isMapped($parent)) {
+			throw RelationLoaderException::joinedLoadRequiresParentQuery($branch->getSelection());
+		}
+
+		$anchor = $this->getAnchor($parent);
+		if ($branch !== $branch->getFirst()) {
+			return new RelationRef($anchor->getQuery(), $branch->getRelation(), $anchor instanceof RelationRef ? $anchor : null);
+		}
+
+		return $anchor->relation($branch->getRelation()->getName(), $branch->getSelection()->getAlias());
+	}
+
+	/** @return array{array, array}|null */
+	public function extractRow(RelationLoadBranch $branch, array $row): ?array
+	{
+		return $this->getColumns($branch)->extractMappedRow(
+			$row,
+			$branch->getCollection(),
+			$this->isJoinedAttachment($branch),
+			$branch->getLabel(),
+		);
 	}
 
 	private int $nextAlias = 0;
@@ -95,30 +138,30 @@ final class FetchMapping
 	private array $itemExpressions = [];
 
 	/** @return array<string, mixed> */
-	public function itemExpressions(Load $branch, array $row): array
+	public function getItemExpressions(RelationLoadBranch $branch, array $row): array
 	{
 		$plan = $this->itemExpressions[spl_object_id($branch)] ?? null;
 
 		return $plan?->expand($row) ?? [];
 	}
 
-	public function sourceMap(LoadBranch $branch, ?QuerySourceInterface $origin = null): SourceMap
+	public function getSourceMap(LoadBranch $branch, ?QuerySourceInterface $origin = null): SourceMap
 	{
 		$level = $branch->getProjectionLevel();
-		$target = $this->anchor($branch);
+		$target = $this->getAnchor($branch);
 		$map = SourceMap::of($level, $target);
 		if ($origin !== null && $origin !== $level) {
 			$map = $map->with($origin, $target);
 		}
-		if (! $branch instanceof Load) {
+		if (! $branch instanceof RelationLoadBranch) {
 			return $map;
 		}
-		for ($part = $branch->first; $part !== $branch; $part = $part->next) {
-			if (! $this->isMapped($part) || $this->anchor($part)->getQuery() !== $this->anchor($branch)->getQuery()) {
+		for ($part = $branch->getFirst(); $part !== $branch; $part = $part->getNext()) {
+			if (! $this->isMapped($part) || $this->getAnchor($part)->getQuery() !== $this->getAnchor($branch)->getQuery()) {
 				continue;
 			}
 			$role = $part->getRelation();
-			$source = $this->source($part);
+			$source = $this->getSource($part);
 			$map = $map->withIntermediate($level, $role, $source);
 			if ($origin !== null && $origin !== $level) {
 				$map = $map->withIntermediate($origin, $role, $source);
@@ -142,7 +185,7 @@ final class FetchMapping
 	 * @internal
 	 * @return array{fields: list<FieldNode>, expressions: list<ExpressionNode>, computed: list<ComputedNode>, hasComputed: bool}
 	 */
-	public function branchPlan(LoadBranch $branch): array
+	public function getBranchPlan(LoadBranch $branch): array
 	{
 		return $this->branchPlans[spl_object_id($branch)] ?? [
 			'fields' => [],
@@ -162,7 +205,7 @@ final class FetchMapping
 	 * Propagate computed-node presence from child branches to ancestors once after planning.
 	 *
 	 * @internal
-	 * @param list<Load> $relationBranches Ordered shallowest-first.
+	 * @param list<RelationLoadBranch> $relationBranches Ordered shallowest-first.
 	 */
 	public function finalizeComputedFlags(array $relationBranches): void
 	{
@@ -171,19 +214,17 @@ final class FetchMapping
 			if (! $this->branchHasComputed($branch)) {
 				continue;
 			}
-			$parent = $branch->first->parent;
-			if ($parent !== null) {
-				$parentId = spl_object_id($parent);
-				if (isset($this->branchPlans[$parentId])) {
-					$this->branchPlans[$parentId]['hasComputed'] = true;
-				} else {
-					$this->branchPlans[$parentId] = [
-						'fields' => [],
-						'expressions' => [],
-						'computed' => [],
-						'hasComputed' => true,
-					];
-				}
+			$parent = $branch->getFirst()->getParent();
+			$parentId = spl_object_id($parent);
+			if (isset($this->branchPlans[$parentId])) {
+				$this->branchPlans[$parentId]['hasComputed'] = true;
+			} else {
+				$this->branchPlans[$parentId] = [
+					'fields' => [],
+					'expressions' => [],
+					'computed' => [],
+					'hasComputed' => true,
+				];
 			}
 		}
 	}
@@ -195,7 +236,7 @@ final class FetchMapping
 		$branch->setRepresentationSchema($schema);
 		$branch->setFetchMapping($this);
 		if ($this->isMapped($branch)) {
-			$query = $this->anchor($branch)->getQuery();
+			$query = $this->getAnchor($branch)->getQuery();
 			$queryId = spl_object_id($query);
 			$this->queries[$queryId] ??= $query;
 			$this->expressionsByQuery[$queryId] ??= [];
@@ -238,7 +279,7 @@ final class FetchMapping
 				if ($schema->getRepresentedPath() !== [] && $schema->getSource([]) !== null) {
 					$itemPaths[$alias] = [$node->getPath()];
 				} else {
-					$this->columnsFor($branch)->project($node->getPath(), $alias);
+					$this->getColumns($branch)->project($node->getPath(), $alias);
 				}
 			}
 		}
@@ -310,7 +351,7 @@ final class FetchMapping
 			return self::readField($sources[$node->getSourcePathKey()], $node->getFieldName(), $value);
 		}
 
-		$alias = $this->columnsFor($branch)->projectionAlias($node->getPath());
+		$alias = $this->getColumns($branch)->getProjectionAlias($node->getPath());
 		if ($alias !== null) {
 			return $branch->readProjection($record, $alias, $value);
 		}
@@ -342,7 +383,7 @@ final class FetchMapping
 			return self::readField($rowFields, $fieldName, $value);
 		}
 
-		$alias = $this->columnsFor($branch)->privateAlias($sourceKey, $fieldName);
+		$alias = $this->getColumns($branch)->getPrivateAlias($sourceKey, $fieldName);
 		if ($alias !== null) {
 			return $branch->readProjection($record, $alias, $value);
 		}
@@ -372,8 +413,8 @@ final class FetchMapping
 	{
 		// Only to-one paths are delegated to loaded children during planning.
 		foreach ($path as $segment) {
-			$branch = $branch->child($segment);
-			$record = $branch->members($record);
+			$branch = $branch->getChild($segment);
+			$record = $branch->getMembers($record);
 			if ($record === null) {
 				$value = null;
 
@@ -405,9 +446,9 @@ final class FetchMapping
 		$fieldName = $field->getFieldName();
 		$sourcePath = $field->getSelectionPath();
 		if ($sourcePath === null) {
-			if ($branch instanceof Load) {
-				for ($part = $branch->first; $part !== $branch; $part = $part->next) {
-					if ($part->sourceKey === $field->getSourcePathKey()) {
+			if ($branch instanceof RelationLoadBranch) {
+				for ($part = $branch->getFirst(); $part !== $branch; $part = $part->getNext()) {
+					if ($part->getSourceKey() === $field->getSourcePathKey()) {
 						$part->requireFields([$fieldName]);
 
 						return;
@@ -421,7 +462,7 @@ final class FetchMapping
 		if ($sourcePath !== []) {
 			$child = $this->loadedToOneChild($branch, $sourcePath);
 
-			if ($child instanceof Load) {
+			if ($child instanceof RelationLoadBranch) {
 				$child->requireFields([$fieldName]);
 
 				return;
@@ -434,9 +475,9 @@ final class FetchMapping
 			$this->sources[spl_object_id($branch)][$key] ??= $this->resolveFlatSource($branch, $sourcePath);
 			$alias = $this->ensureField($branch, $fieldName, $key);
 			if ($private) {
-				$this->columnsFor($branch)->projectPrivate($key, $fieldName, $alias);
+				$this->getColumns($branch)->projectPrivate($key, $fieldName, $alias);
 			} else {
-				$this->columnsFor($branch)->project($path, $alias);
+				$this->getColumns($branch)->project($path, $alias);
 			}
 
 			return;
@@ -451,9 +492,8 @@ final class FetchMapping
 
 	/**
 	 * Preserve the paired keys of flat to-one joins that have no separate loader.
-	 * @return array<string, array{CollectionInterface, array<string, string>}> Source to logical field aliases.
 	 */
-	public function planFlatKeys(LoadBranch $branch): array
+	public function planFlatKeys(LoadBranch $branch): void
 	{
 		$schema = $branch->getRepresentationSchema();
 		$id = spl_object_id($branch);
@@ -479,7 +519,30 @@ final class FetchMapping
 			}
 		}
 
-		return $keys;
+		if ($keys !== []) {
+			$this->flatKeys[$id] = $keys;
+		}
+	}
+
+	public function hasFlatKeys(LoadBranch $branch): bool
+	{
+		return isset($this->flatKeys[spl_object_id($branch)]);
+	}
+
+	public function ingestFlatKeys(LoadBranch $branch, array $sqlRow): void
+	{
+		foreach ($this->flatKeys[spl_object_id($branch)] ?? [] as [$collection, $columns]) {
+			$row = [];
+			foreach ($columns as $name => $alias) {
+				if (! array_key_exists($alias, $sqlRow)) {
+					continue 2;
+				}
+				$row[$name] = $sqlRow[$alias];
+			}
+			if (KeyEncoder::extractTuple($collection->getPrimaryKey(), $row) !== null) {
+				$branch->ingest($collection, $row);
+			}
+		}
 	}
 
 	/**
@@ -516,26 +579,26 @@ final class FetchMapping
 			return null;
 		}
 
-		if ($branch instanceof Load && AggregateExpression::containsAggregateAtCurrentLevel($expression)) {
+		if ($branch instanceof RelationLoadBranch && AggregateExpression::containsAggregateAtCurrentLevel($expression)) {
 			throw UnsupportedQueryException::forReason('A grouped aggregate cannot supply a per-item value.');
 		}
 
 		$origin = $expressionSchema->getOriginSource();
-		$map = $this->sourceMap($branch, $origin instanceof QuerySourceInterface ? $origin : null);
+		$map = $this->getSourceMap($branch, $origin instanceof QuerySourceInterface ? $origin : null);
 
-		return $this->allocateColumn($this->anchor($branch)->getQuery(), $expression->rebind($map));
+		return $this->allocateColumn($this->getAnchor($branch)->getQuery(), $expression->rebind($map));
 	}
 
 	private function ensureField(LoadBranch $branch, string $fieldName, ?string $sourceKey = null): string
 	{
-		$query = $this->anchor($branch)->getQuery();
-		$represented = $branch instanceof Load ? $branch->sourceKey : $branch->getRepresentationSchema()->getRepresentedSourceKey();
+		$query = $this->getAnchor($branch)->getQuery();
+		$represented = $branch instanceof RelationLoadBranch ? $branch->getSourceKey() : $branch->getRepresentationSchema()->getRepresentedSourceKey();
 		if ($sourceKey === null || $sourceKey === $represented) {
-			$columns = $this->columnsFor($branch);
+			$columns = $this->getColumns($branch);
 
-			return $columns->fields()[$fieldName] ?? $columns->bindField(
+			return $columns->getFields()[$fieldName] ?? $columns->bindField(
 				$fieldName,
-				$this->allocateColumn($query, $this->source($branch)->field($fieldName)),
+				$this->allocateColumn($query, $this->getSource($branch)->field($fieldName)),
 			);
 		}
 		$id = spl_object_id($branch);
@@ -556,7 +619,7 @@ final class FetchMapping
 			$source = $source->findRelationRef($segment) ?? $source->relation($segment);
 		}
 
-		$target = $this->anchor($branch);
+		$target = $this->getAnchor($branch);
 		$source = SourceMap::of($projection, $target)->remap($source);
 		if ($source instanceof RelationRef && ($source->hasJoinedSource() || $target instanceof RelationRef)) {
 			return $source->getJoinedSource();
@@ -570,7 +633,7 @@ final class FetchMapping
 	 *
 	 * @param list<string> $relativePath
 	 */
-	private function loadedToOneChild(LoadBranch $parent, array $relativePath): ?Load
+	private function loadedToOneChild(LoadBranch $parent, array $relativePath): ?RelationLoadBranch
 	{
 		if ($relativePath === []) {
 			return null;
@@ -583,22 +646,22 @@ final class FetchMapping
 
 			foreach ($current->getChildren() as $child) {
 				if (
-					$child->selection->getName() === $segment
-					&& $child->selection->isSelected()
+					$child->getSelection()->getName() === $segment
+					&& $child->getSelection()->isSelected()
 				) {
-					$next = $child->result;
+					$next = $child->getResult();
 
 					break;
 				}
 			}
 
-			if (! $next instanceof Load || $next->returnsMany()) {
+			if (! $next instanceof RelationLoadBranch || $next->returnsMany()) {
 				return null;
 			}
 
 			$current = $next;
 		}
 
-		return $current instanceof Load ? $current : null;
+		return $current instanceof RelationLoadBranch ? $current : null;
 	}
 }

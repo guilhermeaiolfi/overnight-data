@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Query\Relation;
 
 use ON\Data\Query\Exception\LoadRuntimeException;
+use ON\Data\Record\Record;
 
 /**
  * Deterministic scalar/tuple encoder for record identity and relation key matching.
@@ -49,20 +50,26 @@ final class KeyEncoder
 	 * configured key field is null.
 	 *
 	 * @param list<string> $fields
-	 * @param array<string, mixed> $source
+	 * @param Record|array<string, mixed> $source
 	 * @return list<scalar>|null
 	 */
-	public static function extractTuple(array $fields, array $source): ?array
+	public static function extractTuple(array $fields, Record|array $source): ?array
 	{
 		$values = [];
 		$hasNull = false;
 
 		foreach ($fields as $field) {
-			if (! array_key_exists($field, $source)) {
-				throw LoadRuntimeException::missingRecordField($field);
+			if ($source instanceof Record) {
+				if (! $source->has($field)) {
+					throw LoadRuntimeException::missingRecordField($field);
+				}
+				$value = $source->get($field);
+			} else {
+				if (! array_key_exists($field, $source)) {
+					throw LoadRuntimeException::missingRecordField($field);
+				}
+				$value = $source[$field];
 			}
-
-			$value = $source[$field];
 
 			if ($value === null) {
 				$hasNull = true;

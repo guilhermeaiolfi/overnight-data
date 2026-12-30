@@ -10,9 +10,12 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
-use ON\Data\Query\Relation\RelationKeyQuery;
+use ON\Data\Query\Relation\Loader\LoaderInterface;
+use ON\Data\Record\Record;
+use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -23,6 +26,12 @@ use stdClass;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class OccurrenceLoaderTest extends TestCase
 {
+	protected function tearDown(): void
+	{
+		UnmatchedPivotState::$pivot = null;
+		UnmatchedPivotState::$error = null;
+	}
+
 	public function testEnrichmentKeepsProjectionColumnsOffTheCanonicalRecord(): void
 	{
 		[$posts] = $this->fixture();
@@ -54,6 +63,46 @@ final class OccurrenceLoaderTest extends TestCase
 		self::assertSame('Ada', $second->tags[0]->creator->name);
 		self::assertSame([], $empty->tags);
 		self::assertSame(12, $session->representations->getTracked($first->tags[0])->occurrence->get('id'));
+	}
+
+	public function testMultiStepCatalogItemsCoverageMatchesBetweenWritableQueryAndFetchRelationByKey(): void
+	{
+		// Default CatalogItems has no MatchesByKeyInterface on step 0 while step 1 (BelongsToLoader) does.
+		[$posts, $session] = $this->fixture('catalog');
+		$posts->tags->select('position', 'name')->separate();
+		[$first, $second, $empty] = $posts->to(stdClass::class)->writable($session)->fetchAll();
+		foreach ([$first, $second, $empty] as $dto) {
+			self::assertSame(
+				RelationCoverage::Unknown,
+				$session->representations->getTracked($dto)->representation->getRelation('tags')->getCoverage(),
+			);
+		}
+		foreach ([1, 2, 3] as $postId) {
+			self::assertSame(
+				RelationCoverage::Unknown,
+				$posts->fetchRelationByKey('tags', [$postId])['coverage'],
+			);
+		}
+
+		// Per-owner coverage reported on step 0 propagates consistently for populated and empty owners.
+		[$posts, $session] = $this->fixture('catalogPerOwner');
+		$posts->tags->select('position', 'name')->separate();
+		[$first, $second, $empty] = $posts->to(stdClass::class)->writable($session)->fetchAll();
+		self::assertSame(
+			RelationCoverage::Full,
+			$session->representations->getTracked($first)->representation->getRelation('tags')->getCoverage(),
+		);
+		self::assertSame(
+			RelationCoverage::Partial,
+			$session->representations->getTracked($second)->representation->getRelation('tags')->getCoverage(),
+		);
+		self::assertSame(
+			RelationCoverage::Full,
+			$session->representations->getTracked($empty)->representation->getRelation('tags')->getCoverage(),
+		);
+		self::assertSame(RelationCoverage::Full, $posts->fetchRelationByKey('tags', [1])['coverage']);
+		self::assertSame(RelationCoverage::Partial, $posts->fetchRelationByKey('tags', [2])['coverage']);
+		self::assertSame(RelationCoverage::Full, $posts->fetchRelationByKey('tags', [3])['coverage']);
 	}
 
 	public function testPrivateDestinationJoinLeavesPublicConditionsAndOrderOnItemStatement(): void
@@ -150,6 +199,47 @@ final class OccurrenceLoaderTest extends TestCase
 		}
 	}
 
+	public function testForeignOwnerRejectsBeforeIngestingTarget(): void
+	{
+		[$posts, $session] = $this->fixture('foreignOwner');
+		$posts->tags->select('name', 'position');
+		$posts->to(stdClass::class)->writable($session)->fetchAll();
+
+		self::assertStringContainsString('Foreign owner', (string) UnmatchedPivotState::$error);
+		$registry = $posts->getCollection()->getRegistry();
+		self::assertSame([], $session->recordStore->query($registry->getCollection('links'))->getAll());
+		self::assertSame([], $session->recordStore->query($registry->getCollection('tags'))->getAll());
+	}
+
+	public function testUnmatchedPreloadedPivotAsOwnerRejectsAfterStepZeroBeforeIngest(): void
+	{
+		[$posts, $session] = $this->fixture('unmatchedAfterStepZero');
+		$posts->tags->select('name', 'position');
+		$posts->to(stdClass::class)->writable($session)->fetchAll();
+
+		self::assertStringContainsString('Foreign owner', (string) UnmatchedPivotState::$error);
+		$registry = $posts->getCollection()->getRegistry();
+		self::assertSame([], $session->recordStore->query($registry->getCollection('tags'))->getAll());
+	}
+
+	public function testUnmatchedPreloadedPivotAsOwnerInsideStepZeroRollsBackAtomically(): void
+	{
+		[$posts, $session] = $this->fixture('unmatchedPending');
+		$posts->tags->select('name', 'position');
+
+		try {
+			$posts->to(stdClass::class)->writable($session)->fetchAll();
+			self::fail('Expected unmatched pending pivot owner to fail during correlation.');
+		} catch (RelationLoaderException $error) {
+			self::assertStringContainsString('Foreign owner', $error->getMessage());
+		}
+
+		$registry = $posts->getCollection()->getRegistry();
+		foreach (['posts', 'tags', 'links'] as $name) {
+			self::assertSame([], $session->recordStore->query($registry->getCollection($name))->getAll());
+		}
+	}
+
 	private function fixture(string $fault = ''): array
 	{
 		$defs = new Definitions();
@@ -171,10 +261,21 @@ final class OccurrenceLoaderTest extends TestCase
 		$links->field('tagId', 'int')->column('tag_id');
 		$links->field('position', 'int')->column('rank');
 		if ($fault !== 'autoJoin') {
-			$links->belongsTo('tag', 'tags')->innerKey('tagId')->outerKey('id');
+			$tagRel = $links->belongsTo('tag', 'tags')->innerKey('tagId')->outerKey('id');
+			if ($fault === 'unmatchedAfterStepZero') {
+				$tagRel->metadata('query.loader', UnmatchedPivotStepOneLoader::class);
+			}
 		}
+		$loader = match ($fault) {
+			'catalog', 'catalogPerOwner' => CatalogItems::class,
+			'foreignOwner', 'unmatchedAfterStepZero', 'unmatchedPending' => UnmatchedPivotLoader::class,
+			default => OrderedTagLoader::class,
+		};
 		foreach (['tags' => M2MRelation::class, 'firstTag' => FirstTagRelation::class] as $name => $type) {
-			$posts->relation($name, $type)->metadata('query.loader', $fault === 'catalog' ? CatalogItems::class : OrderedTagLoader::class)->metadata('fault', $fault)
+			$posts->relation($name, $type)
+				->metadata('query.loader', $loader)
+				->metadata('fault', $fault)
+				->metadata('coverage', $fault === 'catalogPerOwner' ? 'perOwner' : null)
 				->collection('tags')->innerKey('id')->outerKey('id')
 				->through('links')->innerKey('postId')->outerKey('tagId')->expose('position', writable: true);
 		}
@@ -214,8 +315,75 @@ final class CatalogItems extends AbstractLoader
 
 	public function load(Load $load): void
 	{
+		if ($load->getRelation()->getMetadata('coverage') === 'perOwner') {
+			$load->setCoverage(RelationCoverage::Full);
+			foreach ($load->getOwners() as $owner) {
+				if ($owner->get('id') === 2) {
+					$load->setCoverage(RelationCoverage::Partial, $owner);
+				}
+			}
+		}
 		foreach ($load->getRows() as [$id, $post, $position]) {
 			$load->put(['id' => $id, 'postId' => $post, 'tagId' => 10, 'position' => $position]);
+		}
+	}
+}
+
+final class UnmatchedPivotState
+{
+	public static ?Record $pivot = null;
+	public static ?string $error = null;
+}
+
+final class UnmatchedPivotLoader implements LoaderInterface
+{
+	public function fetch(Load $load): ?Closure
+	{
+		$load->setRows([['id' => 99, 'postId' => 999, 'tagId' => 10, 'position' => 1]]);
+
+		return null;
+	}
+
+	public function load(Load $load): void
+	{
+		$fault = $load->getRelation()->getMetadata('fault');
+		if ($fault === 'foreignOwner') {
+			$foreign = new Record($load->getSelection()->getQuery()->getCollection(), initialFields: ['id' => 99, 'author' => 5]);
+			foreach ($load->getRows() as $fields) {
+				try {
+					$load->put($fields, owner: $foreign);
+				} catch (RelationLoaderException $error) {
+					UnmatchedPivotState::$error = $error->getMessage();
+				}
+			}
+
+			return;
+		}
+		foreach ($load->getRows() as $fields) {
+			$pivot = $load->put($fields);
+			UnmatchedPivotState::$pivot = $pivot;
+			if ($fault === 'unmatchedPending') {
+				$load->getResult()->put(['id' => 10, 'name' => 'PHP'], owner: $pivot);
+			}
+		}
+	}
+}
+
+final class UnmatchedPivotStepOneLoader implements LoaderInterface
+{
+	public function fetch(Load $load): ?Closure
+	{
+		return static fn (): array => [['id' => 10, 'name' => 'PHP']];
+	}
+
+	public function load(Load $load): void
+	{
+		foreach ($load->getRows() as $fields) {
+			try {
+				$load->put($fields, owner: UnmatchedPivotState::$pivot);
+			} catch (RelationLoaderException $error) {
+				UnmatchedPivotState::$error = $error->getMessage();
+			}
 		}
 	}
 }
@@ -225,23 +393,23 @@ final class OrderedTagLoader extends AbstractLoader
 {
 	public function fetch(Load $branch): ?Closure
 	{
-		$role = $branch->selection->getDefinition();
+		$role = $branch->getSelection()->getDefinition();
 		$links = $role->getRelationPath()->resolveStep(0);
 		$tags = $role->getRelationPath()->resolveStep(1);
-		$query = $branch->selection->getQuery()->related($links->target);
+		$query = $branch->getSelection()->getQuery()->related($links->target);
 		if ($role->getMetadata('fault') === 'autoJoin') {
 			$branch->bindSource($query);
 
 			return function (Load $items): void {
-				$this->applySeparateQueryOptions($items->result);
+				$this->applySeparateQueryOptions($items->getResult());
 				$this->executeSeparateByReferences($items);
 			};
 		}
 		$query->orderBy($query->position->asc());
 		$target = $query->join($tags->target);
-		RelationKeyQuery::addJoinConditions($tags->keys, $target, $query);
+		$target->onKeys($tags->keys);
 		$branch->bindSource($query);
-		$branch->result->bindSource($target);
+		$branch->getResult()->bindSource($target);
 
 		return fn () => $this->executeSeparateByReferences($branch);
 	}
@@ -263,9 +431,9 @@ final class OrderedTagLoader extends AbstractLoader
 				}
 				$seen[$link['postId']] = true;
 			}
-			$owner = $fault === 'owner' ? $branch->parent->getRecords()[1] : null;
+			$owner = $fault === 'owner' ? $branch->getOwners()[1] : null;
 			$item = $branch->putRow($row, owner: $owner);
-			$tags = $branch->result;
+			$tags = $branch->getResult();
 			$tags->put(['id' => $fault === 'target' ? 20 : 10], owner: $item);
 			if ($fault === 'name' || $fault === 'unknown') {
 				$tags->put(['id' => 10, $fault => null]);

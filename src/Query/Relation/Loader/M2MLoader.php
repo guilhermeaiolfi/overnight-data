@@ -13,7 +13,6 @@ use ON\Data\Query\JoinType;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\LoadStrategy;
-use ON\Data\Query\Relation\RelationKeyQuery;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
@@ -24,10 +23,10 @@ final class M2MLoader extends AbstractLoader implements MatchesByKeyInterface
 
 	public function fetch(Load $load): ?Closure
 	{
-		$relation = $load->selection;
+		$relation = $load->getSelection();
 		$this->assertSupportedRelationConstraints($relation);
 
-		if ($this->strategy($load) === LoadStrategy::JOIN) {
+		if ($this->resolveStrategy($load) === LoadStrategy::JOIN) {
 			throw RelationLoaderException::joinedLoadingNotImplemented($relation);
 		}
 
@@ -36,7 +35,7 @@ final class M2MLoader extends AbstractLoader implements MatchesByKeyInterface
 		$itemJoin = $this->joinThrough($relation, $query, $toTarget);
 		// The item comes from the join, the destination from the query itself.
 		$load->bindSource($itemJoin);
-		$load->result->bindSource($query);
+		$load->getResult()->bindSource($query);
 
 		if ($toPivot->target->hasPrimaryKey()) {
 			$load->observeSlices($this->resolveSliceCoverage($load));
@@ -67,12 +66,12 @@ final class M2MLoader extends AbstractLoader implements MatchesByKeyInterface
 		$relation->bindJoinedStep($relation->getDefinition(), $throughSource);
 		$throughSource->preserveParentWhenScoped($toPivot->target, $toTarget->target);
 
-		RelationKeyQuery::addJoinConditions($toPivot->keys, $throughSource, $source);
+		$throughSource->onKeys($toPivot->keys);
 		// A LEFT JOIN to an invisible target would still expose the item's fields.
 		// Match the item only when its destination participates in this read.
 		if ($throughSource->effectiveType($query->getScopeContext()) === JoinType::LEFT) {
 			$visible = $query->related($toTarget->target)->select(...$toTarget->keys->getRightFields());
-			RelationKeyQuery::correlateRightToLeft($toTarget->keys, $visible, $visible, $throughSource);
+			$visible->where(x()->matchKeys($visible, $throughSource, $toTarget->keys->reverse()));
 			$throughSource->on(x()->exists($visible));
 		}
 
@@ -84,7 +83,7 @@ final class M2MLoader extends AbstractLoader implements MatchesByKeyInterface
 		);
 		$target->preserveParentWhenScoped($toPivot->target, $toTarget->target);
 
-		RelationKeyQuery::addJoinConditions($toTarget->keys, $target, $throughSource);
+		$target->onKeys($toTarget->keys);
 
 		return $target;
 	}
@@ -98,12 +97,7 @@ final class M2MLoader extends AbstractLoader implements MatchesByKeyInterface
 
 		$throughSource = $this->joinThrough($relation, $target, $toTarget);
 
-		RelationKeyQuery::correlateRightToLeft(
-			$toPivot->keys,
-			$target,
-			$throughSource,
-			$leftSource,
-		);
+		$target->where(x()->matchKeys($throughSource, $leftSource, $toPivot->keys->reverse()));
 
 		return $target;
 	}
@@ -112,7 +106,7 @@ final class M2MLoader extends AbstractLoader implements MatchesByKeyInterface
 	private function joinThrough(RelationRef $relation, SelectQuery $target, RelationSchema $toTarget): Join
 	{
 		$through = $target->join($toTarget->source, JoinType::INNER, $this->throughJoinName($relation, $target));
-		RelationKeyQuery::addJoinConditions($toTarget->keys->reverse(), $through, $target);
+		$through->onKeys($toTarget->keys->reverse());
 
 		return $through;
 	}

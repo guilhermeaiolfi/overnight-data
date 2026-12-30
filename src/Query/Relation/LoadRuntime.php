@@ -8,7 +8,6 @@ use Closure;
 use InvalidArgumentException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\QueryExecutorInterface;
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\DerivedOutputColumns;
 use ON\Data\Query\Exception\LoadRuntimeException;
@@ -32,7 +31,7 @@ use Throwable;
 final class LoadRuntime
 {
 	/**
-	 * @var array<string, Load>
+	 * @var array<string, RelationLoadBranch>
 	 */
 	private array $branches = [];
 
@@ -44,9 +43,6 @@ final class LoadRuntime
 	private RootLoadBranch $rootBranch;
 
 	private FetchMapping $mapping;
-
-	/** @var array<int, array<string, array{CollectionInterface, array<string, string>}>> */
-	private array $flatKeys = [];
 
 	private readonly SelectQuery $rootQuery;
 	private readonly ProjectionMode $mode;
@@ -60,6 +56,7 @@ final class LoadRuntime
 		$this->rootQuery = $rootQuery->forExecution($executor);
 		$this->rootBranch = new RootLoadBranch($this->rootQuery, $store);
 		$this->mapping = new FetchMapping();
+		$this->rootBranch->setFetchMapping($this->mapping);
 		$this->mode = ProjectionMode::forQuery($this->rootQuery, $store);
 	}
 
@@ -85,28 +82,33 @@ final class LoadRuntime
 			}
 		}
 		$query = $ref->getQuery();
-		$runtime = new self($query, $executor, $query->getRepresentationSchema(), $store);
-		if ($query !== $runtime->rootQuery) {
-			$ref = SourceMap::of($query, $runtime->rootQuery)->remap($ref);
-			assert($ref instanceof RelationRef);
-		}
-		$branch = new Load($ref, $runtime->rootBranch, $ref->getLoader(), $runtime);
 
-		try {
-			$runtime->prepare($branch);
-			if ($branch->isJoinedAttachment()) {
-				throw UnsupportedQueryException::forReason('A known owner key requires a separate relation load.');
+		return $store->atomic(static function () use ($ref, $values, $fields, $query, $executor, $store): array {
+			$runtime = new self($query, $executor, $query->getRepresentationSchema(), $store);
+			if ($query !== $runtime->rootQuery) {
+				$ref = SourceMap::of($query, $runtime->rootQuery)->remap($ref);
+				assert($ref instanceof RelationRef);
 			}
-			$owner = $runtime->rootBranch->seed(array_combine($fields, $values));
-			$runtime->run($runtime->rootBranch);
-			$runtime->reconcileCoverage();
-			$coverage = $branch->coverage($owner);
-		} finally {
-			$runtime->clearInputs();
-			$runtime->rootBranch->releaseSelections();
-		}
+			$branch = new RelationLoadBranch($ref, $runtime->rootBranch, $ref->getLoader(), $runtime->mapping);
 
-		return ['members' => $branch->result->getRecords(), 'coverage' => $coverage];
+			try {
+				$runtime->prepare($branch);
+				if ($runtime->mapping->isJoinedAttachment($branch)) {
+					throw UnsupportedQueryException::forReason('A known owner key requires a separate relation load.');
+				}
+				$owner = $runtime->rootBranch->seed(array_combine($fields, $values));
+				$runtime->run($runtime->rootBranch);
+				$runtime->reconcileCoverage();
+
+				return [
+					'members' => $branch->getResult()->getRecords(),
+					'coverage' => $branch->getCoverage($owner),
+				];
+			} finally {
+				$runtime->clearInputs();
+				$runtime->rootBranch->releaseSelections();
+			}
+		});
 	}
 
 	public function fetchAll(): array
@@ -128,6 +130,7 @@ final class LoadRuntime
 	/** @internal Release temporary execution contexts after attachment completes. */
 	public function releaseSelections(): void
 	{
+		$this->clearInputs();
 		$this->rootBranch->releaseSelections();
 	}
 
@@ -140,6 +143,7 @@ final class LoadRuntime
 		try {
 			return $this->read($single, $roots);
 		} catch (Throwable $failure) {
+			$this->clearInputs();
 			$this->rootBranch->releaseSelections();
 
 			throw $failure;
@@ -188,9 +192,9 @@ final class LoadRuntime
 			return (new RelationOutputProcessor())->processRoot($this->rootBranch, null, $roots);
 		}
 
-		if ($this->flatKeys !== []) {
+		if ($this->mapping->hasFlatKeys($this->rootBranch)) {
 			foreach ($rows as $row) {
-				$this->ingestFlatKeys($this->rootBranch, $row);
+				$this->mapping->ingestFlatKeys($this->rootBranch, $row);
 			}
 		}
 
@@ -199,11 +203,11 @@ final class LoadRuntime
 
 	private function loadChildren(): void
 	{
-		$columns = $this->mapping->columnsFor($this->rootBranch);
+		$columns = $this->mapping->getColumns($this->rootBranch);
 		foreach ($this->rootBranch->getRows() as $row) {
 			[$fields, $extras] = $columns->extractRequired($row);
-			$this->rootBranch->place($fields, extras: $extras);
-			$this->ingestFlatKeys($this->rootBranch, $row);
+			$this->rootBranch->placeRoot($fields, $extras);
+			$this->mapping->ingestFlatKeys($this->rootBranch, $row);
 		}
 		unset($row);
 		$this->run($this->rootBranch);
@@ -220,12 +224,12 @@ final class LoadRuntime
 	private function rowsForFirstRoot(array $firstRow): array
 	{
 		foreach ($this->branches as $branch) {
-			if (! $branch->isJoinedAttachment() || ! $branch->returnsMany() || $branch->getQuery() !== $this->rootQuery) {
+			if (! $this->mapping->isJoinedAttachment($branch) || ! $branch->returnsMany() || $this->mapping->getQuery($branch) !== $this->rootQuery) {
 				continue;
 			}
 
 			$query = $this->rootQuery->copy()->limit(null)->offset(null);
-			$columns = $this->rootBranch->getColumns();
+			$columns = $this->mapping->getColumns($this->rootBranch)->getFields();
 			foreach ($this->rootBranch->getCollection()->getPrimaryKey() as $fieldName) {
 				$query->where($query->field($fieldName)->eq($firstRow[$columns[$fieldName]]));
 			}
@@ -236,10 +240,10 @@ final class LoadRuntime
 		return [$firstRow];
 	}
 
-	private function reconcileSlices(Load $branch, RelationCoverage $coverage): void
+	private function reconcileSlices(RelationLoadBranch $branch, RelationCoverage $coverage): void
 	{
-		$pair = $branch->keys();
-		$references = $branch->parent->getDistinctKeyValues($pair->getLeftFields());
+		$pair = $branch->getKeys();
+		$references = $branch->getParent()->getDistinctKeyValues($pair->getLeftFields());
 		if ($references === []) {
 			return;
 		}
@@ -250,7 +254,7 @@ final class LoadRuntime
 				'coverage' => $coverage,
 			];
 		}
-		$branch->store->reconcileRead($branch->getCollection(), $branch->getRecords(), $slices);
+		$branch->getStore()->reconcileRead($branch->getCollection(), $branch->getRecords(), $slices);
 	}
 
 	public function getFetchMapping(): FetchMapping
@@ -284,7 +288,7 @@ final class LoadRuntime
 		$this->mapping->planBranch($this->rootBranch, $schema);
 		$this->mapping->applyToQueries();
 
-		return new RowProjection($schema, $this->mapping->columnsFor($this->rootBranch));
+		return new RowProjection($schema, $this->mapping->getColumns($this->rootBranch));
 	}
 
 	/**
@@ -303,19 +307,25 @@ final class LoadRuntime
 			$this->loadChildren();
 			$rows = (new RelationOutputProcessor())->processRoot($this->rootBranch, null);
 		} catch (Throwable $failure) {
+			$this->clearInputs();
 			$this->rootBranch->releaseSelections();
 
 			throw $failure;
 		} finally {
 			$this->clearInputs();
 		}
-		$records = $this->rootBranch->getRecords();
-		foreach ($rows as $index => $row) {
-			yield [$records[$index]->getFields(), $row];
+
+		try {
+			$records = $this->rootBranch->getRecords();
+			foreach ($rows as $index => $row) {
+				yield [$records[$index]->getFields(), $row];
+			}
+		} finally {
+			$this->rootBranch->releaseSelections();
 		}
 	}
 
-	private function prepare(?Load $knownBranch = null): void
+	private function prepare(?RelationLoadBranch $knownBranch = null): void
 	{
 		if ($this->prepared) {
 			return;
@@ -328,7 +338,7 @@ final class LoadRuntime
 			$this->rootBranch->requirePrimaryKey();
 		}
 		if ($knownBranch !== null) {
-			$this->branches[$knownBranch->selection->getPathKey()] = $knownBranch;
+			$this->branches[$knownBranch->getSelection()->getPathKey()] = $knownBranch;
 		} else {
 			$this->createBranches();
 		}
@@ -338,10 +348,7 @@ final class LoadRuntime
 		$this->planColumns($schema, $bound);
 		if ($this->rootBranch->isManaged()) {
 			foreach ([$this->rootBranch, ...$bound] as $branch) {
-				$keys = $this->mapping->planFlatKeys($branch);
-				if ($keys !== []) {
-					$this->flatKeys[spl_object_id($branch)] = $keys;
-				}
+				$this->mapping->planFlatKeys($branch);
 			}
 		}
 		$this->mapping->applyToQueries();
@@ -355,23 +362,23 @@ final class LoadRuntime
 			$parentRef = $relation->getParentRelation();
 			$parent = $parentRef === null
 				? $this->rootBranch
-				: $this->branches[$parentRef->getPathKey()]->result ?? throw LoadRuntimeException::parentBranchMissing($relation);
+				: ($this->branches[$parentRef->getPathKey()] ?? throw LoadRuntimeException::parentBranchMissing($relation))->getResult();
 
-			$this->branches[$key] = new Load($relation, $parent, $relation->getLoader(), $this);
+			$this->branches[$key] = new RelationLoadBranch($relation, $parent, $relation->getLoader(), $this->mapping);
 		}
 	}
 
 	/**
-	 * @param list<Load> $branches
-	 * @return list<Load> Branches with a projection ready to plan.
+	 * @param list<RelationLoadBranch> $branches
+	 * @return list<RelationLoadBranch> Branches with a projection ready to plan.
 	 */
 	private function bindBranches(RepresentationSchema $schema, array $branches): array
 	{
 		$bound = [];
 		$this->rootBranch->setRepresentationSchema($schema);
 		foreach ($branches as $branch) {
-			$parent = $branch->parent;
-			$ref = $branch->selection;
+			$parent = $branch->getParent();
+			$ref = $branch->getSelection();
 			$parentSchema = $parent->getRepresentationSchema();
 			$node = $parentSchema->getNodes()[$ref->getName()] ?? null;
 			if (! $node instanceof AbstractRelationNode) {
@@ -383,39 +390,39 @@ final class LoadRuntime
 				continue;
 			}
 
-			for ($level = $branch; $level !== null; $level = $level->next) {
+			for ($level = $branch; $level !== null; $level = $level->getNext()) {
 				$level->setRepresentationSchema($node->getRelatedSchema());
 				if ($level->getCollection()->hasPrimaryKey()) {
 					$level->requirePrimaryKey();
 				}
-				if (($pair = $level->pairing) !== null) {
-					$level->parent->requireFields($pair->getLeftFields());
+				if (($pair = $level->getPairing()) !== null) {
+					$level->getParent()->requireFields($pair->getLeftFields());
 					$level->requireFields($pair->getRightFields());
 				}
 			}
-			$bound[] = $branch->result;
+			$bound[] = $branch->getResult();
 		}
 
 		return $bound;
 	}
 
-	/** @param list<Load> $branches */
+	/** @param list<RelationLoadBranch> $branches */
 	private function configureBranches(array $branches): void
 	{
 		foreach ($branches as $first) {
-			for ($branch = $first; $branch !== null; $branch = $branch->next) {
+			for ($branch = $first; $branch !== null; $branch = $branch->getNext()) {
 				$work = $branch->prepare();
 				if ($work !== null) {
 					$this->continuations[spl_object_id($branch)] = $work;
 				}
-				if ($branch === $first && $branch->selection->getStrategy() === LoadStrategy::JOIN && ! $branch->isJoinedAttachment()) {
-					throw RelationLoaderException::joinedLoadingNotImplemented($branch->selection);
+				if ($branch === $first && $branch->getSelection()->getStrategy() === LoadStrategy::JOIN && ! $this->mapping->isJoinedAttachment($branch)) {
+					throw RelationLoaderException::joinedLoadingNotImplemented($branch->getSelection());
 				}
 			}
 		}
 	}
 
-	/** @param list<Load> $relationBranches */
+	/** @param list<RelationLoadBranch> $relationBranches */
 	private function planColumns(RepresentationSchema $rootSchema, array $relationBranches): void
 	{
 		$this->mapping->planBranch($this->rootBranch, $rootSchema);
@@ -428,7 +435,7 @@ final class LoadRuntime
 		$this->mapping->planRequiredFields($this->rootBranch);
 
 		foreach ($relationBranches as $branch) {
-			for ($level = $branch->first; $level !== null; $level = $level->next) {
+			for ($level = $branch->getFirst(); $level !== null; $level = $level->getNext()) {
 				if ($this->mapping->isMapped($level)) {
 					$this->mapping->planRequiredFields($level);
 				}
@@ -437,14 +444,14 @@ final class LoadRuntime
 	}
 
 	/**
-	 * @return list<Load>
+	 * @return list<RelationLoadBranch>
 	 */
 	private function relationBranchesByDepth(): array
 	{
 		$branches = array_values($this->branches);
 		usort(
 			$branches,
-			static fn (Load $left, Load $right): int => count($left->selection->getPath()) <=> count($right->selection->getPath()),
+			static fn (RelationLoadBranch $left, RelationLoadBranch $right): int => count($left->getSelection()->getPath()) <=> count($right->getSelection()->getPath()),
 		);
 
 		return $branches;
@@ -454,7 +461,23 @@ final class LoadRuntime
 	private function run(LoadBranch $source): void
 	{
 		$separate = [];
-		foreach ($source->batches() as $_) {
+		if ($source instanceof RelationLoadBranch && ($batches = $source->takeBatches()) !== null) {
+			$empty = true;
+			foreach ($batches as $rows) {
+				$empty = false;
+				$source->setRows($rows);
+				$this->consume($source, $separate);
+				$source->clearRows();
+				unset($rows);
+			}
+			if ($empty) {
+				$source->setRows([]);
+				$this->consume($source, $separate);
+			}
+		} else {
+			if ($source instanceof RelationLoadBranch && $source->isAwaitingRows()) {
+				throw new LoadRuntimeException("Unfinished input for {$source->getLabel()}.");
+			}
 			$this->consume($source, $separate);
 		}
 		$source->releaseRows();
@@ -464,10 +487,10 @@ final class LoadRuntime
 		}
 	}
 
-	/** @param array<int, Load> $separate */
+	/** @param array<int, RelationLoadBranch> $separate */
 	private function consume(LoadBranch $branch, array &$separate): void
 	{
-		if ($branch instanceof Load) {
+		if ($branch instanceof RelationLoadBranch) {
 			$branch->consumeRows();
 		}
 		foreach ($branch->getChildren() as $child) {
@@ -482,14 +505,15 @@ final class LoadRuntime
 		}
 	}
 
-	private function resume(Load $load): void
+	private function resume(RelationLoadBranch $branch): void
 	{
-		$id = spl_object_id($load);
+		$id = spl_object_id($branch);
 		$work = $this->continuations[$id] ?? null;
 		unset($this->continuations[$id]);
+		$load = $branch->getLoad();
 		for ($pass = 0; $work instanceof Closure; ++$pass) {
 			if ($pass === 1024) {
-				throw new LoadRuntimeException("Stalled fetch for {$load->label()}.");
+				throw new LoadRuntimeException("Stalled fetch for {$branch->getLabel()}.");
 			}
 			$work = $work($load);
 		}
@@ -497,12 +521,12 @@ final class LoadRuntime
 			return;
 		}
 		if (! is_iterable($work)) {
-			throw new LoadRuntimeException("Invalid fetch result for {$load->label()}. Expected rows, a closure or null.");
+			throw new LoadRuntimeException("Invalid fetch result for {$branch->getLabel()}. Expected rows, a closure or null.");
 		}
-		if ($load->hasSuppliedRows()) {
-			throw new LoadRuntimeException("Loader supplied and returned rows for {$load->label()}. Choose one.");
+		if ($branch->hasSuppliedRows()) {
+			throw new LoadRuntimeException("Loader supplied and returned rows for {$branch->getLabel()}. Choose one.");
 		}
-		$load->setRows($work);
+		$branch->setRows($work);
 	}
 
 	private function clearInputs(): void
@@ -510,25 +534,8 @@ final class LoadRuntime
 		$this->continuations = [];
 		$this->rootBranch->clearInput();
 		foreach ($this->branches as $branch) {
-			for ($level = $branch; $level !== null; $level = $level->next) {
+			for ($level = $branch; $level !== null; $level = $level->getNext()) {
 				$level->clearInput();
-			}
-		}
-	}
-
-	/** @internal */
-	public function ingestFlatKeys(LoadBranch $branch, array $sqlRow): void
-	{
-		foreach ($this->flatKeys[spl_object_id($branch)] ?? [] as [$collection, $columns]) {
-			$row = [];
-			foreach ($columns as $name => $alias) {
-				if (! array_key_exists($alias, $sqlRow)) {
-					continue 2;
-				}
-				$row[$name] = $sqlRow[$alias];
-			}
-			if (KeyEncoder::extractTuple($collection->getPrimaryKey(), $row) !== null) {
-				$branch->ingest($collection, $row);
 			}
 		}
 	}
@@ -539,8 +546,8 @@ final class LoadRuntime
 			return;
 		}
 		foreach ($this->branches as $first) {
-			for ($branch = $first; $branch !== null; $branch = $branch->next) {
-				if (($coverage = $branch->sliceCoverage()) !== null) {
+			for ($branch = $first; $branch !== null; $branch = $branch->getNext()) {
+				if (($coverage = $branch->getSliceCoverage()) !== null) {
 					$this->reconcileSlices($branch, $coverage);
 				}
 			}
