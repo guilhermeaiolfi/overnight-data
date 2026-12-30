@@ -73,14 +73,9 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		$targetPending = pendingJoinInputs($targetUpdate, $targetKey);
 		[$values, $agreements] = $this->mergeEndpointRefs($relation, $owner, $target, $ownerPending, $targetPending);
 
-		// A keyless row cannot be indexed, but an observed unique link already
-		// satisfies an attach when neither endpoint is changing.
-		if ($realized instanceof RelationLink && ! $through->hasPrimaryKey()
-			&& $ownerPending === [] && $targetPending === [] && $mutation->payload === []
-			&& $this->identifiesMembership($through, $values)
-			&& $attempt->hasObservedMember($owner, $relation->getName(), $target)) {
-			return;
-		}
+		// Unique endpoints identify a link even when the through row cannot enter the store.
+		$endpoints = ! $through->hasPrimaryKey() && $this->identifiesMembership($through, $values)
+			? array_keys($values) : [];
 
 		$rawDefaults = $relation->getMetadata('orm.default_pivot_values', []);
 		/** @var array<string, mixed> $defaults */
@@ -94,6 +89,9 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 
 		$cmd = $attempt->upsertInsertCommand($through, $values, agreements: $agreements, ignoreIfExists: $ignoreIfExists);
 		if ($cmd !== null) {
+			if ($endpoints !== [] && $cmd->kind === ChangeOperation::Create) {
+				$cmd->ignoreIfExists(fields: $endpoints);
+			}
 			$cmd->realizes($realized);
 			if ($ownerUpdate !== null && $ownerPending !== []) {
 				$cmd->after($ownerUpdate);

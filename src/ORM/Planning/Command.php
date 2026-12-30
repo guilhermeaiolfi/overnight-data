@@ -72,7 +72,8 @@ final class Command
 	/** @var list<ChangeSet|RelationLink> */
 	private array $observes = [];
 
-	private bool $ignoreIfExists = false;
+	/** @var list<string>|null Null requires an insert. An empty list permits any declared unique key. */
+	private ?array $conflictFields = null;
 
 	/** @var list<array{0: string, 1: mixed}> Shared-column value agreements (validated after resolving ValueRefs). */
 	private array $agreements = [];
@@ -312,17 +313,24 @@ final class Command
 		return $this->observes;
 	}
 
-	public function ignoreIfExists(bool $ignore = true): self
+	/** @param list<string> $fields Logical fields that must match the existing row. */
+	public function ignoreIfExists(bool $ignore = true, array $fields = []): self
 	{
 		$this->assertMutable();
-		$this->ignoreIfExists = $ignore;
+		$this->conflictFields = $ignore ? $fields : null;
 
 		return $this;
 	}
 
 	public function ignoresIfExists(): bool
 	{
-		return $this->ignoreIfExists;
+		return $this->conflictFields !== null;
+	}
+
+	/** @return list<string>|null */
+	public function getConflictFields(): ?array
+	{
+		return $this->conflictFields;
 	}
 
 	public function requireSame(string $field, mixed $value): self

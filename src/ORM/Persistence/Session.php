@@ -756,13 +756,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	private function flushAttempt(?DateTimeImmutable $now, bool $forceRollback): bool
 	{
 		$this->lastReconciliation = ReconciliationReport::empty();
-		$attempt = new Attempt(
-			$now ?? new DateTimeImmutable(),
-			$this->recordStore,
-			$this->access,
-			$this->bindCollection(...),
-			$this->representations,
-		);
+		$attempt = new Attempt($now ?? new DateTimeImmutable(), $this->recordStore, $this->access, $this->bindCollection(...));
 
 		$runtime = null;
 		$install = $this->execution->behaviors->writeHookInstaller(

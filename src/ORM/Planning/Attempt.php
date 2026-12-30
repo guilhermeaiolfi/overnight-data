@@ -24,7 +24,6 @@ use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Relation\KnownInverses;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\RelationDispatcher;
-use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
@@ -159,14 +158,7 @@ final class Attempt
 		public readonly ?RecordStore $recordStore = null,
 		private readonly ?SessionAccess $access = null,
 		private readonly ?Closure $bindCollection = null,
-		private readonly ?RepresentationTracker $representations = null,
 	) {
-	}
-
-	/** @internal Positive endpoint evidence can survive without an indexed through row. */
-	public function hasObservedMember(Record $owner, string $relation, Record $member): bool
-	{
-		return $this->representations?->observes($owner, $relation, $member) ?? false;
 	}
 
 	/**

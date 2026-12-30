@@ -130,23 +130,6 @@ final class RepresentationTracker
 		}
 	}
 
-	/** A partial projection can confirm an individual member, but never its absence. */
-	public function observes(Record $owner, string $relation, ?Record $member = null): bool
-	{
-		foreach ($this->getProjections($owner) as $tracked) {
-			foreach ($tracked->relationBaselines as $property => $baseline) {
-				if (($baseline['relationName'] ?? $property) !== $relation) {
-					continue;
-				}
-				if ($member === null || ($baseline['coverage'] !== RelationCoverage::Unknown && $member->isIn($baseline['members']))) {
-					return true;
-				}
-			}
-		}
-
-		return false;
-	}
-
 	/**
 	 * Record the mapped baseline and the corresponding contextual selection.
 	 *

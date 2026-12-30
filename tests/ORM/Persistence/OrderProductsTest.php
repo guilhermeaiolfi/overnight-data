@@ -328,6 +328,37 @@ final class OrderProductsTest extends TestCase
 		self::assertSame([['slot' => 1, 'qty' => 2]], $db->fetchAll('SELECT slot, qty FROM order_items WHERE order_id = 1'));
 	}
 
+	#[TestWith(['adopt'])]
+	#[TestWith(['identify'])]
+	#[TestWith(['filtered'])]
+	public function testExplicitAttachUsesDatabaseMembershipAcrossFlushes(string $entry): void
+	{
+		[$orders, $session, $db] = $this->fixture(keyed: false, unique: true);
+		$orders->select('id');
+		$orders->products->select('id', 'name');
+		if ($entry === 'filtered') {
+			$orders->products->where($orders->products->id->eq(10));
+			$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
+			$items = $session->bulk($session->getRegistry()->getCollection('order_items'));
+			$items->where($items->field('orderId')->eq(1))->delete();
+			self::assertTrue($session->flush());
+		} else {
+			$db->sql('DELETE FROM order_items WHERE order_id = 1');
+			if ($entry === 'adopt') {
+				$order = (object) ['id' => 1, 'products' => [(object) ['id' => 10, 'name' => 'Keyboard']]];
+				$session->adopt($order, $orders->getRepresentationSchema());
+			} else {
+				$order = $session->identify($orders->getCollection(), 1);
+			}
+		}
+
+		for ($i = 0; $i < 2; ++$i) {
+			$session->relation($order, 'products')->attach(10);
+			self::assertTrue($session->flush());
+			self::assertSame([['product_id' => 10]], $db->fetchAll('SELECT product_id FROM order_items WHERE order_id = 1'));
+		}
+	}
+
 	public function testKeylessMembershipIsReadInsideTheTransactionOnceForAffectedOwners(): void
 	{
 		[$orders, $session, $db, $pdo] = $this->fixture(keyed: false, unique: true);

@@ -414,15 +414,16 @@ final class RecordPublication
 
 	/**
 	 * @param array<string, mixed> $resolved
+	 * @param list<string> $required Additional columns that must agree with the unique match.
 	 * @return array<string, mixed>|null
 	 */
-	public function findExistingByUniqueKey(CollectionInterface $col, array $resolved): ?array
+	public function findExistingByUniqueKey(CollectionInterface $col, array $resolved, array $required = []): ?array
 	{
 		$table = $col->getTable();
 		foreach ($col->getUniqueKeyColumns() as $uk) {
 			$select = $this->database->table($table)->select('*')->limit(1);
 			$complete = true;
-			foreach ($uk as $c) {
+			foreach (array_unique([...$uk, ...$required]) as $c) {
 				if (! array_key_exists($c, $resolved) || $resolved[$c] === null) {
 					$complete = false;
 
