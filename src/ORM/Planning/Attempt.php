@@ -54,8 +54,8 @@ use function usort;
  */
 final class Attempt
 {
-	/** @var ?Closure(Record, string, bool &$found): mixed */
-	private ?Closure $readObservedField = null;
+	/** @var ?Closure(ValueRef): (scalar|null|ValueRef) */
+	private ?Closure $resolveReference = null;
 
 	/** @var list<ChangeSet> */
 	private array $scheduled = [];
@@ -367,7 +367,7 @@ final class Attempt
 			}
 			$values = [];
 			foreach ($columns as $column) {
-				$values[$column] = $this->provisionalField($record, $column);
+				$values[$column] = $record->ref($column);
 			}
 			if ($this->extractConcreteTuple($columns, $values) === $tuple) {
 				return $record;
@@ -725,11 +725,11 @@ final class Attempt
 
 	/**
 	 * @internal
-	 * @param ?Closure(Record, string, bool &$found): mixed $reader
+	 * @param ?Closure(ValueRef): (scalar|null|ValueRef) $reader
 	 */
-	public function setObservedFieldReader(?Closure $reader): void
+	public function setReferenceResolver(?Closure $reader): void
 	{
-		$this->readObservedField = $reader;
+		$this->resolveReference = $reader;
 	}
 
 	/** @internal Record a provisional Outcome in exact execution order. */
@@ -760,47 +760,34 @@ final class Attempt
 		return $this->getResult($record)->getKey();
 	}
 
-	/**
-	 * Provisional value observed during execution, falling back to ordered Outcomes.
-	 * Limitation: returns null if the field was neither observed nor present in an applied Outcome/Command;
-	 * callers requiring certainty about missing data must query the transaction connection or fail.
-	 */
-	public function provisionalField(Record $record, string $field, bool &$found = false): mixed
+	/** The active execution sees full readback, even when an Outcome projects fewer fields. */
+	public function resolve(ValueRef $reference): int|float|string|bool|null|ValueRef
 	{
-		$found = false;
-		$value = ($this->readObservedField)?->__invoke($record, $field, $found);
-		if ($found) {
-			return $value;
+		if ($this->resolveReference !== null) {
+			return ($this->resolveReference)($reference);
 		}
 
+		$field = $reference->getFieldName();
 		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
 			$outcome = $this->outcomes[$i];
-			if (! $outcome->applied() || ! $record->sameRow($outcome->command->getRecord())) {
+			$command = $outcome->command;
+			if (! $outcome->applied() || ! $reference->record->sameRow($command->getRecord())) {
 				continue;
 			}
-
-			$row = $outcome->getFirstRow();
-			if ($row !== null && array_key_exists($field, $row)) {
-				$found = true;
-
+			if ($command->logicalOperation === ChangeOperation::Delete) {
+				return $reference;
+			}
+			$row = $outcome->insertResult?->getFields() ?? $outcome->getFirstRow() ?? [];
+			if (array_key_exists($field, $row)) {
 				return $row[$field];
 			}
-
-			$values = $outcome->command->values;
-			if ($values->has($field)) {
-				$val = $values->get($field);
-				if ($val instanceof ValueRef) {
-					// Last write was a ValueRef not returned in $row: never resurrect an obsolete value.
-					return null;
-				}
-
-				$found = true;
-
-				return $val;
+			if ($command->values->has($field)) {
+				// A later unresolved assignment supersedes any previous value.
+				return $reference->resolve($command->values->getAll());
 			}
 		}
 
-		return null;
+		return $reference->resolve(store: $this->recordStore);
 	}
 
 	/** Report whether a physical delete command has already applied to this Record in the attempt. */
@@ -830,10 +817,7 @@ final class Attempt
 			}
 			$v = $values[$c];
 			if ($v instanceof ValueRef) {
-				$field = $v->getFieldName();
-				$found = false;
-				$provisional = $this->provisionalField($v->record, $field, $found);
-				$v = $found ? $provisional : $v->resolve([], $found, $this->recordStore);
+				$v = $this->resolve($v);
 			}
 			if (! is_scalar($v)) {
 				return null;
@@ -883,9 +867,9 @@ final class Attempt
 			return $value;
 		}
 		$field = $value->getFieldName();
-		$record = $this->recordStore?->getCurrent($value->record) ?? $value->record;
-		if ($record->has($field)) {
-			return $record->get($field);
+		$resolved = $this->resolve($value);
+		if (! $resolved instanceof ValueRef || isset($this->inserts[spl_object_id($value->record)])) {
+			return $resolved;
 		}
 		$key = $value->record->getIdentityHash() . ':' . $field;
 		if (isset($visiting[$key])) {

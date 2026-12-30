@@ -17,7 +17,7 @@ use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\Record\Record;
-use ON\Data\Record\ValueRef;
+use ON\Data\Record\RecordStore;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -78,9 +78,71 @@ final class ProvisionalFieldTest extends TestCase
 		self::assertSame($pending, $attempt->upsertInsert($links, ['code' => 'A']));
 		$command->freeze();
 		$attempt->recordOutcome(new Outcome($command, 1));
-		$found = false;
-		self::assertSame('A', $attempt->provisionalField($item, 'code', $found));
-		self::assertTrue($found);
+		self::assertSame('A', $attempt->resolve($item->ref('code')));
+	}
+
+	public function testUnresolvedAssignmentShadowsOlderValuesForHooksAndUniqueMatches(): void
+	{
+		$definitions = new Definitions();
+		$definitions->collection('items')->primaryKey('id')->field('id', 'int')->end()->field('code', 'string');
+		$definitions->collection('links')->primaryKey('code')->field('code', 'string');
+		$registry = $definitions->build();
+		$items = $registry->getCollection('items');
+		$links = $registry->getCollection('links');
+		$store = new RecordStore();
+		$item = $store->ingest($items, ['id' => 1, 'code' => 'stored']);
+		$store->ingest($links, ['code' => 'stored']);
+		$store->ingest($links, ['code' => 'earlier']);
+		$attempt = new Attempt(new DateTimeImmutable(), $store);
+		$reference = $item->ref('code');
+		$pending = (new Record($items))->ref('code');
+		self::assertSame($pending, $pending->resolve());
+		self::assertSame('stored', $attempt->resolve($reference));
+		self::assertNull($reference->resolve(['code' => null]));
+		self::assertSame($reference, $reference->resolve(['code' => $pending]));
+
+		$earlier = Command::fromChangeSet(ChangeSet::update($item)->set(['code' => 'earlier']));
+		$earlier->freeze();
+		$attempt->recordOutcome(new Outcome($earlier, 1, rows: [['code' => 'earlier']]));
+		self::assertSame('earlier', $attempt->resolve($reference));
+
+		$latest = Command::fromChangeSet(ChangeSet::update($item)->set(['code' => $pending]));
+		$latest->freeze();
+		$outcome = new Outcome($latest, 1, rows: [['id' => 1]]);
+		$attempt->recordOutcome($outcome);
+		AfterExecution::dispatch([static function (Outcome $outcome, AfterExecution $scope) use ($reference): void {
+			self::assertSame($reference, $scope->resolve($reference));
+		}], $outcome, $attempt);
+		$new = $attempt->upsertInsert($links, ['code' => $reference]);
+		self::assertFalse($new->hasKey());
+		self::assertNotSame($new, $attempt->upsertInsert($links, ['code' => 'stored']));
+
+		$clear = Command::fromChangeSet(ChangeSet::update($item)->set(['code' => null]));
+		$clear->freeze();
+		$attempt->recordOutcome(new Outcome($clear, 1, rows: [['id' => 1]]));
+		self::assertNull($attempt->resolve($reference));
+	}
+
+	public function testDeletedRowCannotSupplyAStaleReferenceDuringExecution(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)');
+		$db->sql("INSERT INTO items VALUES (1, 'before')");
+		$definitions = new Definitions();
+		$definitions->collection('items')->primaryKey('id')->field('id', 'int')->end()->field('label', 'string');
+		$registry = $definitions->build();
+		$items = $registry->getCollection('items');
+		$session = DataRuntime::fromDatabase($db)->session($registry);
+		$item = $session->load($items, ['id' => 1, 'label' => 'before']);
+		$reference = $item->ref('label');
+		$session->forCollection($items)->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $scope) use ($reference): void {
+			self::assertSame($reference, $scope->resolve($reference));
+		});
+		$session->delete($item);
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame('before', $reference->resolve(store: $session->recordStore));
+		self::assertTrue($session->flush());
+		self::assertSame($reference, $reference->resolve(store: $session->recordStore));
 	}
 
 	#[TestWith(['after', 'AFTER'])]
@@ -106,18 +168,17 @@ final class ProvisionalFieldTest extends TestCase
 		$hooks->on(CommandHook::Enrich, static function (Command $command): void {
 			$command->returning->add('id');
 		});
-		$hooks->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($events): void {
+		$hooks->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($events, $stored): void {
 			self::assertSame([['id' => 1]], $outcome->getRows());
 			$record = $outcome->command->getRecord() ?? throw new LogicException('Expected an identity update.');
-			$found = false;
-			$value = $after->provisionalField($record, 'label', $found);
-			self::assertTrue($found);
-			self::assertNull($after->provisionalField($record, 'unobserved', $found));
-			self::assertFalse($found);
+			$value = $after->resolve($record->ref('label'));
+			self::assertSame($stored, $value);
+			$missing = $record->ref('unobserved');
+			self::assertSame($missing, $after->resolve($missing));
 			$after->schedule(ChangeSet::create(new Record($events))->set([
 				'id' => 1,
 				'copied' => $value,
-				'referenced' => ValueRef::fieldOf($record, 'label'),
+				'referenced' => $record->ref('label'),
 			]));
 		});
 

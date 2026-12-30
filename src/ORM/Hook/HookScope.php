@@ -47,12 +47,9 @@ trait HookScope
 		return $this->attempt ?? throw new LogicException('Hook scope has expired.');
 	}
 
-	public function resolve(ValueRef $reference, bool &$found = false): mixed
+	public function resolve(ValueRef $reference): int|float|string|bool|null|ValueRef
 	{
-		$attempt = $this->active();
-		$value = $attempt->provisionalField($reference->record, $reference->getFieldName(), $found);
-
-		return $found ? $value : $reference->resolve([], $found, $attempt->recordStore);
+		return $this->active()->resolve($reference);
 	}
 
 	public function getNow(): DateTimeImmutable

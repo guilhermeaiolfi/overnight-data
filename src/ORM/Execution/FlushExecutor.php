@@ -104,7 +104,7 @@ final class FlushExecutor
 
 		try {
 			$this->assertIdleConnection();
-			$attempt->setObservedFieldReader($publication->readObservedField(...));
+			$attempt->setReferenceResolver($publication->resolve(...));
 			$records = $attempt->recordStore;
 			if ($records !== null) {
 				$records->lock();
@@ -197,7 +197,7 @@ final class FlushExecutor
 
 			throw $e;
 		} finally {
-			$attempt->setObservedFieldReader(null);
+			$attempt->setReferenceResolver(null);
 		}
 
 		return $this->completeCommit($attempt, $publication, $hooks, $onCommitted, $onReconcile, $onReconciliationFailed, $lockedRecords);
@@ -275,7 +275,7 @@ final class FlushExecutor
 
 	/**
 	 * @param WeakMap<Command, FieldGenerators> $generators
-	 * @param array<array-key, array<string, mixed>> $workingValues
+	 * @param array<array-key, array<string, mixed>|null> $workingValues
 	 * @return list<Command>
 	 */
 	private function prepareRound(
@@ -288,7 +288,7 @@ final class FlushExecutor
 			if ($cmd->isFrozen()) {
 				throw new LogicException('A planned command cannot be frozen before enrichment.');
 			}
-			$fields = new FieldGenerators($cmd, $this->gateway, $attempt->recordStore);
+			$fields = new FieldGenerators($cmd, $this->gateway);
 			$cmd->captureAuthorizedValues();
 			$handlers = $hooks?->handlersFor(CommandHook::Enrich, $cmd->getCollection()->getName()) ?? [];
 			Enrichment::dispatch(

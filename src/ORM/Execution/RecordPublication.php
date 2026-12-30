@@ -45,7 +45,7 @@ use RuntimeException;
 /** @internal Matches write effects to records and holds them until the attempt commits. */
 final class RecordPublication
 {
-	/** @var array<array-key, array<string, mixed>> */
+	/** @var array<array-key, array<string, mixed>|null> */
 	private array $workingValues = [];
 
 	/**
@@ -72,7 +72,7 @@ final class RecordPublication
 		$this->recordStore = $attempt->recordStore;
 	}
 
-	/** @return array<array-key, array<string, mixed>> */
+	/** @return array<array-key, array<string, mixed>|null> */
 	public function getWorkingValues(): array
 	{
 		return $this->workingValues;
@@ -143,7 +143,7 @@ final class RecordPublication
 	public function stageUpdate(Record $record, array $values): void
 	{
 		$id = $record->getIdentityHash();
-		$this->workingValues[$id] = array_replace($this->workingValues[$id] ?? $record->getFields(), $values);
+		$this->workingValues[$id] = array_replace($this->workingValues[$id] ?? ($this->recordStore?->getCurrent($record) ?? $record)->getFields(), $values);
 		$this->effects[] = ['type' => 'ingest', 'record' => $record, 'values' => $values];
 	}
 
@@ -346,7 +346,8 @@ final class RecordPublication
 	/** @param 'remove'|'evict' $type */
 	private function stageRemoval(Record $record, string $type): void
 	{
-		unset($this->workingValues[$record->getIdentityHash()]);
+		// Keep removal distinct from a row untouched by this attempt.
+		$this->workingValues[$record->getIdentityHash()] = null;
 		$this->effects[] = ['type' => $type, 'record' => $record];
 	}
 
@@ -441,33 +442,20 @@ final class RecordPublication
 		return null;
 	}
 
-	public function readObservedField(Record $record, string $field, bool &$found): mixed
+	public function resolve(ValueRef $reference): int|float|string|bool|null|ValueRef
 	{
-		$column = $field;
-		$found = false;
-		for ($i = count($this->effects) - 1; $i >= 0; $i--) {
-			$effect = $this->effects[$i];
-			if (! $record->sameRow($effect['record'] ?? null)) {
-				continue;
-			}
-			if ($effect['type'] !== 'ingest') {
-				break;
-			}
-			if (array_key_exists($column, $effect['values'])) {
-				$found = true;
-
-				return $effect['values'][$column];
-			}
+		$id = $reference->record->getIdentityHash();
+		if (array_key_exists($id, $this->workingValues) && $this->workingValues[$id] === null) {
+			return $reference;
 		}
 
-		return null;
+		return $reference->resolve($this->workingValues[$id] ?? [], $this->recordStore);
 	}
 
-	public function readReference(ValueRef $reference): mixed
+	public function readReference(ValueRef $reference): int|float|string|bool|null
 	{
-		$found = false;
-		$resolved = $reference->resolve($this->workingValues[$reference->record->getIdentityHash()] ?? [], $found, $this->recordStore);
-		if ($found) {
+		$resolved = $this->resolve($reference);
+		if (! $resolved instanceof ValueRef) {
 			return $resolved;
 		}
 

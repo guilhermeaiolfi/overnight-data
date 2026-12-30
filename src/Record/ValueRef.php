@@ -30,19 +30,16 @@ final readonly class ValueRef
 		return $this->record->sameRow($other->record) && $this->getFieldName() === $other->getFieldName();
 	}
 
-	/** @param array<string, mixed> $workingFields */
-	public function resolve(array $workingFields, bool &$found = false, ?RecordStore $store = null): mixed
+	/** @param array<string, scalar|null|self> $workingFields */
+	public function resolve(array $workingFields = [], ?RecordStore $store = null): int|float|string|bool|null|self
 	{
-		$field = $this->getFieldName();
+		if (array_key_exists($this->field, $workingFields)) {
+			$value = $workingFields[$this->field];
 
-		if (array_key_exists($field, $workingFields)) {
-			$found = true;
-
-			return $workingFields[$field];
+			return $value instanceof self ? $this : $value;
 		}
 		$record = $store?->getCurrent($this->record) ?? $this->record;
-		$found = ! $record->isDeleted() && $record->has($field);
 
-		return $found ? $record->get($field) : null;
+		return ! $record->isDeleted() && $record->has($this->field) ? $record->get($this->field) : $this;
 	}
 }

@@ -130,9 +130,8 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 
 			foreach ($values as $source => $value) {
 				if ($value instanceof PlanningValueRef) {
-					$found = false;
-					$resolved = $scope->resolve($value, $found);
-					if ($found) {
+					$resolved = $scope->resolve($value);
+					if (! $resolved instanceof PlanningValueRef) {
 						$values[$source] = $runtime->getGateway()->to(
 							StorageRepresentation::class,
 							$resolved,

@@ -572,9 +572,9 @@ final class TenantScopedTest extends TestCase
 		$observed = [];
 		if ($observe) {
 			$session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use (&$observed): void {
-				$found = false;
-				$observed[] = $after->provisionalField($outcome->command->getRecord(), 'label', $found);
-				self::assertTrue($found);
+				$value = $after->resolve($outcome->command->getRecord()->ref('label'));
+				self::assertIsString($value);
+				$observed[] = $value;
 			});
 		}
 		for ($id = 1; $id <= 128; $id++) {

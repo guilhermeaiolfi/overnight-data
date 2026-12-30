@@ -13,9 +13,4 @@ trait ProvisionalValues
 	{
 		return $this->active()->provisionalKey($record);
 	}
-
-	public function provisionalField(Record $record, string $field, bool &$found = false): mixed
-	{
-		return $this->active()->provisionalField($record, $field, $found);
-	}
 }

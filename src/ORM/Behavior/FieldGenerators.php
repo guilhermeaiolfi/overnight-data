@@ -22,7 +22,6 @@ use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\Origin;
-use ON\Data\Record\RecordStore;
 use ON\Data\Record\ValueRef;
 use RuntimeException;
 
@@ -45,7 +44,7 @@ final class FieldGenerators
 	private readonly CollectionInterface $collection;
 	private ?FieldGeneratorFactory $factory = null;
 
-	public function __construct(Command $command, private readonly ConversionGateway $gateway, private readonly ?RecordStore $records = null)
+	public function __construct(Command $command, private readonly ConversionGateway $gateway)
 	{
 		$this->collection = $command->getCollection();
 		$this->when = match ($command->kind) {
@@ -81,7 +80,7 @@ final class FieldGenerators
 	}
 
 	/**
-	 * @param array<array-key, array<string, mixed>> $workingValues
+	 * @param array<array-key, array<string, mixed>|null> $workingValues
 	 * @return list<Closure>
 	 */
 	public function handlers(array $workingValues, ?FieldValues $executionValues = null): array
@@ -94,7 +93,7 @@ final class FieldGenerators
 		return $handlers;
 	}
 
-	/** @param array<array-key, array<string, mixed>> $workingValues */
+	/** @param array<array-key, array<string, mixed>|null> $workingValues */
 	private function handler(string $name, FieldInterface $field, array $workingValues, ?FieldValues $executionValues): Closure
 	{
 		return function (Command $cmd, Enrichment $scope) use ($name, $field, $workingValues, $executionValues): ?Closure {
@@ -123,7 +122,7 @@ final class FieldGenerators
 
 	/**
 	 * @param array<string, mixed> $fields
-	 * @param array<array-key, array<string, mixed>> $workingValues
+	 * @param array<array-key, array<string, mixed>|null> $workingValues
 	 * @return array<string, mixed>
 	 */
 	public function finish(Command $cmd, Attempt $attempt, array $fields, array $workingValues): array
@@ -146,7 +145,7 @@ final class FieldGenerators
 		}
 	}
 
-	/** @param array<array-key, array<string, mixed>> $workingValues */
+	/** @param array<array-key, array<string, mixed>|null> $workingValues */
 	private function apply(
 		string $name,
 		FieldInterface $field,
@@ -179,9 +178,8 @@ final class FieldGenerators
 		$references = [];
 		foreach ($current as $logical => $value) {
 			if ($value instanceof ValueRef) {
-				$found = false;
-				$resolved = $value->resolve($workingValues[$value->record->getIdentityHash()] ?? [], $found, $this->records);
-				if ($found) {
+				$resolved = $scope->resolve($value);
+				if (! $resolved instanceof ValueRef) {
 					$current[$logical] = $resolved;
 				} else {
 					unset($current[$logical]);
