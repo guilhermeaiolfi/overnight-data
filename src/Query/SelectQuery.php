@@ -63,7 +63,6 @@ use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\ComputedNode;
@@ -76,6 +75,7 @@ use ON\Data\Schema\SelectionInterface;
 use ON\Data\Schema\ValueNodeInterface;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Query\Tag\TagSet;
+use RuntimeException;
 use stdClass;
 use Throwable;
 use UnitEnum;
@@ -225,13 +225,12 @@ final class SelectQuery implements QuerySourceInterface
 	 *
 	 * @internal
 	 * @param list<scalar> $tuple
-	 * @return array{members: list<Record>, coverage: RelationCoverage}
+	 * @return array{members: list<Record>, coverage: RelationCoverage, records: iterable<Record>, slices: array}
 	 */
 	public function fetchRelationByKey(
 		string $name,
 		array $tuple,
 		?Key $ownerKey = null,
-		RecordStore $store = new RecordStore(),
 	): array {
 		$query = $this->copyForCount();
 		$relation = $query->relation($name)->separate();
@@ -257,7 +256,7 @@ final class SelectQuery implements QuerySourceInterface
 		}
 
 		$user = $query->execution?->user;
-		$fetch = static function (self $query) use ($name, $tuple, $ownerKey, $fields, $primaryKey, $user, $store): array {
+		$fetch = static function (self $query) use ($name, $tuple, $ownerKey, $fields, $primaryKey, $user): array {
 			$ref = $query->relation($name);
 			$executor = $query->executor ?? throw QueryNotExecutableException::forQuery($query);
 			if (
@@ -283,7 +282,7 @@ final class SelectQuery implements QuerySourceInterface
 				}
 			}
 
-			return LoadRuntime::loadByKey($ref, $tuple, $executor, $store);
+			return LoadRuntime::loadByKey($ref, $tuple, $executor);
 		};
 
 		if (! $query->requiresOperation()) {
@@ -935,7 +934,7 @@ final class SelectQuery implements QuerySourceInterface
 		}
 		$query = $this->fetchQuery(true);
 		$query->fetchSchema = $query->getRepresentationSchema();
-		$runtime = $query->createLoadRuntime(new RecordStore());
+		$runtime = $query->createLoadRuntime(managed: true);
 		$roots = [];
 
 		try {
@@ -1060,23 +1059,15 @@ final class SelectQuery implements QuerySourceInterface
 	/** @return list<array<string, mixed>>|list<object> */
 	private function fetchRows(self $query, bool $single): array
 	{
-		$store = $query->writableSession?->getRecordStore();
-		if ($store === null) {
-			return $this->materialize($query, $single);
-		}
-
-		return $store->atomic(fn () => $this->materialize($query, $single, $store));
-	}
-
-	private function materialize(self $query, bool $single, ?RecordStore $store = null): array
-	{
 		$session = $query->writableSession;
-		$schema = $session?->prepare($query);
-		$schema?->assertWritable();
-		$schema ??= $query->detachedSchema();
+		$schema = $session === null ? $query->detachedSchema() : $query->getRepresentationSchema();
+		if ($session !== null) {
+			$schema->assertWritable();
+			$session->assertWritable($schema);
+		}
 		$this->fetchSchema = $query->fetchSchema = $schema;
 		$leafFieldMap = $query->projectionFieldMap($schema);
-		$runtime = $query->createLoadRuntime($store, $schema);
+		$runtime = $query->createLoadRuntime($schema, $session !== null);
 
 		$roots = $session === null ? null : [];
 
@@ -1101,7 +1092,12 @@ final class SelectQuery implements QuerySourceInterface
 				: $this->mapProjection($rows, $leafFieldMap)->collection()->to($query->resultClass, $bind);
 			if ($session !== null) {
 				unset($rows, $bind, $roots);
-				$session->attach($schema, $objects, $bindings);
+				foreach ($objects as $object) {
+					if (! isset($bindings[$object])) {
+						throw new RuntimeException('Writable result requires a mapped object binding.');
+					}
+				}
+				$session->track($bindings, $runtime->getFetchedRecords(), $runtime->getSlices());
 			}
 
 			return $objects;
@@ -1158,6 +1154,9 @@ final class SelectQuery implements QuerySourceInterface
 				$representation = $child;
 			}
 
+			if (isset($bindings[$object]) && $bindings[$object] !== $representation) {
+				throw new RuntimeException('A writable object cannot represent multiple fetched occurrences.');
+			}
 			$bindings[$object] = $representation;
 		};
 	}
@@ -1257,7 +1256,7 @@ final class SelectQuery implements QuerySourceInterface
 			: null;
 	}
 
-	private function createLoadRuntime(?RecordStore $store = null, ?RepresentationSchema $schema = null): LoadRuntime
+	private function createLoadRuntime(?RepresentationSchema $schema = null, bool $managed = false): LoadRuntime
 	{
 		$resolvedSchema = $schema ?? $this->fetchSchema;
 		$this->expandStreamableSelections();
@@ -1268,7 +1267,7 @@ final class SelectQuery implements QuerySourceInterface
 			$this,
 			$executor,
 			$resolvedSchema,
-			$store,
+			$managed,
 		);
 	}
 

@@ -66,8 +66,9 @@ Use `$record->ref('fieldName')` for each referenced field, including each compon
 A `Record` holds logical field names and canonical storage values. Each present value is a finite number, string, boolean or SQL `null`. Use `has()` to distinguish an absent field from a present null. Dates are stored as strings, enums as backing values and JSON as canonical document strings. See the [mapper guide](../mapper-runtime-guide.md#database-and-record-values) for the JSON contract.
 
 - Supply PHP values to queries, session identities, manual loads and writes. Pass an existing `Key` in storage form. Direct record-store calls, resolved change sets, command hooks and `Outcome::getRows()` use storage values. Policy and field-generator contexts receive PHP values.
-- A `RecordRepresentation` holds the materialized PHP values for one selected occurrence. A `TrackedRepresentation` separately remembers the mapped DTO properties. A constructor may turn `'007'` into `'REF-007'` without producing an edit. Manual loads use the supplied confirmed row so pre-existing edits remain visible.
+- A `RecordRepresentation` holds the PHP values observed for one occurrence. Each DTO keeps its own observation even when several DTOs share a row. Manual loads use the supplied confirmed row so pre-existing edits remain visible.
 - Replace a DTO property to edit it. An unchanged property passes a strict `===` comparison without conversion. The ORM converts a replacement and writes only fields that differ strictly from their confirmed storage values. Prefer immutable objects because in-place mutation is invisible to this comparison. Database readback determines the new confirmed values.
+- Editing a [flat field from a related row](representation-schema.md#which-row-a-flat-edit-updates) targets the row that supplied the field at fetch time. The session does not follow the path again to select a different row during flush.
 
 When adopting a DTO with an explicit key, every supplied non-null key component must agree with that key, including values supplied through projection aliases. Missing components can come from the explicit key. A conflict leaves the DTO untracked and does not populate the record store.
 
@@ -261,13 +262,17 @@ Use the [relation metadata keys](../definition-extension-guide.md#relation-loade
 
 `RecordStore::atomic($operation)` returns the callback result. If the callback throws, the store restores membership, key and secondary indexes, coverage and the previous versions in the store. Versions retained by a caller keep the values they observed, even if the operation rolled back. An inner failure can be caught and retried. A successful inner operation remains subject to outer rollback.
 
-Session hydration also restores attachments on failure. Direct DTO edits and database writes remain the caller's responsibility. Flush and atomic store operations cannot overlap.
+A writable query fetches and maps its objects before the session merges their records, relation membership and attachments. Failure during mapping or tracking leaves the batch unpublished. A successful independent read inside a DTO constructor keeps its own results if the outer mapping fails.
+
+Use `Session::read($operation)` to explicitly group managed reads. The callback receives an isolated `RecordStore`. If the operation fails, the session discards all reads in that group. `RecordStore::atomic()` covers only store changes. Direct DTO edits and database writes remain the caller's responsibility. Finish the group before flushing.
 
 The store shares arrays until the first change to each collection's rows or indexes. A single `load()` or flat `adopt()` prepares the row and the attachment directly. Graph reads use an atomic scope. Run `composer bench:store` with PDO SQLite to measure first-write allocations, 10,000 sequential loads and a writable fetch into a populated session.
 
 ## Selection baselines
 
-A writable session fetch loads logical values and keys into the store before mapping, inside an atomic read. If the stored code is `'007'`, a constructor may display `'REF-007'` or a typed property may hold `7`. The record keeps `'007'` in both cases, even if the query omits the primary key. Sync compares each object with its own mapped baseline, so an unchanged object produces no update.
+A writable query uses each occurrence's selected PHP values as its edit baseline. The DTO must preserve those values and their types. For example, keep `'007'` in a string property and use `getCode()` to display `'REF-007'`. A constructor that replaces `'007'` with `'REF-007'` or a property that coerces it to `7` fails attachment. The ORM cannot infer how to convert an edit like `'REF-009'` back to `'009'`. Use a reversible field type or a writable computation for editable transformations.
+
+`$session->representations->getRepresentation($dto)` returns the current observation. After a successful edit, retrieve it again to see the new values. A retained observation keeps its original fields, sources and relation membership. Unselected defaults and adopted values remain separate from confirmed fields. Ignoring an object affects its participation in synchronization, leaving its observation intact.
 
 The store combines fields from selected sources and relation loaders by declared identity as rows arrive. Each supplied field replaces its previous value, including when the new value is null. Omitted fields keep their values. Aliases for the same field within one source row must agree. A failed fetch, mapping or attachment restores the previous values, indexes, slices and attachments.
 

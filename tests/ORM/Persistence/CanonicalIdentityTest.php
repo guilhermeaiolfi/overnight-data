@@ -67,7 +67,7 @@ final class CanonicalIdentityTest extends TestCase
 		$session = new Session($database, $items->getRegistry());
 		$dto = (object) ['itemId' => 7, 'id' => 'A'];
 		$row = $session->load($items, ['itemId' => 7, 'id' => 'A'], $dto);
-		self::assertSame(['itemId' => 7, 'id' => 'A'], $session->representations->getTracked($dto)->fieldBaseline);
+		self::assertSame(['itemId' => 7, 'id' => 'A'], $session->representations->getRepresentation($dto)->getValues());
 		$other = clone $dto;
 		$session->adopt($other, $session->defaultSchemaFor($items), $items->getKey(7));
 		self::assertSame($row, $session->representations->getRecord($other));

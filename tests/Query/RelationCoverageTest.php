@@ -107,7 +107,7 @@ final class RelationCoverageTest extends TestCase
 		self::assertSame([['title' => 'A'], ['title' => 'B']], array_map(get_object_vars(...), $objects[0]->posts));
 		self::assertSame(1, $this->session->representations->getRecord($objects[0])->get('id'));
 		self::assertSame([], $objects[2]->posts);
-		self::assertSame(RelationCoverage::Full, $this->session->representations->getTracked($objects[2])->relationBaselines['posts']['coverage']);
+		self::assertSame(RelationCoverage::Full, $this->session->representations->getRepresentation($objects[2])->getRelation('posts')->getCoverage());
 		self::assertSame([10 => 1, 20 => 1, 30 => 2, 40 => 2, 50 => 2], array_column($this->rows('posts'), 'authorId', 'id'));
 		$this->assertCoverage('posts', 'authorId', RelationCoverage::Full, 1, 2, 3);
 
@@ -142,7 +142,7 @@ final class RelationCoverageTest extends TestCase
 		$query->posts->select('title')->where($query->posts->id->eq(20));
 
 		$objects = $this->fetch($query);
-		self::assertSame(RelationCoverage::Partial, $this->session->representations->getTracked($objects[2])->relationBaselines['posts']['coverage']);
+		self::assertSame(RelationCoverage::Partial, $this->session->representations->getRepresentation($objects[2])->getRelation('posts')->getCoverage());
 
 		self::assertSame([['B'], [], []], array_map(static fn (stdClass $owner) => array_column($owner->posts, 'title'), $objects));
 		self::assertSame([20 => 1], array_column($this->rows('posts'), 'authorId', 'id'));

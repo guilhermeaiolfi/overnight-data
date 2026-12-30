@@ -12,6 +12,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\RelationCardinality;
+use ON\Data\ORM\Persistence\Session;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\FetchColumns;
@@ -27,7 +28,6 @@ use ON\Data\Query\Relation\RootLoadBranch;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -208,7 +208,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users = new SelectQuery($this->makeBasicRegistry(ExecutingLifecycleLoader::class)->getCollection('users'), $executor);
 		$users->select($users->name);
 		$users->posts->select('title')->separate();
-		$runtime = new LoadRuntime($users, $executor, $users->getRepresentationSchema(), new RecordStore());
+		$runtime = new LoadRuntime($users, $executor, $users->getRepresentationSchema(), managed: true);
 		$roots = [];
 		$rows = $runtime->fetchRows(false, $roots);
 		self::assertSame([], $roots);
@@ -607,12 +607,11 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users = new SelectQuery($registry->getCollection('users'), $executor);
 		$users->posts->select('title');
 		$users->posts->comments->select('body');
-		$store = new RecordStore();
-		$runtime = new LoadRuntime($users, $executor, $users->getRepresentationSchema(), $store);
+		$runtime = new LoadRuntime($users, $executor, $users->getRepresentationSchema(), managed: true);
 
-		$rows = $runtime->fetchAll();
-
-		self::assertCount(1, $store->query($registry->getCollection('posts'))->getAll());
+		$roots = [];
+		$rows = iterator_to_array($runtime->fetchRows(false, $roots));
+		self::assertSame($roots[0]->getRelation('posts')->getMembers()[0], $roots[1]->getRelation('posts')->getMembers()[0]);
 		self::assertSame([
 			[
 				'id' => 1,
@@ -639,10 +638,11 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$executor = new DynamicDescendantExecutor();
 		$query = new SelectQuery($registry->getCollection('users'), $executor);
 		$query->posts->select('title')->author->select('name');
-		$store = new RecordStore();
-		$runtime = new LoadRuntime($query, $executor, $query->getRepresentationSchema(), $store);
-		self::assertSame('Ana', $runtime->fetchAll()[0]['posts'][0]['author']['name']);
-		$post = $store->find($registry->getCollection('posts')->getKey(10));
+		$runtime = new LoadRuntime($query, $executor, $query->getRepresentationSchema(), managed: true);
+		$roots = [];
+		$rows = iterator_to_array($runtime->fetchRows(false, $roots));
+		self::assertSame('Ana', $rows[0]['posts'][0]['author']['name']);
+		$post = $roots[0]->getRelation('posts')->getMembers()[0];
 		self::assertSame(7, $post?->get('authorId'));
 	}
 
@@ -1004,8 +1004,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 
 		$query = new SelectQuery($registry->getCollection('posts'));
 		$query->tags->select('name');
-		$store = new RecordStore();
-		$result = LoadRuntime::loadByKey($query->tags, [1], new SelectExecutor($db), $store);
+		$result = LoadRuntime::loadByKey($query->tags, [1], new SelectExecutor($db));
 
 		self::assertSame(RelationCoverage::Full, $result['coverage']);
 		self::assertSame(['tags', 'tags'], array_map(static fn (Record $record): string => $record->collection->getName(), $result['members']));
@@ -1029,19 +1028,17 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$fTags->field('name', 'string');
 		$failingRegistry = $failingDefs->build();
 
-		$failingQuery = new SelectQuery($failingRegistry->getCollection('posts'));
-		$failingQuery->tags->select('name');
-		$rollbackStore = new RecordStore();
+		$session = new Session($db, $failingRegistry);
 
 		try {
-			LoadRuntime::loadByKey($failingQuery->tags, [1], new SelectExecutor($db), $rollbackStore);
+			$session->loadRelation($failingRegistry->getCollection('posts')->getRelation('tags'), [1]);
 			self::fail('Expected step 1 failure.');
 		} catch (RuntimeException $error) {
 			self::assertSame('step 1 failed', $error->getMessage());
 		}
 
-		self::assertSame([], $rollbackStore->query($failingRegistry->getCollection('post_tags'))->getAll());
-		self::assertSame([], $rollbackStore->query($failingRegistry->getCollection('tags'))->getAll());
+		self::assertSame([], $session->recordStore->query($failingRegistry->getCollection('post_tags'))->getAll());
+		self::assertSame([], $session->recordStore->query($failingRegistry->getCollection('tags'))->getAll());
 	}
 
 	#[TestWith([false])]

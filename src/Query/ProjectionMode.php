@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Query;
 
 use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Record\RecordStore;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\ValueNodeInterface;
@@ -17,13 +16,13 @@ enum ProjectionMode
 	case Row;
 	case Records;
 
-	public static function forQuery(SelectQuery $query, ?RecordStore $store = null): self
+	public static function forQuery(SelectQuery $query, bool $managed = false): self
 	{
 		if ($query->hasSelectedRelations()) {
 			return self::Records;
 		}
 
-		$managed = $store !== null || $query->isWritable();
+		$managed = $managed || $query->isWritable();
 		foreach ($query->getSelections() as $item) {
 			$expression = $item->getExpression();
 			if ($expression instanceof ValueNodeInterface && ! self::isSql($expression)) {

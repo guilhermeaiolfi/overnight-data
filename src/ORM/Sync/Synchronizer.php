@@ -41,7 +41,6 @@ use ON\Data\ORM\Persistence\Session;
 use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Representation\RepresentationTracker;
-use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
@@ -51,6 +50,7 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\ORM\Write\WriteIntent;
+use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
@@ -167,7 +167,7 @@ final class Synchronizer
 			foreach ($representations->participating($observations) as $dto => ['tracked' => $tracked, 'includeRelations' => $includeRelations]) {
 				$rootRecord = $this->activeRecords?->getCurrent($tracked->getRootRecord()) ?? $tracked->getRootRecord();
 				$this->submissionPhase = $dtoPhases[spl_object_id($dto)] ?? 0;
-				$captured = $this->captureProjectionScalars($dto, $tracked, $rootRecord, $this->reader->read($dto, $tracked->schema->getGroupedPaths()), $includeRelations);
+				$captured = $this->captureProjectionScalars($dto, $tracked, $rootRecord, $this->reader->read($dto, $tracked->getSchema()->getGroupedPaths()), $includeRelations);
 				$this->submissionPhase = 0;
 				$observations->recordScalars($dto, $captured);
 
@@ -178,7 +178,7 @@ final class Synchronizer
 				$this->syncObjectRelations(
 					$dto,
 					$rootRecord,
-					$tracked->schema,
+					$tracked->getSchema(),
 					$tracked,
 					$representations,
 				);
@@ -394,7 +394,7 @@ final class Synchronizer
 	 */
 	private function captureProjectionScalars(
 		object $dto,
-		TrackedRepresentation $tracked,
+		RecordRepresentation $tracked,
 		Record $rootRecord,
 		array $props,
 		bool $includeRelations,
@@ -404,12 +404,11 @@ final class Synchronizer
 			? $rootRecord->getFields()
 			: null;
 		$observedRoot = $confirmedRoot;
-		// Share the baseline array while observed values remain identical.
-		$captured = $tracked->fieldBaseline;
-		$observedCount = 0;
+		$baseline = $tracked->getValues() + $tracked->getDefaults();
+		$captured = $equivalent = [];
 
-		foreach ($tracked->schema->getSources() as $source) {
-			$targetRec = $tracked->getRecordForSourceKey($source->getPathKey());
+		foreach ($tracked->getSchema()->getSources() as $source) {
+			$targetRec = $tracked->getSource($source->getPathKey());
 			if ($targetRec === null) {
 				continue;
 			}
@@ -425,13 +424,8 @@ final class Synchronizer
 				if (! $field->isWritable() || $field->isImplicit()) {
 					continue;
 				}
-				$hasBaseline = array_key_exists($path, $tracked->fieldBaseline);
-				$unchanged = $hasBaseline && $currentValue === $tracked->fieldBaseline[$path];
-				++$observedCount;
-				if (! $unchanged) {
-					$captured[$path] = $currentValue;
-				}
-				if ($unchanged) {
+				$captured[$path] = $currentValue;
+				if (array_key_exists($path, $baseline) && $currentValue === $baseline[$path]) {
 					continue;
 				}
 
@@ -450,38 +444,36 @@ final class Synchronizer
 					$this->applyScalar($targetRec, ChangeOperation::Update, $column, $value);
 				} else {
 					foreach ($paths[$column] as $path) {
-						$tracked->fieldBaseline[$path] = $captured[$path];
+						$equivalent[$path] = $captured[$path];
 					}
 				}
 			}
 		}
 
 		// Observe and synchronize writable Computed nodes using structural baselines and changed-only assignments.
-		$observedComputed = [];
-		$representedPath = $tracked->schema->getRepresentedPath();
-		foreach ($tracked->schema->getComputedNodes() as $computed) {
+		$representedPath = $tracked->getSchema()->getRepresentedPath();
+		foreach ($tracked->getSchema()->getComputedNodes() as $computed) {
 			$path = $computed->getPath();
 			if (! array_key_exists($path, $props)) {
 				continue;
 			}
-			$observedComputed[$path] = true;
+
 			$captured[$path] = $props[$path];
-			++$observedCount;
+
 
 			if (! $computed->isWritable()) {
 				continue;
 			}
-			$baselineEntry = $tracked->computedBaseline[$path] ?? null;
-			if ($baselineEntry !== null && $captured[$path] === $baselineEntry['value']) {
+			if (array_key_exists($path, $baseline) && $captured[$path] === $baseline[$path]) {
 				continue;
 			}
 
 			$changed = false;
 			$assignments = $computed->decompose($captured[$path]);
-			$baselineDecomposed = $baselineEntry['decomposed'] ?? null;
+			$baselineDecomposed = $tracked->getOutputs()[$path] ?? null;
 			foreach ($assignments as $outputKey => $assignedValue) {
 				$outputField = $computed->getOutputs()[$outputKey];
-				$targetRec = $tracked->getRecordForSourceKey($outputField->getSourcePathKey());
+				$targetRec = $tracked->getSource($outputField->getSourcePathKey());
 				if ($targetRec === null) {
 					throw new RuntimeException(sprintf(
 						"Computed '%s' cannot write '%s.%s' because its source record is not bound.",
@@ -540,28 +532,28 @@ final class Synchronizer
 				$this->applyScalar($targetRec, ChangeOperation::Update, $column, $assignedValue);
 			}
 			if (! $changed) {
-				$tracked->computedBaseline[$path]['value'] = $captured[$path];
+				$equivalent[$path] = $captured[$path];
 			}
 		}
 
 		// Detect intentional edits to otherwise writable, unambiguously mapped unselected fields.
 		$extended = [];
-		$origin = $tracked->schema->getOrigin();
+		$origin = $tracked->getSchema()->getOrigin();
 		foreach ($props as $path => $currentValue) {
-			if (! is_string($path) || TrackedRepresentation::unselectedWritableField($tracked->schema, $path, $currentValue) === null) {
+			if (! is_string($path) || RepresentationTracker::unselectedWritableField($tracked->getSchema(), $path, $currentValue) === null) {
 				continue;
 			}
-			if (array_key_exists($path, $tracked->unselectedBaseline)
-				&& $currentValue === $tracked->unselectedBaseline[$path]) {
+			if (array_key_exists($path, $baseline)
+				&& $currentValue === $baseline[$path]) {
 				continue;
 			}
 			$fieldNode = FieldNode::bind($rootCollection, $origin, $path, $path);
 			$sourcePath = $fieldNode->getSourcePath();
-			$targetRec = $tracked->getRecordForSourceKey($fieldNode->getSourcePathKey());
+			$targetRec = $tracked->getSource($fieldNode->getSourcePathKey());
 			if ($targetRec === null) {
 				continue;
 			}
-			if ($tracked->schema->getSource($sourcePath)?->hasField($fieldNode->getFieldName()) ?? false) {
+			if ($tracked->getSchema()->getSource($sourcePath)?->hasField($fieldNode->getFieldName()) ?? false) {
 				continue;
 			}
 			$targetRec = $this->activeRecords?->getCurrent($targetRec) ?? $targetRec;
@@ -577,7 +569,7 @@ final class Synchronizer
 			if ($observedRoot !== null && $sourcePath === $representedPath) {
 				$observedRoot[$column] = $value;
 			}
-			++$observedCount;
+
 			$captured[$path] = $currentValue;
 			$extended[$path] = $fieldNode;
 			if (! $targetRec->has($column) || $targetRec->get($column) !== $value) {
@@ -595,20 +587,8 @@ final class Synchronizer
 				$this->indexLocalUniqueKeys($rootCollection, $observedRoot);
 			}
 		}
-		if ($observedCount !== count($captured)) {
-			foreach ($captured as $path => $_) {
-				if (isset($extended[$path]) || isset($observedComputed[$path])) {
-					continue;
-				}
-				$field = $tracked->schema->hasField((string) $path)
-					? $tracked->schema->getField((string) $path)
-					: null;
-				if ($field === null || ! $field->isWritable() || ! array_key_exists($path, $props)
-					|| $tracked->getRecordForField($field) === null
-				) {
-					unset($captured[$path]);
-				}
-			}
+		if ($equivalent !== []) {
+			$this->activeObservations?->recordEquivalent($dto, $equivalent);
 		}
 
 		return $captured;
@@ -630,8 +610,8 @@ final class Synchronizer
 		}
 		$obj = $item->getTargetObject();
 		if ($obj !== null && ! $item->isTrackedDtoUpdate()) {
-			$tracked = $representations->getTracked($obj);
-			if ($tracked === null || ! $tracked->ignored) {
+			$tracked = $representations->getRepresentation($obj);
+			if ($tracked === null || ! $representations->isIgnored($obj)) {
 				$this->syncObjectRelations(
 					$obj,
 					$item->getInternalRecord(),
@@ -791,7 +771,7 @@ final class Synchronizer
 		object $ownerDto,
 		Record $ownerRecord,
 		?RepresentationSchema $schema,
-		?TrackedRepresentation $tracked,
+		?RecordRepresentation $tracked,
 		RepresentationTracker $representations,
 		?array $props = null,
 	): void {
@@ -810,7 +790,7 @@ final class Synchronizer
 
 		// Pass A: relations with an existing baseline recorded on the representation.
 		if ($tracked !== null) {
-			foreach ($tracked->relationBaselines as $relProp => $meta) {
+			foreach ($tracked->getRelationBaselines() as $relProp => $meta) {
 				$relName = $meta['relationName'] ?? $relProp;
 				$handledProps[$relProp] = true;
 				$handledRelationNames[$relName] = true;
@@ -957,7 +937,7 @@ final class Synchronizer
 			if (! is_object($item)) {
 				throw new RuntimeException('Relation members must be objects.');
 			}
-			$tracked = $tracker->getTracked($item);
+			$tracked = $tracker->getRepresentation($item);
 			if ($tracked?->getOccurrence() === null) {
 				$identity = ReplacementSnapshot::memberIdentity($item, $tracker, $this->pendingObjectIntents);
 				$targetOnly[$identity instanceof Record ? $identity->getIdentity() : spl_object_id($identity)] = true;
@@ -1116,13 +1096,13 @@ final class Synchronizer
 				throw new RuntimeException('Relation member must be a tracked representation, new object, EntityRef, WriteIntent, or Record.');
 			}
 
-			$trackedItem = $representations->getTracked($item);
+			$trackedItem = $representations->getRepresentation($item);
 			if ($trackedItem !== null) {
 				$rec = $trackedItem->getRootRecord();
 				$this->assertTargetCollection($rec->collection, $relDef, $targetCol);
 				// ignore() preserves identity references, but never traverses relations or syncs the ignored object.
-				if (! $trackedItem->ignored) {
-					$this->syncObjectRelations($item, $rec, $trackedItem->schema, $trackedItem, $representations);
+				if (! $representations->isIgnored($item)) {
+					$this->syncObjectRelations($item, $rec, $trackedItem->getSchema(), $trackedItem, $representations);
 				}
 				$records[$rec->getIdentity()] = $rec;
 
@@ -1439,7 +1419,7 @@ final class Synchronizer
 			}
 		}
 		foreach ($props as $path => $value) {
-			if (is_string($path) && ! array_key_exists($path, $observed) && TrackedRepresentation::unselectedWritableField($schema, $path, $value) !== null) {
+			if (is_string($path) && ! array_key_exists($path, $observed) && RepresentationTracker::unselectedWritableField($schema, $path, $value) !== null) {
 				$observed[$path] = $value;
 			}
 		}

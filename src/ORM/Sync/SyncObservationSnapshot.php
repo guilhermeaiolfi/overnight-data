@@ -8,6 +8,7 @@ use function array_key_exists;
 use function array_values;
 use function is_array;
 use LogicException;
+use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 use WeakMap;
@@ -41,14 +42,35 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 	/** @var array<int, CreatedDto> */
 	private array $discoveredDtos = [];
 
+	/** @var WeakMap<object, array<string, mixed>> */
+	private WeakMap $equivalent;
+
 	private bool $closed = false;
 
 	public function __construct()
 	{
 		$this->explicitUpdates = new WeakMap();
+		$this->equivalent = new WeakMap();
 		$this->scalars = new WeakMap();
 		$this->relations = new WeakMap();
 		$this->extendedFields = new WeakMap();
+	}
+
+	/** @param array<string, mixed> $values */
+	public function recordEquivalent(object $dto, array $values): void
+	{
+		$this->assertOpen();
+		$this->equivalent[$dto] = $values;
+	}
+
+	public function acceptEquivalent(RepresentationTracker $tracker): void
+	{
+		foreach ($this->equivalent as $dto => $values) {
+			$view = $tracker->getRepresentation($dto);
+			if ($view !== null) {
+				$tracker->attach($dto, $view->withBindings(values: $values));
+			}
+		}
 	}
 
 	public function recordExplicitUpdate(object $dto): void

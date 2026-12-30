@@ -16,7 +16,6 @@ use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\Computed;
 use ON\Data\Schema\ObjectSelection;
@@ -123,9 +122,8 @@ final class RelationOutputProcessorTest extends TestCase
 		];
 		self::assertSame($expected, $detached);
 
-		$store = new RecordStore();
-		$managedHandler = new class ($store) implements WritableQuerySessionInterface {
-			public int $attachCalls = 0;
+		$managedHandler = new class () implements WritableQuerySessionInterface {
+			public int $trackCalls = 0;
 
 			/** @var list<array{displayName: mixed, upperName: mixed, companyName: mixed, coverage: RelationCoverage}> */
 			public array $inspected = [];
@@ -133,25 +131,17 @@ final class RelationOutputProcessorTest extends TestCase
 			/** @var list<WeakReference<object>> */
 			public array $contexts = [];
 
-			public function __construct(private readonly RecordStore $store)
+			public function assertWritable(RepresentationSchema $schema): void
 			{
 			}
 
-			public function getRecordStore(): RecordStore
+			public function track(WeakMap $bindings, iterable $records, array $slices = []): void
 			{
-				return $this->store;
-			}
-
-			public function prepare(SelectQuery $query): RepresentationSchema
-			{
-				return $query->getRepresentationSchema();
-			}
-
-			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
-			{
-				++$this->attachCalls;
-				foreach ($objects as $object) {
-					$entry = $bindings[$object];
+				++$this->trackCalls;
+				foreach ($bindings as $entry) {
+					if (! $entry->has('displayName')) {
+						continue;
+					}
 					$this->contexts[] = WeakReference::create($entry);
 					TestCase::assertInstanceOf(RecordRepresentation::class, $entry);
 					$this->inspected[] = [
@@ -164,7 +154,7 @@ final class RelationOutputProcessorTest extends TestCase
 			}
 		};
 		$managedObjects = $build()->to(stdClass::class)->writable($managedHandler)->fetchAll();
-		self::assertSame(1, $managedHandler->attachCalls);
+		self::assertSame(1, $managedHandler->trackCalls);
 		self::assertSame($expected, $this->normalizeObjects($managedObjects));
 		self::assertSame([
 			['displayName' => 'Ada', 'upperName' => 'ADA', 'companyName' => 'Acme', 'coverage' => RelationCoverage::Partial],
@@ -220,9 +210,8 @@ final class RelationOutputProcessorTest extends TestCase
 		], $detached);
 
 		// Managed
-		$store = new RecordStore();
 		$managedQuery = $build();
-		$managedRuntime = new LoadRuntime($managedQuery, $executor, $managedQuery->getRepresentationSchema(), $store);
+		$managedRuntime = new LoadRuntime($managedQuery, $executor, $managedQuery->getRepresentationSchema(), managed: true);
 		$roots = [];
 		$managedRows = iterator_to_array($managedRuntime->fetchRows(false, $roots), false);
 		self::assertSame($detached, $managedRows);
@@ -273,9 +262,8 @@ final class RelationOutputProcessorTest extends TestCase
 		self::assertSame(['Bia#1', 'Bia#2'], array_column(array_column($detached['posts'], 'reviewer'), 'tag'));
 
 		// Managed
-		$store = new RecordStore();
 		$managedQuery = $build();
-		$runtime = new LoadRuntime($managedQuery, $this->executor, $managedQuery->getRepresentationSchema(), $store);
+		$runtime = new LoadRuntime($managedQuery, $this->executor, $managedQuery->getRepresentationSchema(), managed: true);
 		$roots = [];
 		$managedRows = iterator_to_array($runtime->fetchRows(true, $roots), false);
 		self::assertSame(['Bia#1', 'Bia#2'], array_column(array_column($managedRows[0]['posts'], 'reviewer'), 'tag'));
@@ -314,7 +302,7 @@ final class RelationOutputProcessorTest extends TestCase
 			$query->select(new ObjectSelection('meta'));
 		}
 		$schema = $query->getRepresentationSchema();
-		$runtime = new LoadRuntime($query->copy(), $executor, $schema, new RecordStore());
+		$runtime = new LoadRuntime($query->copy(), $executor, $schema, managed: true);
 		$roots = [];
 		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
 		$extra = $assemble ? ['meta' => []] : [];
@@ -342,8 +330,7 @@ final class RelationOutputProcessorTest extends TestCase
 			->where($flatQuery->id->eq(1))
 			->orderBy($join->field('id')->asc());
 
-		$store = new RecordStore();
-		$runtime = new LoadRuntime($flatQuery, $this->executor, $flatQuery->getRepresentationSchema(), $store);
+		$runtime = new LoadRuntime($flatQuery, $this->executor, $flatQuery->getRepresentationSchema(), managed: true);
 		$roots = [];
 		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
 
@@ -366,29 +353,18 @@ final class RelationOutputProcessorTest extends TestCase
 			->where($assembledQuery->id->eq(1))
 			->orderBy($join2->field('id')->asc());
 
-		$assembledStore = new RecordStore();
-		$assembledHandler = new class ($assembledStore) implements WritableQuerySessionInterface {
+		$assembledHandler = new class () implements WritableQuerySessionInterface {
 			/** @var list<string> */
 			public array $titles = [];
 
-			public function __construct(private readonly RecordStore $store)
+			public function assertWritable(RepresentationSchema $schema): void
 			{
 			}
 
-			public function getRecordStore(): RecordStore
+			public function track(WeakMap $bindings, iterable $records, array $slices = []): void
 			{
-				return $this->store;
-			}
-
-			public function prepare(SelectQuery $query): RepresentationSchema
-			{
-				return $query->getRepresentationSchema();
-			}
-
-			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
-			{
-				foreach ($objects as $object) {
-					$this->titles[] = $bindings[$object]->get('postTitle');
+				foreach ($bindings as $entry) {
+					$this->titles[] = $entry->get('postTitle');
 				}
 			}
 		};
@@ -426,7 +402,6 @@ final class RelationOutputProcessorTest extends TestCase
 
 	public function testMidStreamFailureReleasesBoundExecutionContexts(): void
 	{
-		$store = new RecordStore();
 		$query = $this->query('users');
 		$counter = (object) ['calls' => 0];
 		$query->select('id', new readonly class ($counter) extends Computed {
@@ -454,7 +429,7 @@ final class RelationOutputProcessorTest extends TestCase
 			}
 		})->orderBy($query->id->asc());
 
-		$runtime = new LoadRuntime($query, $this->executor, $query->getRepresentationSchema(), $store);
+		$runtime = new LoadRuntime($query, $this->executor, $query->getRepresentationSchema(), managed: true);
 		$roots = [];
 		$ctxRef = null;
 
@@ -499,29 +474,26 @@ final class RelationOutputProcessorTest extends TestCase
 			return $query;
 		};
 
-		// Managed store-backed: constructor reverses posts, bindings still match each post DTO to its own Record.
-		$store = new RecordStore();
+		// Managed mapping: constructor reverses posts, bindings still match each post DTO to its own Record.
 		$managedTitles = [];
-		$managedHandler = new class ($store, $managedTitles) implements WritableQuerySessionInterface {
+		$managedHandler = new class ($managedTitles) implements WritableQuerySessionInterface {
 			/** @param list<string> $titles */
-			public function __construct(private readonly RecordStore $store, public array &$titles)
+			public function __construct(public array &$titles)
 			{
 			}
 
-			public function getRecordStore(): RecordStore
+			public function assertWritable(RepresentationSchema $schema): void
 			{
-				return $this->store;
 			}
 
-			public function prepare(SelectQuery $query): RepresentationSchema
+			public function track(WeakMap $bindings, iterable $records, array $slices = []): void
 			{
-				return $query->getRepresentationSchema();
-			}
-
-			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
-			{
-				foreach ($objects[0]->posts as $postDto) {
-					$this->titles[] = $bindings[$postDto]->get('title');
+				foreach ($bindings as $dto => $_) {
+					if ($dto instanceof ReorderingAuthorDto) {
+						foreach ($dto->posts as $postDto) {
+							$this->titles[] = $bindings[$postDto]->get('title');
+						}
+					}
 				}
 			}
 		};

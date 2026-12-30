@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use ArrayObject;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -13,7 +14,6 @@ use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
 use RuntimeException;
 use WeakMap;
@@ -120,15 +120,17 @@ abstract class LoadBranch
 	}
 
 	private readonly ?LoadBranch $parent;
-	private readonly RecordStore $store;
+
+	/** @var ArrayObject<int|string, Record> Keyed rows shared only by branches of this fetch. */
+	private readonly ArrayObject $byIdentity;
 
 	protected function __construct(
 		?LoadBranch $parent = null,
-		?RecordStore $store = null,
+		bool $managed = false,
 	) {
 		$this->parent = $parent;
-		$this->store = $store ?? $parent?->store ?? new RecordStore();
-		$this->managedRegistry = $store !== null ? $this->getCollection()->getRegistry() : $parent?->managedRegistry;
+		$this->byIdentity = $parent?->byIdentity ?? new ArrayObject();
+		$this->managedRegistry = $managed ? $this->getCollection()->getRegistry() : $parent?->managedRegistry;
 	}
 
 	public function getParent(): ?LoadBranch
@@ -136,9 +138,15 @@ abstract class LoadBranch
 		return $this->parent;
 	}
 
-	public function getStore(): RecordStore
+	/** @return iterable<Record> All keyed rows, including loader preloads outside the selected membership. */
+	public function getFetchedRecords(): iterable
 	{
-		return $this->store;
+		return $this->byIdentity;
+	}
+
+	protected function getCurrent(Record $record): Record
+	{
+		return $this->byIdentity[$record->getIdentity()] ?? $record;
 	}
 
 	private array $recordIndexes = [];
@@ -268,10 +276,19 @@ abstract class LoadBranch
 			}
 		}
 
-		// Keyless positions expire with the load and have no session identity.
-		return ! $collection->hasPrimaryKey() || KeyTuple::extract($collection->getPrimaryKey(), $fields) === null
-			? new Record($collection, initialFields: $fields)
-			: $this->store->ingest($collection, $fields);
+		$record = new Record($collection, initialFields: $fields);
+		if (! $record->hasKey()) {
+			return $record;
+		}
+
+		$id = $record->getIdentity();
+
+		if (isset($this->byIdentity[$id])) {
+			$record = $this->byIdentity[$id]->withValues($fields);
+		}
+		$this->byIdentity[$id] = $record;
+
+		return $record;
 	}
 
 	/** Read projection values only from this branch's scratch state. */
@@ -313,7 +330,7 @@ abstract class LoadBranch
 	 */
 	public function getRecords(): array
 	{
-		return array_map($this->store->getCurrent(...), $this->records);
+		return array_map($this->getCurrent(...), $this->records);
 	}
 
 	/**
@@ -400,7 +417,7 @@ abstract class LoadBranch
 
 		if ($indexedCount < $total) {
 			for ($i = $indexedCount; $i < $total; ++$i) {
-				$record = $this->store->getCurrent($this->records[$i]);
+				$record = $this->getCurrent($this->records[$i]);
 				$tuple = self::extractKeyTuple($fields, $record);
 
 				if ($tuple === null) {
@@ -413,7 +430,7 @@ abstract class LoadBranch
 			$this->recordIndexCounts[$indexKey] = $total;
 		}
 
-		return array_map($this->store->getCurrent(...), $this->recordIndexes[$indexKey][KeyTuple::encode($values)] ?? []);
+		return array_map($this->getCurrent(...), $this->recordIndexes[$indexKey][KeyTuple::encode($values)] ?? []);
 	}
 
 	public function getChild(string $name): RelationLoadBranch

@@ -11,9 +11,9 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\Query\Relation\RelationOutputProcessor;
 use ON\Data\Query\Relation\RootLoadBranch;
+use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
@@ -66,7 +66,7 @@ final class WritableProjectionSourcesTest extends TestCase
 			} catch (InvalidArgumentException $error) {
 				self::assertStringContainsString('Conflicting identity', $error->getMessage());
 			}
-			self::assertNull($session->representations->getTracked($dto));
+			self::assertNull($session->representations->getRepresentation($dto));
 			self::assertNull($session->recordStore->find($key));
 			$dto->title = 'would overwrite';
 			$session->flush();
@@ -107,7 +107,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		], $session);
 
 		self::assertSame(['id' => 1], $state->getRootRecord()->getFields());
-		self::assertSame('Acme', $state->getRecordForSourceKey('company')?->get('name'));
+		self::assertSame('Acme', $state->getSource('company')?->get('name'));
 		self::assertSame($object, $intent->getTargetObject());
 		self::assertNotSame($state->getRootRecord(), $intent->getInternalRecord());
 	}
@@ -127,10 +127,10 @@ final class WritableProjectionSourcesTest extends TestCase
 			'__company_id' => 5,
 		], $session);
 
-		self::assertNotNull($session->representations->getTracked($object));
-		self::assertSame($state, $session->representations->getTracked($object));
-		self::assertTrue($state->schema->hasField('id'));
-		self::assertTrue($state->schema->hasField('name'));
+		self::assertNotNull($session->representations->getRepresentation($object));
+		self::assertSame($state, $session->representations->getRepresentation($object));
+		self::assertTrue($state->getSchema()->hasField('id'));
+		self::assertTrue($state->getSchema()->hasField('name'));
 	}
 
 	public function testCreatesOneRecordPerCollection(): void
@@ -169,12 +169,12 @@ final class WritableProjectionSourcesTest extends TestCase
 			'__company_id' => 5,
 		], $session);
 
-		$idField = $state->schema->getField('id');
-		$nameField = $state->schema->getField('name');
+		$idField = $state->getSchema()->getField('id');
+		$nameField = $state->getSchema()->getField('name');
 
-		self::assertSame('users', $state->getRecordForSourceKey(implode('.', $idField->getSourcePath()))->collection->getName());
-		self::assertSame('companies', $state->getRecordForSourceKey(implode('.', $nameField->getSourcePath()))->collection->getName());
-		self::assertNotSame($state->getRecordForSourceKey(implode('.', $idField->getSourcePath())), $state->getRecordForSourceKey(implode('.', $nameField->getSourcePath())));
+		self::assertSame('users', $state->getSource(implode('.', $idField->getSourcePath()))->collection->getName());
+		self::assertSame('companies', $state->getSource(implode('.', $nameField->getSourcePath()))->collection->getName());
+		self::assertNotSame($state->getSource(implode('.', $idField->getSourcePath())), $state->getSource(implode('.', $nameField->getSourcePath())));
 	}
 
 	public function testBaselinesCaptureValuesFromBothRecords(): void
@@ -196,12 +196,12 @@ final class WritableProjectionSourcesTest extends TestCase
 
 		self::assertInstanceOf(Record::class, $userRecord);
 		self::assertInstanceOf(Record::class, $companyRecord);
-		$idField = $state->schema->getField('id');
-		$nameField = $state->schema->getField('name');
-		self::assertSame($userRecord, $state->getRecordForSourceKey(implode('.', $idField->getSourcePath())));
-		self::assertSame($companyRecord, $state->getRecordForSourceKey(implode('.', $nameField->getSourcePath())));
-		self::assertSame(1, $state->fieldBaseline['id']);
-		self::assertSame('Acme', $state->fieldBaseline['name']);
+		$idField = $state->getSchema()->getField('id');
+		$nameField = $state->getSchema()->getField('name');
+		self::assertSame($userRecord, $state->getSource(implode('.', $idField->getSourcePath())));
+		self::assertSame($companyRecord, $state->getSource(implode('.', $nameField->getSourcePath())));
+		self::assertSame(1, $state->getValues()['id']);
+		self::assertSame('Acme', $state->getValues()['name']);
 	}
 
 	public function testHiddenIdentityValuesAreReadFromAssembledRow(): void
@@ -242,7 +242,7 @@ final class WritableProjectionSourcesTest extends TestCase
 			self::assertStringContainsString('missing primary key identity', $error->getMessage());
 		}
 		self::assertNull($session->recordStore->find($users->getKey(1)));
-		self::assertNull($session->representations->getTracked($object));
+		self::assertNull($session->representations->getRepresentation($object));
 	}
 
 	public function testSourceRowValuesTakePrecedenceOverVisibleObjectProperties(): void
@@ -253,7 +253,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$schema = $this->projectionSchema($users, $companies);
 		$session = SqliteMemoryHarness::create()->database->session();
 
-		$this->attachFlatProjection($this->flatUser(99, 'Object value'), $schema, [
+		$this->attachFlatProjection($this->flatUser(99, 'Source row value'), $schema, [
 			'id' => 1,
 			'name' => 'Source row value',
 			'__company_id' => 5,
@@ -273,7 +273,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$schema->insert(new FieldNode('company_id', $users, 'company_id'));
 		$session = SqliteMemoryHarness::create()->database->session();
 
-		$object = $this->flatUser(1, 'ignored');
+		$object = $this->flatUser(1, null);
 		$object->company_id = 999;
 		$this->attachFlatProjection($object, $schema, [
 			'id' => 1,
@@ -344,9 +344,9 @@ final class WritableProjectionSourcesTest extends TestCase
 			'__company_id' => 5,
 		], $session);
 
-		self::assertNotNull($session->representations->getTracked($object));
-		self::assertSame('users', $state->getRecordForSourceKey('')->collection->getName());
-		self::assertSame('companies', $state->getRecordForSourceKey('company')->collection->getName());
+		self::assertNotNull($session->representations->getRepresentation($object));
+		self::assertSame('users', $state->getSource('')->collection->getName());
+		self::assertSame('companies', $state->getSource('company')->collection->getName());
 	}
 
 	public function testSameCollectionFlatProjectionAttachesFieldsToDistinctRecords(): void
@@ -387,13 +387,13 @@ final class WritableProjectionSourcesTest extends TestCase
 		self::assertInstanceOf(Record::class, $managerRecord);
 		self::assertNotSame($rootRecord, $managerRecord);
 
-		$nameField = $state->schema->getField('name');
-		$managerField = $state->schema->getField('managerName');
+		$nameField = $state->getSchema()->getField('name');
+		$managerField = $state->getSchema()->getField('managerName');
 
-		self::assertSame('users', $state->getRecordForSourceKey(implode('.', $nameField->getSourcePath()))->collection->getName());
-		self::assertSame('users', $state->getRecordForSourceKey(implode('.', $managerField->getSourcePath()))->collection->getName());
-		self::assertSame($rootRecord, $state->getRecordForSourceKey(implode('.', $nameField->getSourcePath())));
-		self::assertSame($managerRecord, $state->getRecordForSourceKey(implode('.', $managerField->getSourcePath())));
+		self::assertSame('users', $state->getSource(implode('.', $nameField->getSourcePath()))->collection->getName());
+		self::assertSame('users', $state->getSource(implode('.', $managerField->getSourcePath()))->collection->getName());
+		self::assertSame($rootRecord, $state->getSource(implode('.', $nameField->getSourcePath())));
+		self::assertSame($managerRecord, $state->getSource(implode('.', $managerField->getSourcePath())));
 	}
 
 	public function testGroupsFieldSchemasBySourcePathNotTerminalCollection(): void
@@ -424,10 +424,10 @@ final class WritableProjectionSourcesTest extends TestCase
 			'__manager_id' => 9,
 		], $session);
 
-		$idField = $state->schema->getField('id');
-		$managerField = $state->schema->getField('managerName');
+		$idField = $state->getSchema()->getField('id');
+		$managerField = $state->getSchema()->getField('managerName');
 
-		self::assertNotSame($state->getRecordForSourceKey(implode('.', $idField->getSourcePath())), $state->getRecordForSourceKey(implode('.', $managerField->getSourcePath())));
+		self::assertNotSame($state->getSource(implode('.', $idField->getSourcePath())), $state->getSource(implode('.', $managerField->getSourcePath())));
 		self::assertTrue($idField->isRootSource());
 		self::assertSame(['manager'], $managerField->getSourcePath());
 	}
@@ -444,7 +444,7 @@ final class WritableProjectionSourcesTest extends TestCase
 
 		$state = $this->attachFlatProjection((object) $row, $schema, $row, $session);
 		$root = $state->getRootRecord();
-		self::assertSame($root->getIdentity(), $state->getRecordForSourceKey('manager')->getIdentity());
+		self::assertSame($root->getIdentity(), $state->getSource('manager')->getIdentity());
 		self::assertSame($root->getIdentity(), $session->recordStore->find($users->getKey(2))->getIdentity());
 		self::assertSame('Ada', $session->recordStore->getCurrent($root)->get('name'));
 	}
@@ -463,7 +463,7 @@ final class WritableProjectionSourcesTest extends TestCase
 			self::assertStringContainsString("disagree on field 'name'", $exception->getMessage());
 		}
 		self::assertSame([], $session->recordStore->query($users)->getAll());
-		self::assertNull($session->representations->getTracked($object));
+		self::assertNull($session->representations->getRepresentation($object));
 
 		$object->managerName = 'Ada';
 		$session->adopt($object, $schema, 1);
@@ -489,17 +489,17 @@ final class WritableProjectionSourcesTest extends TestCase
 			self::assertStringContainsString("disagree on field 'name'", $exception->getMessage());
 		}
 
-		self::assertNull($session->representations->getTracked($parent));
-		self::assertNull($session->representations->getTracked($child));
+		self::assertNull($session->representations->getRepresentation($parent));
+		self::assertNull($session->representations->getRepresentation($child));
 		self::assertSame([], $session->recordStore->query($users)->getAll());
 
 		$child->managerName = 'Ada';
 		$session->adopt($parent, $parentSchema, 2);
 
-		self::assertNotNull($session->representations->getTracked($parent));
-		$state = $session->representations->getTracked($child);
-		self::assertInstanceOf(TrackedRepresentation::class, $state);
-		self::assertSame($state->getRootRecord(), $state->getRecordForSourceKey('manager'));
+		self::assertNotNull($session->representations->getRepresentation($parent));
+		$state = $session->representations->getRepresentation($child);
+		self::assertInstanceOf(RecordRepresentation::class, $state);
+		self::assertSame($state->getRootRecord(), $state->getSource('manager'));
 		self::assertTrue($session->flush());
 	}
 
@@ -524,8 +524,8 @@ final class WritableProjectionSourcesTest extends TestCase
 		self::assertSame([], $session->recordStore->query($users)->getAll());
 
 		$objects = $query->fetchAll();
-		self::assertNotNull($session->representations->getTracked($objects[0]));
-		self::assertNotNull($session->representations->getTracked($objects[1]));
+		self::assertNotNull($session->representations->getRepresentation($objects[0]));
+		self::assertNotNull($session->representations->getRepresentation($objects[1]));
 		self::assertCount(2, $session->recordStore->query($users)->getAll());
 		self::assertTrue($session->flush());
 	}
@@ -567,7 +567,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		self::assertNotNull($tracked);
 		self::assertSame(
 			$companyId === null ? null : ['id' => $companyId],
-			$tracked->getRecordForSourceKey('company')?->getKey()?->getValues(),
+			$tracked->getSource('company')?->getKey()?->getValues(),
 		);
 	}
 
@@ -590,7 +590,7 @@ final class WritableProjectionSourcesTest extends TestCase
 
 		self::assertFalse($shared->has('name'));
 		self::assertSame($shared, $session->representations->getRecord($dto));
-		self::assertSame('Ada', $session->representations->getTracked($dto)?->fieldBaseline['name']);
+		self::assertSame('Ada', $session->representations->getRepresentation($dto)?->getDefaults()['name']);
 		self::assertTrue($session->flush());
 	}
 
@@ -603,13 +603,13 @@ final class WritableProjectionSourcesTest extends TestCase
 		$original = $this->attachFlatProjection($user, $schema, (array) $user, $session);
 
 		try {
-			$session->recordStore->atomic(fn () => $this->attachFlatProjection($user, $schema, ['id' => 2, 'name' => 'Grace'], $session));
+			$this->attachFlatProjection($user, $schema, ['id' => 2, 'name' => 'Grace'], $session);
 			self::fail('The same object cannot represent two users.');
 		} catch (RuntimeException $error) {
 			self::assertStringContainsString('different fetched sources', $error->getMessage());
 		}
 
-		self::assertSame($original, $session->representations->getTracked($user));
+		self::assertSame($original, $session->representations->getRepresentation($user));
 		self::assertNull($session->recordStore->find($users->getKey(2)));
 	}
 
@@ -637,21 +637,21 @@ final class WritableProjectionSourcesTest extends TestCase
 		RepresentationSchema $schema,
 		array $sourceRow,
 		Session $session,
-	): TrackedRepresentation {
-		$root = new RootLoadBranch(new SelectQuery($schema->getCollection()), $session->recordStore);
+	): RecordRepresentation {
+		$root = new RootLoadBranch(new SelectQuery($schema->getCollection()), managed: true);
 		$roots = [];
 		$processor = new RelationOutputProcessor(ConversionGateway::createDefault());
 		iterator_to_array($processor->bindFlat($root, $schema, [$sourceRow], $roots));
 		$bindings = new WeakMap();
 		$bindings[$object] = $roots[0];
-		$session->attach($schema, [$object], $bindings);
-		$tracked = $session->representations->getTracked($object);
-		self::assertInstanceOf(TrackedRepresentation::class, $tracked);
+		$session->track($bindings, $root->getFetchedRecords());
+		$tracked = $session->representations->getRepresentation($object);
+		self::assertInstanceOf(RecordRepresentation::class, $tracked);
 
 		return $tracked;
 	}
 
-	private function flatUser(int $id, string $name): stdClass
+	private function flatUser(int $id, ?string $name): stdClass
 	{
 		$user = new stdClass();
 		$user->id = $id;

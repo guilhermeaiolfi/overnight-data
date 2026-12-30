@@ -9,7 +9,6 @@ use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
 use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
-use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordNavigatorInterface;
@@ -21,25 +20,6 @@ use function sprintf;
 
 final class RelationDispatcher
 {
-	/**
-	 * @param list<scalar> $ownerKeyValues
-	 * @return array{members: list<Record>, coverage: RelationCoverage}
-	 */
-	public static function loadInto(
-		RelationInterface $relation,
-		array $ownerKeyValues,
-		SelectQuery $query,
-		?Record $owner,
-		RecordStore $recordStore,
-	): array {
-		return $recordStore->atomic(static fn () => $query->fetchRelationByKey(
-			$relation->getName(),
-			$ownerKeyValues,
-			$owner?->getKey(),
-			$recordStore,
-		));
-	}
-
 	/** @return array{members: list<Record>, coverage: RelationCoverage} */
 	public static function navigate(
 		RelationInterface $relation,

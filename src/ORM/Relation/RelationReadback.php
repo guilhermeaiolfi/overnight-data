@@ -56,7 +56,7 @@ final class RelationReadback
 				continue;
 			}
 			foreach ($tracker->getProjections($owner) as $tracked) {
-				foreach ($tracked->relationBaselines as $property => $baseline) {
+				foreach ($tracked->getRelationBaselines() as $property => $baseline) {
 					if (($baseline['relationName'] ?? $property) !== $name) {
 						continue;
 					}

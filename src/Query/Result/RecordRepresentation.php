@@ -7,6 +7,7 @@ namespace ON\Data\Query\Result;
 use function array_key_exists;
 use function array_replace;
 use function count;
+use InvalidArgumentException;
 use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
@@ -26,6 +27,8 @@ final readonly class RecordRepresentation
 	 * @param array<int|string, Record> $sources
 	 * @param array<string, mixed> $values
 	 * @param array<string, RelationBinding> $relations
+	 * @param array<string, mixed> $defaults Initial properties with no loaded value.
+	 * @param array<string, array<string, mixed>> $outputs Partial computed outputs.
 	 */
 	public function __construct(
 		private RepresentationSchema $schema,
@@ -34,7 +37,78 @@ final readonly class RecordRepresentation
 		private array $sources = [],
 		private array $values = [],
 		private array $relations = [],
+		private array $defaults = [],
+		private array $outputs = [],
 	) {
+	}
+
+	/**
+	 * @param array<string, mixed> $confirmedRow
+	 * @param array<array-key, mixed> $properties
+	 */
+	public static function fromRow(RepresentationSchema $schema, Record $record, array $confirmedRow, array $properties): self
+	{
+		$key = $schema->getRepresentedSourceKey();
+		if ($confirmedRow === []) {
+			return new self($schema, $record, sources: [$key => $record]);
+		}
+
+		// A manually supplied DTO can already contain edits relative to this confirmed row.
+		$values = $fieldBindings = [];
+		foreach ($schema->getFields(public: true) as $path => $field) {
+			$fieldName = $field->getFieldName();
+			if ($field->getSourcePathKey() === $key && array_key_exists($fieldName, $confirmedRow)) {
+				$fieldBindings[$path] = $field;
+				$values[$path] = $confirmedRow[$fieldName];
+			}
+		}
+		foreach ($schema->getComputedNodes() as $computed) {
+			$inputs = [];
+			$missing = [];
+			foreach ($computed->getInputs() as $inputName => $inputField) {
+				$fieldName = $inputField->getFieldName();
+				if ($inputField->getSourcePathKey() !== $key || ! array_key_exists($fieldName, $confirmedRow)) {
+					$missing[] = $inputName;
+
+					continue;
+				}
+				$inputs[$inputName] = $confirmedRow[$fieldName];
+			}
+			$path = $computed->getPath();
+			if ($missing !== []) {
+				if ($computed->isWritable() && array_key_exists($path, $properties)) {
+					throw new InvalidArgumentException("Missing confirmed inputs for '{$path}': " . implode(', ', $missing) . '.');
+				}
+
+				continue;
+			}
+			$values[$path] = $computed->evaluate($inputs);
+		}
+
+		return new self($schema, $record, $fieldBindings, [$key => $record], $values);
+	}
+
+	public function getOccurrence(): ?Record
+	{
+		return $this->schema->getRepresentedPath() === [] ? null : $this->getSource('');
+	}
+
+	/** @return array<string, mixed> */
+	public function getDefaults(): array
+	{
+		return $this->defaults;
+	}
+
+	/** @return array<string, array<string, mixed>> */
+	public function getOutputs(): array
+	{
+		return $this->outputs;
+	}
+
+	/** @return array<string, array<string, mixed>> */
+	public function getRelationBaselines(): array
+	{
+		return array_map(static fn (RelationBinding $binding): array => $binding->getObservation(), $this->relations);
 	}
 
 	public function getSchema(): RepresentationSchema
@@ -73,6 +147,10 @@ final readonly class RecordRepresentation
 		return $this->sources[$key] ?? null;
 	}
 
+	/**
+	 * A flat field binds to the row that supplied its value. Edits target that
+	 * identity even if the relation path later leads to a different row.
+	 */
 	public function getSourceFor(string $path): ?Record
 	{
 		if (isset($this->fields[$path])) {
@@ -125,19 +203,31 @@ final readonly class RecordRepresentation
 	 * @param array<string, FieldNode> $fields
 	 * @param array<string, mixed> $values
 	 * @param array<string, RelationBinding>|null $relations
+	 * @param array<int|string, Record>|null $sources
+	 * @param array<string, mixed>|null $defaults
+	 * @param array<string, array<string, mixed>>|null $outputs
 	 */
 	public function withBindings(
 		array $fields = [],
 		array $values = [],
 		?array $relations = null,
 		?RepresentationSchema $schema = null,
+		?array $sources = null,
+		?array $defaults = null,
+		?array $outputs = null,
 	): self {
 		$nextSchema = $schema ?? $this->schema;
 		$nextFields = $fields === [] ? $this->fields : ($this->fields + $fields);
 		$nextValues = $values === [] ? $this->values : array_replace($this->values, $values);
 		$nextRelations = $relations ?? $this->relations;
+		$sources ??= $this->sources;
+		$defaults ??= $this->defaults;
+		$outputs ??= $this->outputs;
 		if (
-			$nextSchema === $this->schema
+			$sources === $this->sources
+			&& $defaults === $this->defaults
+			&& $outputs === $this->outputs
+			&& $nextSchema === $this->schema
 			&& $nextFields === $this->fields
 			&& $nextValues === $this->values
 			&& self::sameRelations($this->relations, $nextRelations)
@@ -145,7 +235,16 @@ final readonly class RecordRepresentation
 			return $this;
 		}
 
-		return new self($nextSchema, $this->rootRecord, $nextFields, $this->sources, $nextValues, $nextRelations);
+		return new self(
+			$nextSchema,
+			$sources[$nextSchema->getRepresentedSourceKey()] ?? $this->rootRecord,
+			$nextFields,
+			$sources,
+			$nextValues,
+			$nextRelations,
+			array_diff_key($defaults, $nextValues),
+			$outputs,
+		);
 	}
 
 	/**

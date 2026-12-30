@@ -26,6 +26,7 @@ use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
+use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
@@ -39,45 +40,29 @@ final readonly class RepresentationAttacher
 {
 	/** @param Closure(CollectionInterface): CollectionInterface $bindCollection */
 	public function __construct(
-		private RecordStore $records,
-		private RepresentationTracker $tracker,
+		public RecordStore $recordStore,
+		public RepresentationTracker $tracker,
 		private ConversionGateway $gateway,
 		private Closure $bindCollection,
 	) {
 	}
 
 	/**
-	 * @param list<object> $objects
 	 * @param WeakMap<object, RecordRepresentation> $bindings
 	 */
-	public function attachQuery(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
+	public function attachQuery(WeakMap $bindings): void
 	{
-		$attach = function () use ($schema, $objects, $bindings): void {
-			$reader = new PropertySnapshot($this->gateway);
-			foreach ($objects as $object) {
-				$this->attachGraph($object, $schema, $reader, $bindings);
-			}
-		};
-
-		if ($this->records->inAtomic()) {
-			$attach();
-		} else {
-			$this->records->atomic($attach);
+		$reader = new PropertySnapshot($this->gateway);
+		foreach ($bindings as $object => $entry) {
+			$this->attachGraph($object, $entry->getSchema(), $reader, $bindings);
 		}
 	}
 
 	/** Adopt an external representation by identity without confirming its values in the store. */
 	public function adopt(object $dto, RepresentationSchema $schema, ?Key $rootKey = null): void
 	{
-		$this->records->assertUnlocked();
-		$adopt = fn () => $this->attachGraph($dto, $schema, new PropertySnapshot($this->gateway), explicitRootKey: $rootKey);
-		if (count($schema->getSources()) === 1 && $schema->getRelations() === []) {
-			$adopt();
-
-			return;
-		}
-
-		$this->records->atomic($adopt);
+		$this->recordStore->assertUnlocked();
+		$this->attachGraph($dto, $schema, new PropertySnapshot($this->gateway), explicitRootKey: $rootKey);
 	}
 
 	/**
@@ -91,50 +76,11 @@ final readonly class RepresentationAttacher
 		array $confirmedRow = [],
 		?PropertySnapshot $reader = null,
 		?array $properties = null,
-	): TrackedRepresentation {
-		$key = $schema->getRepresentedSourceKey();
+	): RecordRepresentation {
 		$properties ??= ($reader ?? new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedPaths());
-		$fieldBindings = [];
-		$computedValues = [];
-		if ($confirmedRow !== []) {
-			// A manually supplied DTO can already contain edits relative to this confirmed row.
-			$publicFields = $schema->getFields(public: true);
-			$fieldBindings = $publicFields;
-			foreach ($publicFields as $path => $field) {
-				$fieldName = $field->getFieldName();
-				if ($field->getSourcePathKey() === $key && array_key_exists($fieldName, $confirmedRow)) {
-					$computedValues[$path] = $properties[$path] = $confirmedRow[$fieldName];
+		$view = RecordRepresentation::fromRow($schema, $record, $confirmedRow, $properties);
 
-					continue;
-				}
-				unset($fieldBindings[$path]);
-			}
-			foreach ($schema->getComputedNodes() as $computed) {
-				$inputs = [];
-				$missing = [];
-				foreach ($computed->getInputs() as $inputName => $inputField) {
-					$fieldName = $inputField->getFieldName();
-					if ($inputField->getSourcePathKey() !== $key || ! array_key_exists($fieldName, $confirmedRow)) {
-						$missing[] = $inputName;
-
-						continue;
-					}
-					$inputs[$inputName] = $confirmedRow[$fieldName];
-				}
-				$path = $computed->getPath();
-				if ($missing !== []) {
-					if ($computed->isWritable() && array_key_exists($path, $properties)) {
-						throw new InvalidArgumentException("Missing confirmed inputs for '{$path}': " . implode(', ', $missing) . '.');
-					}
-
-					continue;
-				}
-				$computedValues[$path] = $computed->evaluate($inputs);
-				$properties[$path] = $computedValues[$path];
-			}
-		}
-
-		return $this->tracker->prepare($dto, $schema, [$key => $record], $properties, $fieldBindings, $computedValues);
+		return $this->tracker->prepare($dto, $view, $properties);
 	}
 
 	/** @param WeakMap<object, RecordRepresentation>|null $bindings */
@@ -144,27 +90,41 @@ final readonly class RepresentationAttacher
 		PropertySnapshot $reader,
 		?WeakMap $bindings = null,
 		?Key $explicitRootKey = null,
-	): TrackedRepresentation {
-		$existing = $this->tracker->getTracked($dto);
+	): RecordRepresentation {
+		$existing = $this->tracker->getRepresentation($dto);
 		$properties = $reader->read($dto, $schema->getGroupedPaths());
-		$entry = null;
-		if ($bindings !== null) {
-			[$sources, $entry] = $this->consumeBinding($dto, $schema, $bindings, $existing);
-		} else {
-			$sources = $this->adoptedSources($schema, $properties, $explicitRootKey, $existing);
-		}
-		if ($existing !== null) {
-			return $existing;
-		}
-
-		// Register before descending so a shared or cyclic object has one baseline.
-		$fieldBindings = $entry !== null ? $entry->getFields() : $this->adoptedFieldBindings($schema, $sources);
-		$tracked = $this->tracker->prepare($dto, $schema, $sources, $properties, $fieldBindings, $entry?->getValues() ?? array_intersect_key($properties, $fieldBindings));
 		if ($bindings === null) {
-			foreach ($sources as $source) {
-				$this->records->install($source);
+			$sources = $this->adoptedSources($schema, $properties, $explicitRootKey, $existing);
+			if ($existing !== null) {
+				return $existing;
+			}
+			$fields = $this->adoptedFieldBindings($schema, $sources);
+			$root = $sources[$schema->getRepresentedSourceKey()] ?? throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no root source identity.");
+			$entry = new RecordRepresentation($schema, $root, $fields, $sources, array_intersect_key($properties, $fields));
+		} else {
+			$entry = $bindings[$dto];
+			$this->validateSources($entry, $existing);
+			if ($existing !== null) {
+				return $existing;
+			}
+			foreach ($entry->getValues() as $path => $value) {
+				$node = $schema->find($path);
+				if (($node instanceof FieldNode || $node instanceof ComputedNode) && $node->isWritable()
+					&& array_key_exists($path, $properties) && $value !== $properties[$path]) {
+					throw new RuntimeException("Writable field '{$path}' changed during mapping. Use a reversible field type or writable computation.");
+				}
 			}
 		}
+		$tracked = $this->tracker->prepare($dto, $entry, $properties);
+		if ($bindings === null) {
+			foreach ($entry->getSources() as $source) {
+				$this->recordStore->ingest($source->collection, [], $source);
+			}
+		} else {
+			// Capture defaults and partial outputs from the fetch before sharing the managed row version.
+			$tracked = $tracked->withBindings(sources: array_map($this->recordStore->getCurrent(...), $entry->getSources()));
+		}
+		// Register before descending so shared and cyclic objects keep one observation.
 		$this->tracker->attach($dto, $tracked);
 		foreach ($schema->getRelations() as $relation) {
 			$path = $relation->getPath();
@@ -192,7 +152,9 @@ final readonly class RepresentationAttacher
 					continue;
 				}
 				$memberClass ??= $item::class;
-				$members[] = $this->attachGraph($item, $childSchema, $reader, $bindings)->getRootRecord();
+				$members[] = $bindings === null
+					? $this->attachGraph($item, $childSchema, $reader)->getRootRecord()
+					: $this->recordStore->getCurrent($bindings[$item]->getRootRecord());
 			}
 
 			$coverage = $binding?->getCoverage() ?? RelationCoverage::Unknown;
@@ -215,36 +177,26 @@ final readonly class RepresentationAttacher
 		return $tracked;
 	}
 
-	/**
-	 * @param WeakMap<object, RecordRepresentation> $bindings
-	 * @return array{array<int|string, Record>, RecordRepresentation}
-	 */
-	private function consumeBinding(object $dto, RepresentationSchema $schema, WeakMap $bindings, ?TrackedRepresentation $existing): array
+	private function validateSources(RecordRepresentation $entry, ?RecordRepresentation $existing): void
 	{
-		$entry = $bindings[$dto] ?? throw new RuntimeException('Writable result requires a mapped object binding.');
-		unset($bindings[$dto]);
-
-		$sources = [];
+		$schema = $entry->getSchema();
+		if ($entry->getSource($schema->getRepresentedSourceKey()) !== $entry->getRootRecord()) {
+			throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no root source identity.");
+		}
 		foreach ($schema->getSources() as $source) {
 			$key = $source->getPathKey();
 			$record = $entry->getSource($key);
-			if ($record !== null && ($record->collection !== $source->getCollection() || ! $record->hasKey()
-				|| ! $this->records->contains($record))) {
+			if ($record !== null && ($record->collection !== $source->getCollection() || ! $this->recordStore->contains($record))) {
 				throw new RuntimeException("Writable source '{$key}' must identify a managed record of the selected collection.");
 			}
-			if ($existing !== null && $existing->getRecordForSourceKey($key)?->getIdentity() !== $record?->getIdentity()) {
+			if ($existing !== null && $existing->getSource($key)?->getIdentity() !== $record?->getIdentity()) {
 				throw new RuntimeException("A tracked object cannot represent different fetched sources for '{$schema->getCollectionName()}'.");
 			}
-			if ($record !== null) {
-				$sources[$key] = $record;
-			}
 		}
-
-		return [$sources, $entry];
 	}
 
 	/**
-	 * Constructors may reorder objects. Match each occurrence by its RecordRepresentation before consuming it.
+	 * Constructors may reorder objects. Match each occurrence by its RecordRepresentation before tracking it.
 	 *
 	 * @param array<array-key, mixed> $items
 	 * @param WeakMap<object, RecordRepresentation> $bindings
@@ -276,7 +228,7 @@ final readonly class RepresentationAttacher
 	 * @param array<array-key, mixed> $properties
 	 * @return array<int|string, Record>
 	 */
-	private function adoptedSources(RepresentationSchema $schema, array $properties, ?Key $explicitRootKey, ?TrackedRepresentation $existing): array
+	private function adoptedSources(RepresentationSchema $schema, array $properties, ?Key $explicitRootKey, ?RecordRepresentation $existing): array
 	{
 		if ($existing !== null) {
 			$root = $schema->getSource($schema->getRepresentedPath());
@@ -296,7 +248,7 @@ final readonly class RepresentationAttacher
 				}
 			}
 
-			return $existing->representation->getSources();
+			return $existing->getSources();
 		}
 
 		$records = $observations = $seen = [];
@@ -350,7 +302,7 @@ final readonly class RepresentationAttacher
 
 		$identity = $collection->getKeyFromRecord($key);
 
-		return $this->records->find($identity) ?? new Record($collection, $identity);
+		return $this->recordStore->find($identity) ?? new Record($collection, $identity);
 	}
 
 	/**
@@ -424,7 +376,7 @@ final readonly class RepresentationAttacher
 	/** Defer new adopted children with no populated PK; reject partially populated composite PKs immediately. */
 	private function deferUnidentifiedChild(object $child, RepresentationSchema $childSchema, PropertySnapshot $reader): bool
 	{
-		if ($this->tracker->getTracked($child) !== null) {
+		if ($this->tracker->getRepresentation($child) !== null) {
 			return false;
 		}
 		if ($child instanceof Record || $child instanceof EntityRef || $child instanceof WriteIntent) {

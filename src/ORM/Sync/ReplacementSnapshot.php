@@ -28,7 +28,7 @@ final class ReplacementSnapshot
 	) {
 		$this->members = new WeakMap();
 		foreach ($tracker->getProjections($owner) as $dto => $tracked) {
-			$this->capture($reader, $dto, $relation, $tracked->schema, $tracked->relationBaselines);
+			$this->capture($reader, $dto, $relation, $tracked->getSchema(), $tracked->getRelationBaselines());
 		}
 		foreach ($pending as $intent => $_) {
 			$object = $intent->getTargetObject();

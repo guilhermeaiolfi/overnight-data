@@ -130,8 +130,9 @@ For structured DTO collections, the loader assembles and maps one public root at
 ### Writable export
 
 - Call `to(...)->writable($session)` to track the exact objects returned by `fetchOne()` or `fetchAll()`. The default writer requires a mutable target.
-- A writable query loads records directly into the store returned by `WritableQuerySessionInterface::getRecordStore()`. After mapping, `attach()` receives the objects and their `RecordRepresentation` bindings.
-- The session reads the mapped properties through the same Mapper gateway used for sync. DTOs can use `MapFrom` for export and `MapTo` or a custom mapper for reads. The mapped values become [selection baselines](../orm/session.md#selection-baselines).
+- Before executing SQL, the query checks the compiled schema and calls `WritableQuerySessionInterface::assertWritable($schema)`. This lets the session reject a locked store or foreign registry even for an empty result.
+- Query assembles rows locally. After mapping succeeds, `track($bindings, $records, $slices)` receives a `WeakMap` from each DTO to its `RecordRepresentation`, the keyed records fetched in order and the membership established by each loader. An authorized preload can supply a record without a DTO. A complete `latestImage` property says nothing about whether all images were loaded. The session publishes the records, membership and attachments together.
+- The session reads mapped properties through the same Mapper gateway used for sync. Use `MapFrom` for export and `MapTo` or a custom mapper for reads. Writable properties must preserve the PHP values used as [selection baselines](../orm/session.md#selection-baselines).
 - A custom mapper that reuses a tracked instance for a different fetched source causes tracking to fail. If mapping or tracking fails, the session keeps its earlier records and attachments.
 
 ## Execution methods
