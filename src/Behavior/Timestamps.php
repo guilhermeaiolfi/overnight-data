@@ -29,7 +29,7 @@ final class Timestamps extends Behavior implements WriteBehaviorInterface
 
 	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
-		$this->registerStamps($hooks, $collection, 'created_at', 'updated_at', $this->stamps(...), $user);
+		$this->registerStamps($hooks, $collection, 'created_at', 'updated_at', $this->stamps(...), $user, $runtime->getGateway());
 	}
 
 	/** @return array<string, mixed> */

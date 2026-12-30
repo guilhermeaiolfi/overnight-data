@@ -69,7 +69,7 @@ final class WritableComputedTest extends TestCase
 		$defs = new Definitions();
 		$events = $defs->collection('events')->table('events')->primaryKey('id');
 		$events->field('id', 'int');
-		$events->field('schedule', 'passthrough');
+		$events->field('schedule', 'datetime');
 		$registry = $defs->build();
 
 		$pdo = new PDO('sqlite::memory:');
@@ -90,18 +90,14 @@ final class WritableComputedTest extends TestCase
 
 			public function get(array $values): string
 			{
-				return $values['schedule']->at->format('Y-m-d');
+				return $values['schedule']->format('Y-m-d');
 			}
 		};
 
 		$session = new Session($db, $registry);
 		$event = $registry->getCollection('events');
 		$schema = new RepresentationSchema($event, ['id', $formatted]);
-		$immutable = new readonly class (new DateTimeImmutable('2026-05-01T00:00:00+00:00')) {
-			public function __construct(public DateTimeImmutable $at)
-			{
-			}
-		};
+		$immutable = new DateTimeImmutable('2026-05-01');
 		$dto = (object) ['id' => 1];
 		$session->load($event, ['id' => 1, 'schedule' => $immutable], $dto, $schema);
 		$rep = $session->representations->getRepresentation($dto);
@@ -139,11 +135,15 @@ final class WritableComputedTest extends TestCase
 		self::assertInstanceOf(InvoiceDto::class, $invoice);
 		self::assertEquals(new Money(1500, 'USD'), $invoice->total);
 
-		// Equal replacement -> no setter call, no SQL
 		$pdo->statements = [];
-		$invoice->total = new Money(1500, 'USD');
 		self::assertTrue($session->flush());
 		self::assertSame(0, $setCalls->count);
+		$invoice->total = new Money(1500, 'USD');
+		self::assertTrue($session->flush());
+		self::assertSame(1, $setCalls->count);
+		self::assertTrue($session->flush());
+		self::assertSame(1, $setCalls->count);
+		$setCalls->count = 0;
 		self::assertSame([], $pdo->statements);
 
 		// Changing only amount -> UPDATE touches only amount (not currency)

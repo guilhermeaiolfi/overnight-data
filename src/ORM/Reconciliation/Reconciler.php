@@ -25,7 +25,7 @@ use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Sync\DiscoveredRelation;
 use ON\Data\ORM\Sync\SyncObservationInterface;
-use ON\Data\Query\Result\ConfirmedComputation;
+use ON\Data\Query\Result\MaterializedFields;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
@@ -35,7 +35,6 @@ use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\ValueNodeInterface;
 use ON\Data\Support\ServiceResolverInterface;
-use ON\Data\Support\ValueComparison;
 use function sort;
 use function spl_object_id;
 
@@ -179,6 +178,7 @@ final class Reconciler
 		$boundFields = [];
 		$boundValues = [];
 		$updates = [];
+		$values = new MaterializedFields($this->gateway);
 		foreach ($tracked->schema->getSources() as $source) {
 			$sourceKey = $source->getPathKey();
 			$record = $tracked->getRecordForSourceKey($sourceKey);
@@ -206,18 +206,18 @@ final class Reconciler
 					continue;
 				}
 
-				$confirmed = $record->get($column);
+				$confirmed = $values->get($field, $record->get($column));
 				$current = $props[$path] ?? null;
-				if (! $present || ! ValueComparison::equals($current, $confirmed)) {
+				if (! $present || $current !== $confirmed) {
 					if ($evidence->hasScalar($dto, $path)) {
-						$lateEdit = $present && ! ValueComparison::equals($current, $evidence->scalar($dto, $path));
+						$lateEdit = $present && $current !== $evidence->scalar($dto, $path);
 					} elseif ($evidence->observedScalars($dto)) {
 						// Field was absent during sync capture and assigned afterwards.
 						$lateEdit = $present;
 					} else {
 						$lateEdit = $present
 							&& array_key_exists($path, $tracked->fieldBaseline)
-							&& ! ValueComparison::equals($current, $tracked->fieldBaseline[$path]);
+							&& $current !== $tracked->fieldBaseline[$path];
 					}
 					if ($lateEdit) {
 						$issues[] = new ReconciliationIssue(
@@ -234,6 +234,7 @@ final class Reconciler
 				$tracked->fieldBaseline[$path] = $confirmed;
 				if ($field->isPublic()) {
 					$boundFields[$path] = $field;
+					$boundValues[$path] = $confirmed;
 				}
 			}
 		}
@@ -263,7 +264,7 @@ final class Reconciler
 
 					break;
 				}
-				$inputs[$inputName] = $inputRecord->get($fieldName);
+				$inputs[$inputName] = $values->get($inputField, $inputRecord->get($fieldName));
 			}
 			if (! $anyPublished && $computed->isWritable()) {
 				foreach ($computed->getOutputs() as $outputField) {
@@ -285,7 +286,7 @@ final class Reconciler
 					$observed = $evidence->scalar($dto, $path);
 					$present = array_key_exists($path, $props);
 					$current = $props[$path] ?? null;
-					if ($present && ! ValueComparison::equals($current, $observed)) {
+					if ($present && $current !== $observed) {
 						$issues[] = new ReconciliationIssue(
 							$dto,
 							$path,
@@ -299,7 +300,7 @@ final class Reconciler
 					foreach ($computed->getOutputs() as $outputKey => $outputField) {
 						$outputRecord = $tracked->getRecordForSourceKey($outputField->getSourcePathKey());
 						if ($outputRecord !== null && $outputRecord->has($outputField->getFieldName())) {
-							$nextDecomposed[$outputKey] = $outputRecord->get($outputField->getFieldName());
+							$nextDecomposed[$outputKey] = $values->get($outputField, $outputRecord->get($outputField->getFieldName()));
 						}
 					}
 					$tracked->computedBaseline[$path] = [
@@ -311,8 +312,7 @@ final class Reconciler
 				continue;
 			}
 
-			$boundValues[$path] = new ConfirmedComputation($computed, $inputs);
-			$confirmed = $boundValues[$path]->value();
+			$confirmed = $boundValues[$path] = $computed->evaluate($inputs);
 
 			$present = array_key_exists($path, $props);
 			if (! $present && ! $reader->isUninitialized($dto, $path)) {
@@ -322,14 +322,14 @@ final class Reconciler
 			}
 
 			$current = $props[$path] ?? null;
-			if (! $present || ! ValueComparison::equals($current, $confirmed)) {
+			if (! $present || $current !== $confirmed) {
 				if ($evidence->hasScalar($dto, $path)) {
-					$lateEdit = $present && ! ValueComparison::equals($current, $evidence->scalar($dto, $path));
+					$lateEdit = $present && $current !== $evidence->scalar($dto, $path);
 				} elseif ($evidence->observedScalars($dto)) {
 					$lateEdit = $present;
 				} else {
 					$baseline = $tracked->computedBaseline[$path]['value'] ?? null;
-					$lateEdit = $present && isset($tracked->computedBaseline[$path]) && ! ValueComparison::equals($current, $baseline);
+					$lateEdit = $present && isset($tracked->computedBaseline[$path]) && $current !== $baseline;
 				}
 				if ($lateEdit) {
 					$issues[] = new ReconciliationIssue(

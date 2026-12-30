@@ -9,6 +9,7 @@ use LogicException;
 use ON\Data\Key;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
+use ON\Data\Record\Record;
 use function sprintf;
 use UnexpectedValueException;
 
@@ -56,7 +57,16 @@ final readonly class Outcome
 				$effectiveCount,
 			));
 		}
-		$this->rows = $rows;
+		$confirmed = [];
+		foreach ($rows as $row) {
+			$fields = [];
+			foreach ($row as $field => $value) {
+				Record::assertValue($field, $value);
+				$fields[$field] = $value;
+			}
+			$confirmed[] = $fields;
+		}
+		$this->rows = $confirmed;
 	}
 
 	/** @return list<array<string, mixed>> */

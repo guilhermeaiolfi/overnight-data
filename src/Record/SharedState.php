@@ -7,7 +7,6 @@ namespace ON\Data\Record;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
-use ON\Data\Support\ValueComparison;
 
 /**
  * Immutable snapshot of a Record's shared confirmed state (fields, key and deletion flag).
@@ -41,12 +40,12 @@ final readonly class SharedState
 		return array_key_exists($field, $this->fields);
 	}
 
-	public function get(string $field): mixed
+	public function get(string $field): int|float|string|bool|null
 	{
 		return $this->fields[$field];
 	}
 
-	/** @return array<string, mixed> */
+	/** @return array<string, scalar|null> */
 	public function getFields(): array
 	{
 		return $this->fields;
@@ -59,7 +58,7 @@ final readonly class SharedState
 
 	/**
 	 * @param list<string> $fields
-	 * @return list<int|string>|null
+	 * @return list<scalar>|null
 	 */
 	public function getScalarTuple(array $fields): ?array
 	{
@@ -73,10 +72,11 @@ final readonly class SharedState
 		$changed = false;
 		$identity = $this->key?->getValues() ?? [];
 		foreach ($values as $field => $value) {
+			Record::assertValue($field, $value);
 			if (isset($identity[$field]) && $identity[$field] !== $value) {
 				throw new LogicException("Record already has a different confirmed Key on '{$collection->getName()}'.");
 			}
-			if (! $this->has($field) || ! ValueComparison::equals($this->fields[$field], $value)) {
+			if (! $this->has($field) || $this->fields[$field] !== $value) {
 				$next[$field] = $value;
 				$changed = true;
 			}
@@ -98,7 +98,7 @@ final readonly class SharedState
 
 	public function withKey(Key $key): self
 	{
-		Record::assertSupportedKey($key);
+
 		if ($this->key !== null) {
 			if (! $this->key->equals($key)) {
 				throw new LogicException("Record already has a different confirmed Key on '{$key->getCollection()->getName()}'.");

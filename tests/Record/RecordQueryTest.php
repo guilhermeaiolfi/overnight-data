@@ -136,7 +136,7 @@ final class RecordQueryTest extends TestCase
 			static fn () => $query->where('owner'),
 			static fn () => $query->where(['owner' => 7], 7),
 			static fn () => $query->where([]),
-			static fn () => $query->where('owner', true),
+			static fn () => $query->where('owner', []),
 			static fn () => $query->where('note', null),
 			static fn () => $query->where('missing', 1),
 			static fn () => $query->where('owner', 7)->where('owner', 8),

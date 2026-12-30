@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Execution;
 
 use DateTimeImmutable;
-use DateTimeZone;
+use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\FieldInterface;
@@ -42,15 +42,15 @@ final class ValueOwnershipTest extends TestCase
 		$items = $registry->getCollection('items');
 		$store = new RecordStore();
 
-		$record = $store->ingest($items, ['id' => 1, 'code' => 'a', 'payload' => ['step' => 1]]);
+		$record = $store->ingest($items, ['id' => 1, 'code' => 'a', 'payload' => '{"step":1}']);
 		$fields = $record->getFields();
-		$fields['payload']['step'] = 999;
-		self::assertSame(['step' => 1], $record->get('payload'));
+		$fields['payload'] = '{"step":999}';
+		self::assertSame('{"step":1}', $record->get('payload'));
 
 		try {
 			$store->atomic(static function () use ($store, $items, $record): void {
-				$store->ingest($items, ['id' => 1, 'code' => 'b', 'payload' => ['step' => 2]]);
-				self::assertSame(['step' => 2], $record->get('payload'));
+				$store->ingest($items, ['id' => 1, 'code' => 'b', 'payload' => '{"step":2}']);
+				self::assertSame('{"step":2}', $record->get('payload'));
 
 				throw new RuntimeException('abort');
 			});
@@ -59,7 +59,7 @@ final class ValueOwnershipTest extends TestCase
 		}
 
 		self::assertSame('a', $record->get('code'));
-		self::assertSame(['step' => 1], $record->get('payload'));
+		self::assertSame('{"step":1}', $record->get('payload'));
 		self::assertSame([$record], $store->query($items)->where('code', 'a')->getAll());
 	}
 
@@ -80,6 +80,24 @@ final class ValueOwnershipTest extends TestCase
 		$record->confirmKey($collection->getKey(['tenantId' => 2, 'userId' => 10]));
 	}
 
+	public function testOnlyFiniteScalarsAndNullCanEnterConfirmedState(): void
+	{
+		$record = new Record($this->basicRegistry()->getCollection('items'));
+		$record->confirmValues(['payload' => null]);
+		self::assertTrue($record->has('payload'));
+		self::assertNull($record->get('payload'));
+		foreach ([[], new stdClass(), INF, -INF, NAN] as $invalid) {
+			try {
+				$record->confirmValues(['id' => 1, 'payload' => $invalid]);
+				self::fail('Invalid record value accepted.');
+			} catch (InvalidArgumentException $error) {
+				self::assertStringContainsString('payload', $error->getMessage());
+			}
+			self::assertFalse($record->has('id'));
+			self::assertSame(['payload' => null], $record->getFields());
+		}
+	}
+
 	public function testStructuralNoOpIngestPreservesSharedStateInstance(): void
 	{
 		$registry = $this->basicRegistry();
@@ -88,16 +106,16 @@ final class ValueOwnershipTest extends TestCase
 		$record = new Record($items);
 		$record->confirmValues([
 			'id' => 1,
-			'at' => new DateTimeImmutable('2026-06-01T10:00:00Z'),
-			'payload' => ['k' => [1, 2]],
-			'price' => new OwnershipMoney(500, 'BRL'),
+			'at' => '2026-06-01 10:00:00',
+			'payload' => '{"k":[1,2]}',
+			'price' => 'BRL:500',
 		]);
 		$before = $record->getSharedState();
 
 		$candidate = $record->prepareValues([
-			'at' => new DateTimeImmutable('2026-06-01T10:00:00Z'),
-			'payload' => ['k' => [1, 2]],
-			'price' => new OwnershipMoney(500, 'BRL'),
+			'at' => '2026-06-01 10:00:00',
+			'payload' => '{"k":[1,2]}',
+			'price' => 'BRL:500',
 		]);
 
 		self::assertSame($before, $candidate);
@@ -110,9 +128,9 @@ final class ValueOwnershipTest extends TestCase
 		$store = new RecordStore();
 		$store->ingest($items, [
 			'id' => 1,
-			'at' => new DateTimeImmutable('2026-06-01T10:00:00', new DateTimeZone('UTC')),
-			'price' => new OwnershipMoney(500, 'BRL'),
-			'payload' => ['n' => 1],
+			'at' => '2026-06-01 10:00:00',
+			'price' => 'BRL:500',
+			'payload' => '{"n":1}',
 		]);
 
 		$store->lock();
@@ -120,14 +138,14 @@ final class ValueOwnershipTest extends TestCase
 		try {
 			$matched = $store->ingest($items, [
 				'id' => 1,
-				'at' => new DateTimeImmutable('2026-06-01T10:00:00', new DateTimeZone('UTC')),
-				'price' => new OwnershipMoney(500, 'BRL'),
-				'payload' => ['n' => 1],
+				'at' => '2026-06-01 10:00:00',
+				'price' => 'BRL:500',
+				'payload' => '{"n":1}',
 			]);
 			self::assertSame(1, $matched->getKey()->getValue());
 
 			try {
-				$store->ingest($items, ['id' => 1, 'payload' => ['n' => '1']]);
+				$store->ingest($items, ['id' => 1, 'payload' => '{"n":"1"}']);
 				self::fail('Expected type mismatch in locked ingest() to throw LogicException.');
 			} catch (LogicException $error) {
 				self::assertStringContainsString('locked', $error->getMessage());
@@ -213,9 +231,9 @@ final class ValueOwnershipTest extends TestCase
 
 		$session = new Session($db, $registry, gateway: $gateway);
 		$session->on(CommandHook::Enrich, static function (Command $cmd): void {
-			$cmd->requireSame('placedAt', new DateTimeImmutable('2026-06-01 12:00:00'));
-			$cmd->requireSame('total', new OwnershipMoney(100, 'BRL'));
-			$cmd->requireSame('meta', ['n' => 1]);
+			$cmd->requireSame('placedAt', '2026-06-01 12:00:00');
+			$cmd->requireSame('total', 'BRL:100');
+			$cmd->requireSame('meta', '{"n":1}');
 		});
 		$session->create([
 			'id' => 1,
@@ -227,7 +245,7 @@ final class ValueOwnershipTest extends TestCase
 
 		$failingSession = new Session($db, $registry, gateway: $gateway);
 		$failingSession->on(CommandHook::Enrich, static function (Command $cmd): void {
-			$cmd->requireSame('meta', ['n' => '1']);
+			$cmd->requireSame('meta', '{"n":"1"}');
 		});
 		$failingSession->update(['meta' => ['n' => 1]], $orders)->identity(1);
 
@@ -271,7 +289,7 @@ final class ValueOwnershipTest extends TestCase
 		$flatStar = $session->query($usersCol)->to(stdClass::class);
 		$row = $flatStar->fetchOne(1);
 		self::assertInstanceOf(stdClass::class, $row);
-		self::assertSame(['theme' => 'dark', 'flags' => [1, 2]], $row->preferences);
+		self::assertSame(['flags' => [1, 2], 'theme' => 'dark'], $row->preferences);
 		self::assertNull($flatStar->getFetchSchema());
 
 		$flatExplicit = $session->query($usersCol);
@@ -279,7 +297,7 @@ final class ValueOwnershipTest extends TestCase
 		$iterated = iterator_to_array($flatExplicit->iterate(), false);
 		self::assertCount(1, $iterated);
 		self::assertInstanceOf(stdClass::class, $iterated[0]);
-		self::assertSame(['theme' => 'dark', 'flags' => [1, 2]], $iterated[0]->preferences);
+		self::assertSame(['flags' => [1, 2], 'theme' => 'dark'], $iterated[0]->preferences);
 		self::assertNull($flatExplicit->getFetchSchema());
 
 		$grouped = $session->query($usersCol);
@@ -287,14 +305,14 @@ final class ValueOwnershipTest extends TestCase
 		$user = $grouped->to(stdClass::class)->writable($session)->fetchOne(1);
 		self::assertInstanceOf(stdClass::class, $user->details);
 		self::assertSame('Ada', $user->details->name);
-		self::assertSame(['theme' => 'dark', 'flags' => [1, 2]], $user->details->json);
+		self::assertSame(['flags' => [1, 2], 'theme' => 'dark'], $user->details->json);
 
 		$promoted = $session->query($usersCol)->to(stdClass::class);
 		$profileRef = $promoted->relation('profile')->visible(false);
 		$profileRef->relation('company')->load();
 		$withPromoted = $promoted->fetchOne(1);
 		self::assertInstanceOf(stdClass::class, $withPromoted);
-		self::assertSame(['theme' => 'dark', 'flags' => [1, 2]], $withPromoted->preferences);
+		self::assertSame(['flags' => [1, 2], 'theme' => 'dark'], $withPromoted->preferences);
 		self::assertObjectNotHasProperty('profile', $withPromoted);
 		self::assertInstanceOf(stdClass::class, $withPromoted->company);
 		self::assertSame(['region' => 'BR'], $withPromoted->company->config);

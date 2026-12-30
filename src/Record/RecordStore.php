@@ -16,7 +16,6 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Key;
-use ON\Data\Support\ValueComparison;
 use RuntimeException;
 use function sort;
 use const SORT_NUMERIC;
@@ -73,7 +72,6 @@ final class RecordStore implements RecordIndexInterface
 
 	public function find(Key $key): ?Record
 	{
-		Record::assertSupportedKey($key);
 		$collection = $key->getCollection();
 		if (! $collection->hasPrimaryKey()) {
 			return null;
@@ -287,7 +285,6 @@ final class RecordStore implements RecordIndexInterface
 	/** Return or create the canonical Record for a confirmed Key. */
 	public function identify(Key $key): Record
 	{
-		Record::assertSupportedKey($key);
 		if ($this->locked) {
 			$record = $this->find($key);
 			if ($record !== null) {
@@ -336,7 +333,7 @@ final class RecordStore implements RecordIndexInterface
 				throw new LogicException('Cannot attach a new row while RecordStore is locked.');
 			}
 			foreach ($confirmedFields as $field => $value) {
-				if (! $record->has($field) || ! ValueComparison::equals($record->get($field), $value)) {
+				if (! $record->has($field) || $record->get($field) !== $value) {
 					throw new LogicException('Only confirmed values already in RecordStore can be attached while it is locked.');
 				}
 			}

@@ -15,6 +15,7 @@ use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Database\Query\Write\PersistenceCommand;
 use RuntimeException;
@@ -94,7 +95,7 @@ final class Auditable extends Behavior implements WriteBehaviorInterface
 						ChangeOperation::Update => 'update',
 						ChangeOperation::Delete => 'delete',
 					};
-					$this->append($collection, $identity, $action, $user, $runtime);
+					$this->append($collection, FieldValues::toPhp($collection, $identity, $runtime->getGateway()), $action, $user, $runtime);
 				} catch (Throwable $error) {
 					if (! $optional) {
 						throw $error;
@@ -143,7 +144,7 @@ final class Auditable extends Behavior implements WriteBehaviorInterface
 			$columns[$field->getName()] = $value;
 		}
 		$storage = new StorageValues($runtime->getGateway());
-		$result = $runtime->database()->execute(PersistenceCommand::insert($log->getTable(), $storage->encode($log, $columns)));
+		$result = $runtime->database()->execute(PersistenceCommand::insert($log->getTable(), $storage->encode($log, FieldValues::fromPhp($log, $columns, $runtime->getGateway()))));
 		if ($result->affectedRows !== 1) {
 			throw new RuntimeException(sprintf("Audit insert on '%s' must write exactly one row.", $log->getName()));
 		}

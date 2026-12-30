@@ -1107,7 +1107,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$owners->field('code', 'int')->nullable(true);
 		$owners->field('tenant', 'int')->nullable(true);
 		$owners->field('slug', 'string')->nullable(true);
-		$owners->field('meta', 'mixed')->nullable(true);
+		$owners->field('meta', 'json')->nullable(true);
 		$owners->relation('custom', SharedPostsRelation::class)->collection('items')
 			->metadata('query.loader', ReferencesProbeLoader::class);
 		$items = $defs->collection('items')->primaryKey('id');
@@ -1118,7 +1118,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 			public function fetchAll(SelectQuery $query): array
 			{
 				return StubQueryRowProjector::projectAll($query, [
-					['id' => 1, 'code' => 10, 'tenant' => 1, 'slug' => 'a', 'meta' => ['nested']],
+					['id' => 1, 'code' => 10, 'tenant' => 1, 'slug' => 'a', 'meta' => '["nested"]'],
 					['id' => 2, 'code' => null, 'tenant' => 1, 'slug' => null, 'meta' => null],
 					['id' => 3, 'code' => 10, 'tenant' => 2, 'slug' => 'b', 'meta' => null],
 					['id' => 4, 'code' => 20, 'tenant' => 1, 'slug' => 'a', 'meta' => null],
@@ -1148,7 +1148,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 			['tenant' => 2, 'slug' => 'b'],
 		], LifecycleEvents::$referenceSnapshots['composite']);
 		self::assertInstanceOf(LoadRuntimeException::class, LifecycleEvents::$referenceSnapshots['missing']);
-		self::assertInstanceOf(LoadRuntimeException::class, LifecycleEvents::$referenceSnapshots['nonScalar']);
+		self::assertSame(['["nested"]'], LifecycleEvents::$referenceSnapshots['json']);
 	}
 
 	#[TestWith([false])]
@@ -2523,11 +2523,7 @@ final class ReferencesProbeLoader implements LoaderInterface
 				LifecycleEvents::$referenceSnapshots['missing'] = $error;
 			}
 
-			try {
-				$load->getReferences(['meta']);
-			} catch (LoadRuntimeException $error) {
-				LifecycleEvents::$referenceSnapshots['nonScalar'] = $error;
-			}
+			LifecycleEvents::$referenceSnapshots['json'] = $load->getReferences(['meta']);
 
 			return [];
 		};

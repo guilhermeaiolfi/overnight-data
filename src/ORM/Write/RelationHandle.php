@@ -12,7 +12,7 @@ use ON\Data\Record\Record;
 /**
  * Fluent relation handle returned by $session->relation($owner, 'posts').
  * Does not expose Record or ChangeSet; accepts EntityRef, WriteIntent (including pre-PK),
- * tracked DTOs, or direct keys (int|string|array|Key).
+ * tracked DTOs, or direct keys (int|string|float|bool|array|Key).
  */
 final readonly class RelationHandle
 {
@@ -23,23 +23,23 @@ final readonly class RelationHandle
 	) {
 	}
 
-	/** @param object|int|string|array<string, mixed> ...$targets */
-	public function attach(object|int|string|array ...$targets): self
+	/** @param object|int|string|float|bool|array<string, mixed> ...$targets */
+	public function attach(object|int|string|float|bool|array ...$targets): self
 	{
 		$this->session->attachAll($this->owner, $this->relation, array_values($targets));
 
 		return $this;
 	}
 
-	/** @param object|int|string|array<string, mixed> ...$targets */
-	public function detach(object|int|string|array ...$targets): self
+	/** @param object|int|string|float|bool|array<string, mixed> ...$targets */
+	public function detach(object|int|string|float|bool|array ...$targets): self
 	{
 		$this->session->detachAll($this->owner, $this->relation, array_values($targets));
 
 		return $this;
 	}
 
-	/** @param list<object|int|string|array<string, mixed>> $targets */
+	/** @param list<object|int|string|float|bool|array<string, mixed>> $targets */
 	public function replace(array $targets): self
 	{
 		$this->session->replace($this->owner, $this->relation, $targets);
@@ -51,9 +51,9 @@ final readonly class RelationHandle
 	 * Semantic shortcut for singular relations (BelongsTo): sets the relation target.
 	 * Rejects to-many relations (use attach/replace).
 	 *
-	 * @param object|int|string|array<string, mixed> $target
+	 * @param object|int|string|float|bool|array<string, mixed> $target
 	 */
-	public function set(object|int|string|array $target): self
+	public function set(object|int|string|float|bool|array $target): self
 	{
 		$this->session->setSingularRelation($this->owner, $this->relation, $target);
 

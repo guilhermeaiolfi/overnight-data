@@ -9,6 +9,7 @@ use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
+use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\Query\Relation\RelationOutputProcessor;
@@ -639,7 +640,7 @@ final class WritableProjectionSourcesTest extends TestCase
 	): TrackedRepresentation {
 		$root = new RootLoadBranch(new SelectQuery($schema->getCollection()), $session->recordStore);
 		$roots = [];
-		$processor = new RelationOutputProcessor();
+		$processor = new RelationOutputProcessor(ConversionGateway::createDefault());
 		iterator_to_array($processor->bindFlat($root, $schema, [$sourceRow], $roots));
 		$bindings = new WeakMap();
 		$bindings[$object] = $roots[0];

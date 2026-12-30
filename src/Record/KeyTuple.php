@@ -22,14 +22,14 @@ final class KeyTuple
 	/**
 	 * @param list<string> $fields
 	 * @param array<string, mixed> $values
-	 * @return list<int|string>|null
+	 * @return list<scalar>|null
 	 */
 	public static function extract(array $fields, array $values): ?array
 	{
 		$tuple = [];
 		foreach ($fields as $field) {
 			$value = $values[$field] ?? null;
-			if (! is_int($value) && ! is_string($value)) {
+			if (! is_scalar($value)) {
 				return null;
 			}
 			$tuple[] = $value;
@@ -49,7 +49,7 @@ final class KeyTuple
 		return match (true) {
 			is_int($value) => 'i:' . $value,
 			is_string($value) => 's:' . strlen($value) . ':' . $value,
-			is_float($value) => 'f:' . serialize($value),
+			is_float($value) => 'f:' . serialize($value === -0.0 ? 0.0 : $value),
 			is_bool($value) => 'b:' . ($value ? '1' : '0'),
 		};
 	}

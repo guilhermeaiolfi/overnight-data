@@ -5,16 +5,25 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Execution;
 
 use DateTimeImmutable;
+use ON\Data\Database\DatabaseRepresentation;
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Field\Generator\GenerationContext;
+use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\FieldTypeCodecInterface;
 use ON\Data\Mapper\FieldTypeInterface;
+use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
+use ON\Data\Operation\OperationContext;
+use ON\Data\ORM\Behavior\DependentFieldGeneratorInterface;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
+use ON\Data\Policy\AbstractPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
@@ -34,7 +43,7 @@ use UnexpectedValueException;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class WriteConversionTest extends TestCase
 {
-	public function testInsertAndUpdateKeepPhpValuesOutsideSqlExecution(): void
+	public function testInsertAndUpdateKeepDatabaseScalarsThroughReadback(): void
 	{
 		$pdo = new PDO('sqlite::memory:');
 		$database = Database::fromPdo($pdo);
@@ -69,25 +78,25 @@ final class WriteConversionTest extends TestCase
 		);
 		$record = $session->recordStore->find($articles->getKey(['id' => 1]));
 		self::assertNotNull($record);
-		self::assertSame($firstDate, $record->get('publishedAt'));
-		self::assertSame($firstMeta, $record->get('meta'));
-		self::assertEquals(new DateTimeImmutable('2026-08-17 12:30:00'), $record->get('createdAt'));
+		self::assertSame('2026-06-18 13:45:12', $record->get('publishedAt'));
+		self::assertSame('{"tags":["php"]}', $record->get('meta'));
+		self::assertSame('2026-08-17 12:30:00', $record->get('createdAt'));
 		self::assertInstanceOf(Outcome::class, $outcomes[0]);
-		self::assertSame($firstDate, $outcomes[0]->getRows()[0]['publishedAt']);
-		self::assertSame($firstMeta, $outcomes[0]->getRows()[0]['meta']);
+		self::assertSame('2026-06-18 13:45:12', $outcomes[0]->getRows()[0]['publishedAt']);
+		self::assertSame('{"tags":["php"]}', $outcomes[0]->getRows()[0]['meta']);
 		self::assertSame($record->get('createdAt'), $outcomes[0]->getRows()[0]['createdAt']);
 
 		$projection = $session->query($articles)->to(ArticleProjection::class)->writable($session)->fetchOne(1);
 		self::assertInstanceOf(ArticleProjection::class, $projection);
 		self::assertEquals($firstDate, $projection->publishedAt);
 		self::assertSame($firstMeta, $projection->meta);
-		self::assertEquals($record->get('createdAt'), $projection->createdAt);
+		self::assertEquals(new DateTimeImmutable('2026-08-17 12:30:00'), $projection->createdAt);
 
 		$nextDate = new DateTimeImmutable('2026-07-15 09:30:00');
 		$nextMeta = ['tags' => ['sqlite']];
-		$session->on(CommandHook::BeforeExecute, static function (Command $command) use ($nextDate, $nextMeta): void {
-			self::assertSame($nextDate, $command->values->getAll()['publishedAt']);
-			self::assertSame($nextMeta, $command->values->getAll()['meta']);
+		$session->on(CommandHook::BeforeExecute, static function (Command $command): void {
+			self::assertSame('2026-07-15 09:30:00', $command->values->getAll()['publishedAt']);
+			self::assertSame('{"tags":["sqlite"]}', $command->values->getAll()['meta']);
 		});
 		$projection->publishedAt = $nextDate;
 		$projection->meta = $nextMeta;
@@ -96,10 +105,10 @@ final class WriteConversionTest extends TestCase
 			['published_at' => '2026-07-15 09:30:00', 'metadata' => '{"tags":["sqlite"]}'],
 			$database->fetchOne('SELECT published_at, metadata FROM articles WHERE id = 1')
 		);
-		self::assertSame($nextDate, $record->get('publishedAt'));
-		self::assertSame($nextMeta, $record->get('meta'));
+		self::assertSame('2026-07-15 09:30:00', $record->get('publishedAt'));
+		self::assertSame('{"tags":["sqlite"]}', $record->get('meta'));
 		self::assertInstanceOf(Outcome::class, $outcomes[1]);
-		self::assertInstanceOf(DateTimeImmutable::class, $outcomes[1]->getRows()[0]['createdAt']);
+		self::assertSame('2026-08-17 12:30:00', $outcomes[1]->getRows()[0]['createdAt']);
 
 		$writes = $database->fetchOne('SELECT total_changes() AS writes');
 		self::assertTrue($session->flush());
@@ -107,7 +116,7 @@ final class WriteConversionTest extends TestCase
 		self::assertCount(2, $outcomes);
 	}
 
-	public function testDatabaseGeneratedValueIsAvailableToACommandReferenceInPhp(): void
+	public function testDatabaseGeneratedValueIsAvailableToACommandReference(): void
 	{
 		$pdo = new PDO('sqlite::memory:');
 		$database = Database::fromPdo($pdo);
@@ -126,7 +135,7 @@ final class WriteConversionTest extends TestCase
 		$copy = $session->create(['id' => 2, 'publishedAt' => $original->ref('publishedAt')], $articles)->getInternalRecord();
 
 		self::assertTrue($session->flush());
-		self::assertEquals(new DateTimeImmutable('2026-08-17 12:30:00'), $original->get('publishedAt'));
+		self::assertSame('2026-08-17 12:30:00', $original->get('publishedAt'));
 		self::assertEquals($original->get('publishedAt'), $copy->get('publishedAt'));
 		self::assertSame(
 			['published_at' => '2026-08-17 12:30:00'],
@@ -153,7 +162,7 @@ final class WriteConversionTest extends TestCase
 		$session->update(['publishedAt' => $date], $articles)->identity(1);
 		self::assertTrue($session->flush());
 		self::assertEquals(
-			new DateTimeImmutable('2026-07-15 00:00:00'),
+			'2026-07-15 00:00:00',
 			$session->recordStore->find($articles->getKey(['id' => 1]))?->get('publishedAt'),
 		);
 	}
@@ -186,6 +195,13 @@ final class WriteConversionTest extends TestCase
 		$projection = $session->query($articles)->to(stdClass::class)->writable($session)->fetchOne('a1');
 		self::assertInstanceOf(stdClass::class, $projection);
 		self::assertSame('DRAFT', $projection->title);
+		$representation = $session->representations->getRepresentation($projection);
+		$key = $representation->getRootRecord()->getKey();
+		self::assertSame('db:a1', $key->getValue());
+		self::assertSame('db:DRAFT', $session->recordStore->find($key)->get('title'));
+		self::assertSame('a1', $representation->get('id'));
+		self::assertSame('a1', $session->query($articles)->fetchOne($key)['id']);
+		self::assertSame($key, $session->identify($articles, 'a1')->getKey());
 		$filter = $session->query($articles);
 		$filter->where($filter->field('title')->eq('DRAFT'));
 		$session->bulk($filter)->update(['title' => 'PUBLISHED']);
@@ -199,7 +215,73 @@ final class WriteConversionTest extends TestCase
 		);
 	}
 
-	public function testRelationWriteMatchesAndPublishesUsingConvertedKeys(): void
+	public function testPolicyAndDependentGeneratorUsePhpInputsWithStorageKeys(): void
+	{
+		$database = Database::sqliteMemory();
+		$database->sql('CREATE TABLE articles (id TEXT PRIMARY KEY, title TEXT, summary TEXT)');
+		$database->sql("INSERT INTO articles VALUES ('db:a1', 'db:draft', NULL)");
+		$definitions = new Definitions();
+		$articles = $definitions->collection('articles')->primaryKey('id')->policy(ArticlePolicy::class);
+		$articles->field('id', 'articleCode');
+		$articles->field('title', 'articleCode');
+		$articles->field('summary', 'articleCode')->generator(ArticleSummary::class, null, When::UPDATE);
+		$registry = $definitions->build();
+		$articles = $registry->getCollection('articles');
+		$gateway = ConversionGateway::createDefault();
+		$gateway->getMapperManager()->register(ArticleCodeFieldType::class);
+		$session = DataRuntime::fromDatabase($database, $gateway)->forUser('editor')->session($registry);
+		$key = $articles->getKey('db:a1');
+		$dto = $session->query($articles)->to(stdClass::class)->writable($session)->fetchOne($key);
+		self::assertInstanceOf(stdClass::class, $dto);
+		$dto->title = 'published';
+		self::assertTrue($session->flush());
+		self::assertSame('draft to published', $dto->summary);
+		self::assertSame('db:draft to published', $session->recordStore->find($key)->get('summary'));
+		self::assertSame(['summary' => 'db:draft to published'], $database->fetchOne('SELECT summary FROM articles'));
+	}
+
+	public function testDatabaseCodecOverridesStorageForRowsKeysAndRetry(): void
+	{
+		$database = Database::sqliteMemory();
+		$database->sql('CREATE TABLE articles (id TEXT PRIMARY KEY, title TEXT)');
+		$definitions = new Definitions();
+		$articles = $definitions->collection('articles')->primaryKey('id');
+		$articles->field('id', 'articleCode');
+		$articles->field('title', 'articleCode');
+		$registry = $definitions->build();
+		$articles = $registry->getCollection('articles');
+		$gateway = ConversionGateway::createDefault();
+		$gateway->getMapperManager()->register(ArticleCodeFieldType::class);
+		$gateway->getMapperManager()->register(ArticleStorageCodec::class);
+		$gateway->getMapperManager()->register(ArticleDatabaseCodec::class);
+		$session = new Session($database, $registry, gateway: $gateway);
+		$session->create(['id' => 'a1', 'title' => 'draft'], $articles);
+		self::assertTrue($session->flush());
+		self::assertSame(['id' => 'sql:a1', 'title' => 'sql:draft'], $database->fetchOne('SELECT * FROM articles'));
+		$key = $articles->getKey('stored:a1');
+		$record = $session->recordStore->find($key);
+		self::assertNotNull($record);
+		self::assertSame('stored:draft', $record->get('title'));
+		self::assertSame('a1', $session->query($articles)->fetchOne($key)['id']);
+		$dto = $session->query($articles)->to(stdClass::class)->writable($session)->fetchOne('a1');
+		self::assertInstanceOf(stdClass::class, $dto);
+		self::assertSame('draft', $dto->title);
+		$dto->title = 'published';
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame('stored:draft', $record->get('title'));
+		self::assertSame('published', $dto->title);
+		self::assertTrue($session->flush());
+		self::assertSame('stored:published', $record->get('title'));
+		self::assertSame(['title' => 'sql:published'], $database->fetchOne('SELECT title FROM articles'));
+		$session->on(CommandHook::BeforeExecute, static function (): void {
+			self::fail('The retried edit was already committed.');
+		});
+		self::assertTrue($session->flush());
+	}
+
+	#[TestWith(['db:'])]
+	#[TestWith(['sql:'])]
+	public function testRelationWriteMatchesAndPublishesUsingConvertedKeys(string $prefix): void
 	{
 		$pdo = new PDO('sqlite::memory:');
 		$database = Database::fromPdo($pdo);
@@ -213,6 +295,9 @@ final class WriteConversionTest extends TestCase
 		$articles = $registry->getCollection('articles');
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()->register(ArticleCodeFieldType::class);
+		if ($prefix === 'sql:') {
+			$gateway->getMapperManager()->register(ArticleDatabaseCodec::class);
+		}
 		$session = new Session($database, $registry, gateway: $gateway);
 		$owner = $session->create(['id' => 'a1'], $articles);
 		$child = $session->create(['id' => 'a2', 'parent' => 'a1'], $articles);
@@ -222,15 +307,15 @@ final class WriteConversionTest extends TestCase
 
 		$session->relation($owner, 'children')->detach($child);
 		self::assertTrue($session->flush());
-		self::assertSame([['id' => 'db:a1'], ['id' => 'db:a3'], ['id' => 'db:a4']], $database->fetchAll('SELECT id FROM articles ORDER BY id'));
-		self::assertNull($session->recordStore->find($articles->getKey(['id' => 'a2'])));
+		self::assertSame([['id' => $prefix . 'a1'], ['id' => $prefix . 'a3'], ['id' => $prefix . 'a4']], $database->fetchAll('SELECT id FROM articles ORDER BY id'));
+		self::assertNull($session->recordStore->find($articles->getKey(['id' => 'db:a2'])));
 
-		self::assertNotNull($session->recordStore->find($articles->getKey(['id' => 'a3'])));
+		self::assertNotNull($session->recordStore->find($articles->getKey(['id' => 'db:a3'])));
 		$session->relation($owner, 'children')->replace([]);
 		self::assertTrue($session->flush());
-		self::assertSame([['id' => 'db:a1'], ['id' => 'db:a4']], $database->fetchAll('SELECT id FROM articles ORDER BY id'));
-		self::assertNull($session->recordStore->find($articles->getKey(['id' => 'a3'])));
-		self::assertNotNull($session->recordStore->find($articles->getKey(['id' => 'a4'])));
+		self::assertSame([['id' => $prefix . 'a1'], ['id' => $prefix . 'a4']], $database->fetchAll('SELECT id FROM articles ORDER BY id'));
+		self::assertNull($session->recordStore->find($articles->getKey(['id' => 'db:a3'])));
+		self::assertNotNull($session->recordStore->find($articles->getKey(['id' => 'db:a4'])));
 	}
 
 	/** @return array{Database, Registry, ConversionGateway} */
@@ -296,7 +381,7 @@ final class WriteConversionTest extends TestCase
 			[['article' => 'db:a1', 'tag' => 'db:t1', 'note' => 'kept intact']],
 			$database->fetchAll('SELECT article, tag, note FROM article_tags')
 		);
-		self::assertNull($session->recordStore->find($pivot->getKey(['article' => 'a1', 'tag' => 't2'])));
+		self::assertNull($session->recordStore->find($pivot->getKey(['article' => 'db:a1', 'tag' => 'db:t2'])));
 
 		$fresh = new Session($database, $registry, gateway: $gateway);
 		$fresh->relation($fresh->identify($registry->getCollection('articles'), 'a1'), 'tags')->detach('t1');
@@ -321,8 +406,8 @@ final class WriteConversionTest extends TestCase
 			['tag' => 'db:t1', 'note' => 'kept'],
 			['tag' => 'db:t3', 'note' => 'after'],
 		], $database->fetchAll('SELECT tag, note FROM article_tags ORDER BY tag'));
-		self::assertNull($session->recordStore->find($pivot->getKey(['article' => 'a1', 'tag' => 't2'])));
-		self::assertSame('after', $session->recordStore->find($pivot->getKey(['article' => 'a1', 'tag' => 't3']))?->get('note'));
+		self::assertNull($session->recordStore->find($pivot->getKey(['article' => 'db:a1', 'tag' => 'db:t2'])));
+		self::assertSame('after', $session->recordStore->find($pivot->getKey(['article' => 'db:a1', 'tag' => 'db:t3']))?->get('note'));
 	}
 }
 
@@ -358,5 +443,70 @@ final class ArticleCodeFieldType implements FieldTypeInterface
 		}
 
 		return 'db:' . $value;
+	}
+}
+
+class ArticleStorageCodec implements FieldTypeCodecInterface
+{
+	protected const PREFIX = 'stored:';
+
+	public static function getFieldType(): string
+	{
+		return ArticleCodeFieldType::class;
+	}
+
+	public static function getRepresentation(): string
+	{
+		return StorageRepresentation::class;
+	}
+
+	public static function toPhp(mixed $value, LeafNodeResolutionInterface $field): string
+	{
+		if (! is_string($value) || ! str_starts_with($value, static::PREFIX)) {
+			throw new UnexpectedValueException('Unexpected code format.');
+		}
+
+		return substr($value, strlen(static::PREFIX));
+	}
+
+	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): string
+	{
+		return static::PREFIX . $value;
+	}
+}
+
+final class ArticleDatabaseCodec extends ArticleStorageCodec
+{
+	protected const PREFIX = 'sql:';
+
+	public static function getRepresentation(): string
+	{
+		return DatabaseRepresentation::class;
+	}
+}
+
+final class ArticlePolicy extends AbstractPolicy
+{
+	public function get(OperationContext $context): bool
+	{
+		return $context->key?->getValue() === 'a1';
+	}
+
+	public function update(OperationContext $context): bool
+	{
+		return $this->get($context) && $context->data['title'] === 'published';
+	}
+}
+
+final class ArticleSummary implements DependentFieldGeneratorInterface
+{
+	public function dependencies(): array
+	{
+		return ['title'];
+	}
+
+	public function generate(GenerationContext $context): string
+	{
+		return $context->originalValues['title'] . ' to ' . $context->values['title'];
 	}
 }

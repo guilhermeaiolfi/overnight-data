@@ -46,13 +46,15 @@ For PHP computed values, extend `abstract readonly class ON\Data\Schema\Computed
 
 When calling `Session::load()` with a DTO that already contains a writable computed value, supply every input in that confirmed row. An incomplete row fails atomically, even if the session has seen the missing field before. Use `adopt()` to establish a baseline from the DTO itself. A grouped writable computation can supply an update identity just like a top-level one.
 
-To make a computed value writable, define a public `set(mixed $value): array` method on the concrete `Computed` subclass returning logical field assignments (and optionally override `outputs()`, which defaults to `array_values($this->inputs())`). `set()` presence and signature are validated once at compilation time. During `Session::flush()`, ORM compares values strictly via `ValueComparison::equals()` (reassign properties to edit; in-place mutation is not tracked), invokes `set()` for changed computed properties so stale values never clobber sibling field edits, emits changed-only logical assignments, validates declared outputs, writability, write permissions, and conflicts before storage conversion, and publishes confirmed values after commit while preserving late local edits.
+To make a computed value writable, define a public `set(mixed $value): array` method on the concrete `Computed` subclass returning logical field assignments (and optionally override `outputs()`, which defaults to `array_values($this->inputs())`). `set()` presence and signature are validated once at compilation time. The schema exposes bound PHP assignments. ORM checks for conflicting aliases before converting them and validates declared outputs, writability and permissions.
+
+During `Session::flush()`, an untouched computed property skips `set()`. Replacing an object with a distinct instance calls the pure setter once, even if both objects describe the same value. Only outputs whose canonical storage values differ from their confirmed fields produce SQL. This also lets a setter observe a timezone change at the same instant. After commit the session preserves edits made while a write was in progress.
 
 On attachment with unconfirmed output fields (for example, adoption), the ORM calls `set()` once to remember the initial assignments. With confirmed outputs, an untouched value needs no setter call.
 
 Prefer immutable computed values and inputs (scalars, `null`, `UnitEnum`, arrays, `DateTimeImmutable`, or `readonly` value objects); in-place mutation of mutable objects is not tracked. Detached reads need no baseline.
 
-Keep `get()` pure and return immutable values. Each `RecordRepresentation::get()` evaluates the getter using that occurrence's confirmed inputs, without querying the database.
+Keep `get()` pure and return immutable values. Each occurrence materializes its selected PHP fields and evaluates the getter once during construction. Repeated `RecordRepresentation::get()` calls read that materialized value. Independent occurrences can share a record while keeping separate PHP objects.
 
 ```php
 final readonly class Total extends Computed

@@ -177,13 +177,13 @@ final class FetchMapping
 	/**
 	 * Planned per-branch scalar work, avoiding per-row node classification.
 	 *
-	 * @var array<int, array{fields: list<FieldNode>, expressions: list<ExpressionNode>, computed: list<ComputedNode>, hasComputed: bool}>
+	 * @var array<int, array{fields: list<FieldNode>, expressions: list<ExpressionNode>, computed: list<ComputedNode>}>
 	 */
 	private array $branchPlans = [];
 
 	/**
 	 * @internal
-	 * @return array{fields: list<FieldNode>, expressions: list<ExpressionNode>, computed: list<ComputedNode>, hasComputed: bool}
+	 * @return array{fields: list<FieldNode>, expressions: list<ExpressionNode>, computed: list<ComputedNode>}
 	 */
 	public function getBranchPlan(LoadBranch $branch): array
 	{
@@ -191,42 +191,7 @@ final class FetchMapping
 			'fields' => [],
 			'expressions' => [],
 			'computed' => [],
-			'hasComputed' => false,
 		];
-	}
-
-	/** @internal Whether this branch or any fixed descendant branch evaluates a ComputedNode. */
-	public function branchHasComputed(LoadBranch $branch): bool
-	{
-		return $this->branchPlans[spl_object_id($branch)]['hasComputed'] ?? false;
-	}
-
-	/**
-	 * Propagate computed-node presence from child branches to ancestors once after planning.
-	 *
-	 * @internal
-	 * @param list<RelationLoadBranch> $relationBranches Ordered shallowest-first.
-	 */
-	public function finalizeComputedFlags(array $relationBranches): void
-	{
-		for ($i = count($relationBranches) - 1; $i >= 0; --$i) {
-			$branch = $relationBranches[$i];
-			if (! $this->branchHasComputed($branch)) {
-				continue;
-			}
-			$parent = $branch->getFirst()->getParent();
-			$parentId = spl_object_id($parent);
-			if (isset($this->branchPlans[$parentId])) {
-				$this->branchPlans[$parentId]['hasComputed'] = true;
-			} else {
-				$this->branchPlans[$parentId] = [
-					'fields' => [],
-					'expressions' => [],
-					'computed' => [],
-					'hasComputed' => true,
-				];
-			}
-		}
 	}
 
 	public function planBranch(
@@ -290,7 +255,6 @@ final class FetchMapping
 			'fields' => $fields,
 			'expressions' => $expressions,
 			'computed' => $computed,
-			'hasComputed' => $computed !== [],
 		];
 	}
 

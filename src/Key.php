@@ -44,13 +44,13 @@ final readonly class Key implements Stringable, JsonSerializable
 			}
 
 			$value = $values[$fieldName];
-			if (! is_string($value) && ! is_int($value) && ! is_float($value) && ! is_bool($value)) {
+			if (! is_scalar($value) || (is_float($value) && ! is_finite($value))) {
 				throw new InvalidPrimaryKeyException(
 					sprintf("Primary key field '%s' for collection '%s' must be a scalar string|int|float|bool.", $fieldName, $collection->getName())
 				);
 			}
 
-			$canonicalValues[$fieldName] = $value;
+			$canonicalValues[$fieldName] = $value === -0.0 ? 0.0 : $value;
 		}
 
 		foreach (array_keys($values) as $fieldName) {
@@ -113,7 +113,7 @@ final readonly class Key implements Stringable, JsonSerializable
 	/**
 	 * Build equality conditions for this key's fields.
 	 *
-	 * Uses logical field names and canonical PHP values by default. Pass $translate
+	 * Uses logical field names and canonical database scalars by default. Pass $translate
 	 * at the database boundary to map logical values to physical column => storage value.
 	 *
 	 * @param ?callable(CollectionInterface, array<string, string|int|float|bool>): array<string, mixed> $translate

@@ -71,7 +71,7 @@ final class SoftDeletes extends Behavior implements WriteBehaviorInterface
 
 	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
-		$strategy = new SoftDeletesBehavior(clock: $this->clock->now(...), hardDeletePermission: SoftDeletePermission::ForceDelete);
+		$strategy = new SoftDeletesBehavior(clock: $this->clock->now(...), hardDeletePermission: SoftDeletePermission::ForceDelete, gateway: $runtime->getGateway());
 		$strategy->register($hooks);
 
 		$column = 'deleted_at';

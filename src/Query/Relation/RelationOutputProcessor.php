@@ -4,8 +4,15 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
+use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Mapper\Representation\StorageRepresentation;
+use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\Query\Exception\LoadRuntimeException;
-use ON\Data\Query\Result\ConfirmedComputation;
+use ON\Data\Query\Expression\AliasedExpression;
+use ON\Data\Query\Expression\FieldRef;
+use ON\Data\Query\Expression\SourceFieldExpression;
+use ON\Data\Query\Result\MaterializedFields;
 use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Record\KeyTuple;
@@ -16,7 +23,6 @@ use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RepresentationNodeInterface;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\ValueNodeInterface;
-use ON\Data\Support\ValueComparison;
 use RuntimeException;
 use Throwable;
 
@@ -35,14 +41,9 @@ final class RelationOutputProcessor
 	/** @var array<int, array<int, array{array<int|string, Record>, array<string, true>}>> Branch and target to resolved shared sources and omitted field paths. */
 	private array $sharedSources = [];
 
-	/** @var array<int, array<int, RecordRepresentation>> Branch and record to cached non-occurrence representation. */
-	private array $representations = [];
-
-	/** @var array<int, array<string, mixed>> Shared non-occurrence child cache (representationId => array). */
-	private array $materialized = [];
-
-	/** @var array<int, true> Representation IDs eligible for repeat materialization caching. */
-	private array $cacheableRepresentations = [];
+	public function __construct(private readonly ConversionGateway $gateway)
+	{
+	}
 
 	/**
 	 * Build representations for flat managed rows that skipped relation assembly
@@ -58,9 +59,13 @@ final class RelationOutputProcessor
 
 		try {
 			foreach ($rows as $row) {
-				[$sources, $computed, $bindings] = self::extractFlat($schema, $row);
+				[$sources, $computed, $bindings] = $this->extractFlat($schema, $row);
 				$records = self::resolveSources($root, $schema, $sources);
 				$record = $records[$representedKey];
+				$values = new MaterializedFields($this->gateway);
+				foreach ($bindings as $path => $field) {
+					$computed[$path] = $values->get($field, $row[$path]);
+				}
 				$representation = new RecordRepresentation($schema, $record, $bindings, $records, $computed);
 				$roots[] = $representation;
 
@@ -116,11 +121,17 @@ final class RelationOutputProcessor
 
 			throw $failure;
 		} finally {
-			$this->sharedSources = $this->representations = $this->materialized = $this->cacheableRepresentations = [];
+			$this->sharedSources = [];
 			if ($release) {
 				$root->releaseSelections();
 			}
 		}
+	}
+
+	/** @internal A dynamic target can occur under multiple owners. */
+	public function project(RootLoadBranch $root, Record $record): array
+	{
+		return $this->materialize($this->buildRepresentation($root, $record, projectScalars: true));
 	}
 
 	/**
@@ -130,12 +141,6 @@ final class RelationOutputProcessor
 	 */
 	private function materialize(RecordRepresentation $representation): array
 	{
-		$repId = spl_object_id($representation);
-		$cacheable = isset($this->cacheableRepresentations[$repId]);
-		if ($cacheable && isset($this->materialized[$repId])) {
-			return $this->materialized[$repId];
-		}
-
 		$public = self::materializeValues($representation->getSchema()->getNodes(), $representation);
 
 		foreach ($representation->getRelations() as $name => $binding) {
@@ -155,10 +160,6 @@ final class RelationOutputProcessor
 				$items[] = $this->materialize($child);
 			}
 			$public[$name] = $items;
-		}
-
-		if ($cacheable) {
-			$this->materialized[$repId] = $public;
 		}
 
 		return $public;
@@ -196,15 +197,6 @@ final class RelationOutputProcessor
 		?array $occurrence = null,
 		?array $rowFields = null,
 	): RecordRepresentation {
-		$branchId = spl_object_id($branch);
-		$recordId = spl_object_id($record);
-		$computes = $branch->getFetchMapping()->branchHasComputed($branch);
-		$cacheable = $rowFields === null && ! $computes && $occurrence === null && $branch instanceof RelationLoadBranch;
-
-		if ($cacheable && isset($this->representations[$branchId][$recordId])) {
-			return $this->representations[$branchId][$recordId];
-		}
-
 		$schema = $branch->getRepresentationSchema();
 		[$fieldBindings, $sources, $computed] = $this->bindScalars($branch, $record, $projectScalars, $occurrence, $rowFields);
 		$rootKey = $schema->getRepresentedSourceKey();
@@ -212,7 +204,7 @@ final class RelationOutputProcessor
 			// A repeated root shares its record, but each flat result owns its selection.
 			foreach ($fieldBindings as $path => $field) {
 				if ($field->getSourcePathKey() === $rootKey && ! array_key_exists($field->getFieldName(), $rowFields)) {
-					unset($fieldBindings[$path]);
+					unset($fieldBindings[$path], $computed[$path]);
 				}
 			}
 		}
@@ -247,13 +239,8 @@ final class RelationOutputProcessor
 		}
 
 		$rootRecord = $sources[$rootKey] ?? $record;
-		$representation = new RecordRepresentation($schema, $rootRecord, $fieldBindings, $sources, $computed, $relations);
-		if ($cacheable) {
-			$this->representations[$branchId][$recordId] = $representation;
-			$this->cacheableRepresentations[spl_object_id($representation)] = true;
-		}
 
-		return $representation;
+		return new RecordRepresentation($schema, $rootRecord, $fieldBindings, $sources, $computed, $relations);
 	}
 
 	/** @param ChildValue $value */
@@ -343,6 +330,7 @@ final class RelationOutputProcessor
 		$sources = $shared === null ? $links : $links + $shared;
 
 		$fieldBindings = $managed ? [] : ($projectScalars ? $schema->getFields(public: true) : []);
+		$values = new MaterializedFields($this->gateway);
 		$rawValues = [];
 		$computed = [];
 		if ($managed && $shared === null) {
@@ -386,7 +374,7 @@ final class RelationOutputProcessor
 			}
 			if (! $managed && $visible) {
 				unset($fieldBindings[$path]);
-				$computed[$path] = $value;
+				$computed[$path] = $values->get($node, $value);
 			}
 		}
 
@@ -394,13 +382,11 @@ final class RelationOutputProcessor
 			foreach ($plan['expressions'] as $node) {
 				$path = $node->getPath();
 				if ($occurrence !== null && array_key_exists($path, $occurrence['expressions'])) {
-					$computed[$path] = $occurrence['expressions'][$path];
-
+					$value = $occurrence['expressions'][$path];
+				} elseif (! $mapping->readValue($branch, $record, $sources, $node, $value)) {
 					continue;
 				}
-				if ($mapping->readValue($branch, $record, $sources, $node, $value)) {
-					$computed[$path] = $value;
-				}
+				$computed[$path] = $this->expression($node->getExpression(), $value);
 			}
 
 			if ($managed && $shared === null && $plan['computed'] !== []) {
@@ -412,14 +398,12 @@ final class RelationOutputProcessor
 					if (! $mapping->readInput($branch, $record, $sources, $rowFields, $representedKey, $inputField, $inputValue)) {
 						throw LoadRuntimeException::missingRecordField($inputName);
 					}
-					$inputs[$inputName] = $inputValue;
+					$inputs[$inputName] = $values->get($inputField, $inputValue);
 					if ($managed && $shared === null && $inputField->getSelectionPath()) {
 						self::capture($rawValues, $inputField, $inputValue);
 					}
 				}
-				$computed[$node->getPath()] = $managed
-					? new ConfirmedComputation($node, $inputs)
-					: $node->evaluate($inputs);
+				$computed[$node->getPath()] = $node->evaluate($inputs);
 			}
 		}
 
@@ -438,6 +422,11 @@ final class RelationOutputProcessor
 					unset($fieldBindings[$path]);
 				}
 			}
+		}
+
+		foreach ($fieldBindings as $path => $node) {
+			$source = $sources[$node->getSourcePathKey()] ?? null;
+			$computed[$path] = $values->get($node, $source?->get($node->getFieldName()));
 		}
 
 		/** @var array<int|string, Record> $sources */
@@ -509,7 +498,7 @@ final class RelationOutputProcessor
 	 * @param array<string, mixed> $row
 	 * @return array{array<int|string, array<string, mixed>>, array<string, mixed>, array<string, FieldNode>}
 	 */
-	private static function extractFlat(RepresentationSchema $schema, array $row): array
+	private function extractFlat(RepresentationSchema $schema, array $row): array
 	{
 		$sources = [];
 		$bindings = $schema->getFields(public: true);
@@ -528,11 +517,26 @@ final class RelationOutputProcessor
 		foreach ($schema->getExpressions() as $expression) {
 			$path = $expression->getPath();
 			if (array_key_exists($path, $row)) {
-				$computed[$path] = $row[$path];
+				$computed[$path] = $this->expression($expression->getExpression(), $row[$path]);
 			}
 		}
 
 		return [$sources, $computed, $bindings];
+	}
+
+	private function expression(object $expression, mixed $value): mixed
+	{
+		if ($expression instanceof AliasedExpression) {
+			$expression = $expression->getExpression();
+		}
+		$field = $expression instanceof FieldRef || $expression instanceof SourceFieldExpression ? $expression->getField() : null;
+
+		return $field === null ? $value : $this->gateway->to(
+			StorageRepresentation::class,
+			$value,
+			PhpRepresentation::class,
+			LeafNodeResolution::fromField($field),
+		);
 	}
 
 	/** @internal Keep a single value even when several output paths select the same field. */
@@ -542,7 +546,7 @@ final class RelationOutputProcessor
 		$name = $field->getFieldName();
 		if (isset($sources[$key]) && array_key_exists($name, $sources[$key])) {
 			$previous = $sources[$key][$name];
-			if (! ValueComparison::equals($previous, $value)) {
+			if ($previous !== $value) {
 				throw new RuntimeException("Projection aliases disagree on field '{$name}' of '{$field->getCollectionName()}'.");
 			}
 		}

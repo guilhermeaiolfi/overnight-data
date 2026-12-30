@@ -16,7 +16,7 @@ use OutOfBoundsException;
  * Immutable projection view for one occurrence of a {@see Record}.
  *
  * Holds observed field bindings (structurally shared with {@see RepresentationSchema::getFields()}
- * on complete rows), source records by path key, SQL expressions / confirmed computations, and
+ * on complete rows), source records by path key, materialized PHP fields, expressions, computations, and
  * occurrence-specific relation slices without mutating or attaching WeakMaps to {@see Record}.
  */
 final readonly class RecordRepresentation
@@ -49,13 +49,6 @@ final readonly class RecordRepresentation
 
 	public function has(string $path): bool
 	{
-		if (isset($this->fields[$path])) {
-			$field = $this->fields[$path];
-			$source = $this->sources[$field->getSourcePathKey()] ?? null;
-
-			// A selected optional join can have no source record and projects null.
-			return $source === null || $source->has($field->getFieldName());
-		}
 		if (array_key_exists($path, $this->values)) {
 			return true;
 		}
@@ -65,16 +58,8 @@ final readonly class RecordRepresentation
 
 	public function get(string $path): mixed
 	{
-		if (isset($this->fields[$path])) {
-			$field = $this->fields[$path];
-
-			// A selected optional join can have no source record.
-			return ($this->sources[$field->getSourcePathKey()] ?? null)?->get($field->getFieldName());
-		}
 		if (array_key_exists($path, $this->values)) {
-			$value = $this->values[$path];
-
-			return $value instanceof ConfirmedComputation ? $value->value() : $value;
+			return $this->values[$path];
 		}
 		if (isset($this->relations[$path])) {
 			return $this->relations[$path]->getValue();

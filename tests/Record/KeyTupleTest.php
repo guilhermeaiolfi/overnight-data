@@ -10,13 +10,14 @@ use stdClass;
 
 final class KeyTupleTest extends TestCase
 {
-	public function testExtractReturnsTupleOnlyForIntAndStringValues(): void
+	public function testExtractReturnsTupleOnlyForNonNullScalars(): void
 	{
 		self::assertSame([1, 'abc'], KeyTuple::extract(['id', 'code'], ['id' => 1, 'code' => 'abc', 'extra' => true]));
 		self::assertNull(KeyTuple::extract(['id', 'code'], ['id' => 1]));
 		self::assertNull(KeyTuple::extract(['id', 'code'], ['id' => 1, 'code' => null]));
-		self::assertNull(KeyTuple::extract(['id'], ['id' => 1.5]));
-		self::assertNull(KeyTuple::extract(['id'], ['id' => true]));
+		self::assertSame([1.5], KeyTuple::extract(['id'], ['id' => 1.5]));
+		self::assertSame([true], KeyTuple::extract(['id'], ['id' => true]));
+		self::assertSame(KeyTuple::encode([0.0]), KeyTuple::encode([-0.0]));
 		self::assertNull(KeyTuple::extract(['id'], ['id' => new stdClass()]));
 	}
 

@@ -16,9 +16,11 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\PropertySnapshot;
+use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Mapper\Representation\StorageRepresentation;
+use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
-use ON\Data\Query\Result\ConfirmedComputation;
 use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Record\Record;
@@ -27,7 +29,6 @@ use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
-use ON\Data\Support\ValueComparison;
 use RuntimeException;
 use function spl_object_id;
 use function sprintf;
@@ -93,7 +94,7 @@ final readonly class RepresentationAttacher
 			foreach ($publicFields as $path => $field) {
 				$fieldName = $field->getFieldName();
 				if ($field->getSourcePathKey() === $key && array_key_exists($fieldName, $confirmedRow)) {
-					$properties[$path] = $confirmedRow[$fieldName];
+					$computedValues[$path] = $properties[$path] = $confirmedRow[$fieldName];
 
 					continue;
 				}
@@ -119,8 +120,8 @@ final readonly class RepresentationAttacher
 
 					continue;
 				}
-				$computedValues[$path] = new ConfirmedComputation($computed, $inputs);
-				$properties[$path] = $computedValues[$path]->value();
+				$computedValues[$path] = $computed->evaluate($inputs);
+				$properties[$path] = $computedValues[$path];
 			}
 		}
 
@@ -149,7 +150,7 @@ final readonly class RepresentationAttacher
 
 		// Register before descending so a shared or cyclic object has one baseline.
 		$fieldBindings = $entry !== null ? $entry->getFields() : $this->adoptedFieldBindings($schema, $sources);
-		$tracked = $this->tracker->attach($dto, $schema, $sources, $properties, $fieldBindings, $entry?->getValues() ?? []);
+		$tracked = $this->tracker->attach($dto, $schema, $sources, $properties, $fieldBindings, $entry?->getValues() ?? array_intersect_key($properties, $fieldBindings));
 		foreach ($schema->getRelations() as $relation) {
 			$path = $relation->getPath();
 			if (! $relation->isVisible() || ! array_key_exists($path, $properties)) {
@@ -298,7 +299,7 @@ final readonly class RepresentationAttacher
 				}
 				$name = $field->getFieldName();
 				$previous = $seen[$recordId][$name] ?? null;
-				if ($previous !== null && ! ValueComparison::equals($previous['value'], $properties[$path])) {
+				if ($previous !== null && $previous['value'] !== $properties[$path]) {
 					throw new RuntimeException(sprintf(
 						"Projection aliases '%s' and '%s' disagree on field '%s' of '%s'.",
 						$previous['path'],
@@ -348,7 +349,12 @@ final readonly class RepresentationAttacher
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
 				$fieldName = $field->getFieldName();
-				if (isset($visible[$path]) && array_key_exists($fieldName, $expected) && $visible[$path] !== $expected[$fieldName]) {
+				if (! isset($visible[$path], $expected[$fieldName])) {
+					continue;
+				}
+				$leaf = LeafNodeResolution::fromField($source->getCollection()->getFields()->get($fieldName));
+				$value = $this->gateway->to(PhpRepresentation::class, $visible[$path], StorageRepresentation::class, $leaf);
+				if ($value !== $expected[$fieldName]) {
 					throw new InvalidArgumentException(sprintf(
 						"Conflicting identity on adopt('%s'): DTO path '%s' disagrees with explicit key field '%s'.",
 						$collectionName,
@@ -385,7 +391,14 @@ final readonly class RepresentationAttacher
 			if ($path === null || ! isset($visible[$path])) {
 				return null;
 			}
-			$key[$name] = $visible[$path];
+			$key[$name] = $this->gateway->to(
+				PhpRepresentation::class,
+				$visible[$path],
+				StorageRepresentation::class,
+				LeafNodeResolution::fromField(
+					$collection->getFields()->get($name),
+				)
+			);
 		}
 
 		return $key;

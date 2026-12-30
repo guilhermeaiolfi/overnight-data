@@ -57,7 +57,7 @@ final class RelationLoadBranch extends LoadBranch
 	/** @var WeakMap<Record, array<string, mixed>>|null */
 	private ?WeakMap $expressions = null;
 
-	/** @var WeakMap<Record, array<string, mixed>>|null */
+	/** @var WeakMap<Record, Closure(): array<string, mixed>>|null */
 	private ?WeakMap $projections = null;
 
 	/** @var array<int, RelationCoverage> */
@@ -313,8 +313,8 @@ final class RelationLoadBranch extends LoadBranch
 		return $record;
 	}
 
-	/** A deferred target has already assembled its own read-only projection. */
-	public function putTarget(Record $owner, CollectionInterface $target, array $fields, array $projection): void
+	/** Supply a projection factory for fresh PHP values at each placement. */
+	public function putTarget(Record $owner, CollectionInterface $target, array $fields, Closure $projection): void
 	{
 		if ($this->selection->getRelationPath()->destination !== null || $this->resolve($owner)?->target !== $target) {
 			throw new RelationLoaderException("Invalid destination for {$this->getLabel()}.");
@@ -364,7 +364,7 @@ final class RelationLoadBranch extends LoadBranch
 	/** @return array<string, mixed>|null */
 	public function getDeferredProjection(Record $record): ?array
 	{
-		return $this->projections[$record] ?? null;
+		return isset($this->projections[$record]) ? ($this->projections[$record])() : null;
 	}
 
 	/** Fold the ordered links only when the public projection needs them. */
@@ -406,7 +406,7 @@ final class RelationLoadBranch extends LoadBranch
 		}
 	}
 
-	/** Resolve once per distinct discriminator tuple, retaining canonical PHP types. */
+	/** Resolve once per distinct discriminator tuple, retaining canonical database types. */
 	public function resolve(Record $owner): ?RelationSchema
 	{
 		if (! $this->getParent()->contains($owner)) {
@@ -482,7 +482,7 @@ final class RelationLoadBranch extends LoadBranch
 		}
 	}
 
-	private function placeRecord(CollectionInterface $collection, array $fields, ?array $projection = null): ?Record
+	private function placeRecord(CollectionInterface $collection, array $fields, ?Closure $projection = null): ?Record
 	{
 		$record = $this->ingest($collection, $fields);
 		if ($collection->hasPrimaryKey() && self::extractKeyTuple($collection->getPrimaryKey(), $record) === null) {

@@ -7,8 +7,6 @@ namespace ON\Data\Record;
 use ArgumentCountError;
 use function func_num_args;
 use InvalidArgumentException;
-use function is_int;
-use function is_string;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use OutOfBoundsException;
@@ -61,6 +59,14 @@ final class Record
 		return ValueRef::fieldOf($this, $field);
 	}
 
+	/** @internal Validate the resolved value at every low-level write entry point. */
+	public static function assertValue(string $field, mixed $value): void
+	{
+		if (($value !== null && ! is_scalar($value)) || (is_float($value) && ! is_finite($value))) {
+			throw new InvalidArgumentException("Field '{$field}' requires a finite database scalar or null.");
+		}
+	}
+
 	public function has(string $field): bool
 	{
 		if (func_num_args() > 1) {
@@ -70,7 +76,7 @@ final class Record
 		return $this->state->has($field);
 	}
 
-	public function get(string $field): mixed
+	public function get(string $field): int|float|string|bool|null
 	{
 		if (func_num_args() > 1) {
 			throw new ArgumentCountError('Record::get() expects 1 argument; read contextual values from RecordRepresentation instead.');
@@ -82,7 +88,7 @@ final class Record
 		return $this->state->get($field);
 	}
 
-	/** @return array<string, mixed> */
+	/** @return array<string, scalar|null> */
 	public function getFields(): array
 	{
 		return $this->state->getFields();
@@ -104,7 +110,7 @@ final class Record
 	 * Returns an ordered list of scalar values for $fields if all fields are present and non-null.
 	 *
 	 * @param list<string> $fields
-	 * @return list<int|string>|null
+	 * @return list<scalar>|null
 	 */
 	public function getScalarTuple(array $fields): ?array
 	{
@@ -114,16 +120,6 @@ final class Record
 	public function isDeleted(): bool
 	{
 		return $this->state->deleted;
-	}
-
-	/** @internal Session identities use the same scalar domain as the unique indexes. */
-	public static function assertSupportedKey(Key $key): void
-	{
-		foreach ($key->getValues() as $field => $value) {
-			if (! is_int($value) && ! is_string($value)) {
-				throw new InvalidArgumentException("Identity field '{$field}' must be an integer or string.");
-			}
-		}
 	}
 
 	/**

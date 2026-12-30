@@ -6,6 +6,10 @@ namespace ON\Data\Behavior;
 
 use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Mapper\Representation\StorageRepresentation;
+use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Planning\Command;
@@ -25,8 +29,9 @@ trait RegistersServerStamps
 		string $updatedField,
 		Closure $stamps,
 		mixed $user,
+		ConversionGateway $gateway,
 	): void {
-		$hooks->on(CommandHook::Enrich, static function (Command $command) use ($createdField, $updatedField, $stamps, $user): void {
+		$hooks->on(CommandHook::Enrich, static function (Command $command) use ($createdField, $updatedField, $stamps, $user, $collection, $gateway): void {
 			if ($command->kind === ChangeOperation::Delete) {
 				return;
 			}
@@ -39,7 +44,12 @@ trait RegistersServerStamps
 			);
 			foreach ([$createdField, $updatedField] as $field) {
 				if (array_key_exists($field, $values)) {
-					$command->values->set($field, $values[$field], Origin::Behavior);
+					$command->values->set($field, $gateway->to(
+						PhpRepresentation::class,
+						$values[$field],
+						StorageRepresentation::class,
+						LeafNodeResolution::fromField($collection->getFields()->get($field)),
+					), Origin::Behavior);
 				}
 			}
 		});

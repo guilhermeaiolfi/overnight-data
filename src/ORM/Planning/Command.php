@@ -328,6 +328,9 @@ final class Command
 	public function requireSame(string $field, mixed $value): self
 	{
 		$this->assertMutable();
+		if (! $value instanceof ValueRef) {
+			Record::assertValue($field, $value);
+		}
 		$this->agreements[] = [$field, $value];
 
 		return $this;

@@ -11,7 +11,9 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
-use ON\Data\ORM\Execution\StorageValues;
+use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Mapper\Representation\StorageRepresentation;
+use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\Enrichment;
 use ON\Data\ORM\Hook\HooksInterface;
@@ -19,6 +21,7 @@ use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Query\Expression\RecordLiteral;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Record\ValueRef as PlanningValueRef;
@@ -65,7 +68,6 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 		[$field, $from, $group] = self::parseOptions($options);
 		$sources = array_unique($group === null ? $from : [...$from, $group]);
 		$columns = array_fill_keys($sources, true);
-		$storage = new StorageValues($runtime->getGateway());
 		$reserved = [];
 		$generate = function (Command $command, Enrichment $scope) use (
 			$runtime,
@@ -75,7 +77,6 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 			$from,
 			$group,
 			$columns,
-			$storage,
 			&$reserved,
 			&$generate,
 		): ?Closure {
@@ -90,7 +91,15 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 			$values = [];
 			foreach (array_keys($columns) as $source) {
 				if ($command->values->has($source)) {
-					$values[$source] = $command->values->get($source);
+					$value = $command->values->get($source);
+					$values[$source] = $value instanceof PlanningValueRef ? $value : $runtime->getGateway()->to(
+						StorageRepresentation::class,
+						$value,
+						PhpRepresentation::class,
+						LeafNodeResolution::fromField(
+							$collection->getFields()->get($source),
+						)
+					);
 				}
 			}
 			$insert = $command->kind === ChangeOperation::Create;
@@ -123,7 +132,14 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 				if ($value instanceof PlanningValueRef) {
 					$fieldName = $value->getFieldName();
 					if ($value->record->has($fieldName)) {
-						$values[$source] = $value->record->get($fieldName);
+						$values[$source] = $runtime->getGateway()->to(
+							StorageRepresentation::class,
+							$value->record->get($fieldName),
+							PhpRepresentation::class,
+							LeafNodeResolution::fromField(
+								$collection->getFields()->get($source),
+							)
+						);
 					} elseif ($source !== $group || in_array($source, $from, true) || ! $scope->isCreating($value->record)) {
 						throw new InvalidArgumentException("Slug source '$source' must be available before SQL execution.");
 					}
@@ -145,8 +161,12 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 					$partitionKey = 'ref:' . spl_object_id($value->record) . ':' . $value->getFieldName();
 				} else {
 					$partition[$group] = $value;
-					$column = $group;
-					$partitionKey = serialize(array_values($storage->encode($collection, [$column => $value]))[0]);
+					$partitionKey = serialize($runtime->getGateway()->to(
+						PhpRepresentation::class,
+						$value,
+						StorageRepresentation::class,
+						LeafNodeResolution::fromField($collection->getFields()->get($group)),
+					));
 				}
 			}
 
@@ -158,7 +178,12 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 
 			$slug = $this->available($base, $taken);
 			$reserved[$partitionKey][$slug] = true;
-			$command->values->set($field, $slug, Origin::Behavior);
+			$command->values->set($field, $runtime->getGateway()->to(
+				PhpRepresentation::class,
+				$slug,
+				StorageRepresentation::class,
+				LeafNodeResolution::fromField($collection->getFields()->get($field)),
+			), Origin::Behavior);
 
 			return null;
 		};
@@ -228,7 +253,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 		if ($key !== null) {
 			$different = [];
 			foreach ($key->getValues() as $name => $value) {
-				$different[] = x()->neq($query->field($name), $value);
+				$different[] = x()->neq($query->field($name), new RecordLiteral($value));
 			}
 			$query->where(x()->or(...$different));
 		}

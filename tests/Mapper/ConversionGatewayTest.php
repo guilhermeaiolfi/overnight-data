@@ -174,7 +174,7 @@ final class ConversionGatewayTest extends TestCase
 		$tag->name = 'after';
 		$count = 2.0;
 
-		self::assertSame(['tags' => [['name' => 'before']], 'count' => 1.0], $result);
+		self::assertSame(['count' => 1.0, 'tags' => [['name' => 'before']]], $result);
 	}
 
 	public function testTextCapturesTheCurrentStringValue(): void
@@ -432,7 +432,7 @@ final class ConversionGatewayTest extends TestCase
 		$gateway = ConversionGateway::createDefault();
 
 		self::assertSame(
-			'{"role":"admin","flags":{"active":true}}',
+			'{"flags":{"active":true},"role":"admin"}',
 			$gateway->to(
 				PhpRepresentation::class,
 				['role' => 'admin', 'flags' => ['active' => true]],
@@ -442,12 +442,12 @@ final class ConversionGatewayTest extends TestCase
 		);
 	}
 
-	public function testPhpStringPassesThroughWhenConvertingToJsonRepresentations(): void
+	public function testPhpStringIsEncodedAsJsonString(): void
 	{
 		$gateway = ConversionGateway::createDefault();
 
 		self::assertSame(
-			'{"role":"admin"}',
+			'"{\"role\":\"admin\"}"',
 			$gateway->to(
 				PhpRepresentation::class,
 				'{"role":"admin"}',

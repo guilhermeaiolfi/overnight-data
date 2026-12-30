@@ -14,6 +14,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Support\WhereArguments;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Expression\FieldRef as LogicalFieldRef;
@@ -181,7 +182,7 @@ final class BulkBuilder
 		$this->session->addPendingBulk(new PendingBulkWrite(
 			ChangeOperation::Update,
 			$this->collection,
-			$values,
+			FieldValues::fromPhp($this->collection, $values, $this->gateway),
 			$captured['conditions'],
 			$captured['allowAll'],
 		));

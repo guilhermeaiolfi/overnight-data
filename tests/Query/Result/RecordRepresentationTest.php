@@ -6,7 +6,6 @@ namespace Tests\ON\Data\Query\Result;
 
 use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Representation\RepresentationTracker;
-use ON\Data\Query\Result\ConfirmedComputation;
 use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Record\Record;
@@ -36,7 +35,7 @@ final class RecordRepresentationTest extends TestCase
 		$schema = new RepresentationSchema($collection, ['id']);
 		$record = new Record($collection, initialFields: ['id' => 1, 'name' => null, 'secret' => 'hidden']);
 		$child = new Record($collection, initialFields: ['id' => 2, 'name' => 'child']);
-		$childRep = new RecordRepresentation($schema, $child, ['id' => $schema->getField('id')], ['' => $child]);
+		$childRep = new RecordRepresentation($schema, $child, ['id' => $schema->getField('id')], ['' => $child], ['id' => 2]);
 
 		$computed = new readonly class () extends Computed {
 			public function name(): string
@@ -67,7 +66,7 @@ final class RecordRepresentationTest extends TestCase
 				'optionalFlat' => new FieldNode('optionalFlat', $collection, 'label', sourcePath: ['missing']),
 			],
 			sources: ['' => $record],
-			values: ['computedNull' => new ConfirmedComputation(new ComputedNode('computedNull', $computed, []), [])],
+			values: ['title' => null, 'optionalFlat' => null, 'computedNull' => (new ComputedNode('computedNull', $computed, []))->evaluate([])],
 			relations: [
 				'cover' => $cover,
 				'tags' => $tags,

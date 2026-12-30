@@ -13,8 +13,6 @@ use function array_slice;
 use Closure;
 use function count;
 use DateTimeImmutable;
-use function is_int;
-use function is_string;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
@@ -38,7 +36,6 @@ use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Record\ValueRef;
 use ON\Data\Support\ServiceResolverInterface;
-use ON\Data\Support\ValueComparison;
 use ON\Database\Query\SelectBuilder;
 use RuntimeException;
 use function spl_object_id;
@@ -356,7 +353,7 @@ final class Attempt
 		}
 	}
 
-	/** @param list<string> $columns @param list<int|string> $tuple */
+	/** @param list<string> $columns @param list<scalar> $tuple */
 	private function findProvisionalInsert(CollectionInterface $collection, array $columns, array $tuple): ?Record
 	{
 		foreach (array_reverse($this->outcomes) as $outcome) {
@@ -834,7 +831,7 @@ final class Attempt
 	/**
 	 * @param list<string> $columns
 	 * @param array<string, mixed> $values
-	 * @return list<int|string>|null
+	 * @return list<scalar>|null
 	 */
 	private function extractConcreteTuple(array $columns, array $values): ?array
 	{
@@ -850,7 +847,7 @@ final class Attempt
 				$provisional = $this->provisionalField($v->record, $field, $found);
 				$v = $found ? $provisional : ($v->record->has($field) ? $v->record->get($field) : null);
 			}
-			if (! is_int($v) && ! is_string($v)) {
+			if (! is_scalar($v)) {
 				return null;
 			}
 			$tuple[] = $v;
@@ -888,7 +885,7 @@ final class Attempt
 			return $a->equals($b);
 		}
 
-		return $unique ? (is_int($a) || is_string($a)) && $a === $b : ValueComparison::equals($a, $b);
+		return $a === $b && (! $unique || is_scalar($a));
 	}
 
 	/** @param array<string, true> $visiting */

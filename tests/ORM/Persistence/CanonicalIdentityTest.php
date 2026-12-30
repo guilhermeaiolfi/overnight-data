@@ -185,13 +185,15 @@ final class CanonicalIdentityTest extends TestCase
 		self::assertSame($record, $store->find($key));
 	}
 
-	public function testCollectionSupportsBooleansWithoutCoercingThemIntoRecordIdentities(): void
+	public function testBooleanRecordIdentitiesAreDistinctFromIntegers(): void
 	{
 		$images = $this->definitions()->getCollection('images');
 		$key = $images->getKey([9, false]);
 		self::assertFalse($key->getFieldValue('imageId'));
-		$this->expectException(InvalidArgumentException::class);
-		(new RecordStore())->identify($key);
+		$store = new RecordStore();
+		$record = $store->identify($key);
+		self::assertNotSame($record, $store->identify($images->getKey([9, 0])));
+		self::assertSame($record, $store->find($key));
 	}
 
 	public function testSessionRejectsKeyFromAnotherRegistry(): void

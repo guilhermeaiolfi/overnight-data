@@ -12,24 +12,23 @@ use function count;
 use function func_num_args;
 use InvalidArgumentException;
 use function is_array;
-use function is_int;
 use function is_string;
 use function ksort;
 use ON\Data\Definition\Collection\CollectionInterface;
 use const SORT_STRING;
 
 /**
- * Immutable canonical logical slice (exact equality constraints on one or more int|string fields).
+ * Immutable canonical logical slice (exact equality constraints on one or more scalar fields).
  */
 final readonly class RecordSlice
 {
 	/** @var non-empty-list<string> */
 	private array $fields;
 
-	/** @var non-empty-list<int|string> */
+	/** @var non-empty-list<scalar> */
 	private array $values;
 
-	/** @var non-empty-array<string, int|string> */
+	/** @var non-empty-array<string, scalar> */
 	private array $map;
 
 	private string $spec;
@@ -38,7 +37,7 @@ final readonly class RecordSlice
 
 	/**
 	 * @param list<string> $fields
-	 * @param list<int|string> $values
+	 * @param list<scalar> $values
 	 */
 	public function __construct(
 		private CollectionInterface $collection,
@@ -67,8 +66,8 @@ final readonly class RecordSlice
 				throw new InvalidArgumentException("Duplicate field '{$field}' in RecordSlice.");
 			}
 			$value = $values[$i];
-			if (! is_int($value) && ! is_string($value)) {
-				throw new InvalidArgumentException("RecordSlice value for '{$collection->getName()}.{$field}' must be an int or string.");
+			if (! is_scalar($value)) {
+				throw new InvalidArgumentException("RecordSlice value for '{$collection->getName()}.{$field}' must be a non-null scalar.");
 			}
 			$map[$field] = $value;
 		}
@@ -77,7 +76,7 @@ final readonly class RecordSlice
 
 		/** @var non-empty-list<string> $sortedFields */
 		$sortedFields = array_keys($map);
-		/** @var non-empty-list<int|string> $sortedValues */
+		/** @var non-empty-list<scalar> $sortedValues */
 		$sortedValues = array_values($map);
 
 		$this->map = $map;
@@ -150,13 +149,13 @@ final readonly class RecordSlice
 		return $this->fields;
 	}
 
-	/** @return non-empty-list<int|string> */
+	/** @return non-empty-list<scalar> */
 	public function getValues(): array
 	{
 		return $this->values;
 	}
 
-	/** @return non-empty-array<string, int|string> */
+	/** @return non-empty-array<string, scalar> */
 	public function getMap(): array
 	{
 		return $this->map;

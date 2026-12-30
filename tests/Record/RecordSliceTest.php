@@ -69,7 +69,7 @@ final class RecordSliceTest extends TestCase
 			static fn () => $base->with(['owner' => 7], 7),
 			static fn () => $base->with([]),
 			static fn () => $base->with([0 => 7]),
-			static fn () => $base->with('owner', true),
+			static fn () => $base->with('owner', []),
 			static fn () => $base->with('note', null),
 			static fn () => $base->with('missing', 1),
 		] as $call) {

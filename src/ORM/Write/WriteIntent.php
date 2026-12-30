@@ -24,6 +24,7 @@ use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Representation\TrackedRepresentation;
+use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Sync\CreatedDto;
 use ON\Data\ORM\Sync\Synchronizer;
 use ON\Data\Record\Record;
@@ -48,11 +49,13 @@ final class WriteIntent
 	private ?RepresentationSchema $schema = null;
 	private ?stdClass $arrayRelations = null;
 	private ?Key $resolvedKey = null;
+	/** @var array<string, mixed> PHP components already converted when accepting the intent. */
+	private array $identityInputs = [];
 	private bool $invalidated = false;
 	private bool $inFlight = false;
 	private bool $committed = false;
 
-	/** @var list<array{path: string, op: 'create'|'update', key: Key|array<string, mixed>|int|string|null}> */
+	/** @var list<array{path: string, op: 'create'|'update', key: Key|array<string, mixed>|int|string|float|bool|null}> */
 	private array $relatedPaths = [];
 
 	/**
@@ -89,7 +92,12 @@ final class WriteIntent
 		$values = $this->extractRootValues(new PropertySnapshot($this->gateway));
 		$key = $this->extractPrimaryKeyFromValues($this->collection, $values);
 
-		return $key === null ? null : Session::normalizeKey($this->collection, $key);
+		if ($key === null) {
+			return null;
+		}
+		$this->identityInputs = array_combine($this->collection->getPrimaryKey(), $key);
+
+		return $this->session->normalizeKey($this->collection, $key);
 	}
 
 	/**
@@ -97,15 +105,15 @@ final class WriteIntent
 	 * Immediately rejects any mismatch against a key already present in the data or an earlier call,
 	 * removing/invalidating the intent and dependents of a canceled creation.
 	 *
-	 * @param Key|array<string, mixed>|int|string $identity
+	 * @param Key|array<string, mixed>|int|string|float|bool $identity
 	 */
-	public function identity(Key|array|int|string $identity): self
+	public function identity(Key|array|int|string|float|bool $identity): self
 	{
 		$this->assertMutable();
 		if ($identity instanceof Key && $identity->getCollection() !== $this->collection) {
 			$this->invalidate();
 		}
-		$key = Session::normalizeKey($this->collection, $identity);
+		$key = $this->session->normalizeKey($this->collection, $identity);
 
 		$currentKey = $this->resolvedKey;
 		if ($currentKey === null && $this->operation === ChangeOperation::Create) {
@@ -176,9 +184,9 @@ final class WriteIntent
 	/**
 	 * Flat related update path (e.g. $intent->update('company', 5) with RepresentationSchema::sourcePath).
 	 *
-	 * @param Key|array<string, mixed>|int|string|null $key
+	 * @param Key|array<string, mixed>|int|string|float|bool|null $key
 	 */
-	public function update(string $path, Key|array|int|string|null $key = null): self
+	public function update(string $path, Key|array|int|string|float|bool|null $key = null): self
 	{
 		$this->assertMutable();
 		$this->relatedPaths[] = ['path' => $path, 'op' => 'update', 'key' => $key];
@@ -272,7 +280,15 @@ final class WriteIntent
 			return [];
 		}
 
-		return $this->extractRootValues($reader);
+		$values = $this->extractRootValues($reader);
+		$known = [];
+		foreach ($this->identityInputs as $field => $input) {
+			if ($this->resolvedKey !== null && ($values[$field] ?? null) === $input) {
+				$known[$field] = $this->resolvedKey->getFieldValue($field);
+			}
+		}
+
+		return FieldValues::fromPhp($this->collection, $values, $this->gateway, $known);
 	}
 
 	/** @internal */
@@ -329,7 +345,7 @@ final class WriteIntent
 
 		if ($this->operation === ChangeOperation::Create) {
 			$record = $this->record ?? throw new LogicException("Create intent on '{$this->collection->getName()}' lacks a Record.");
-			$rootValues ??= $this->extractRootValues($reader);
+			$rootValues ??= $this->getRootScalarValues($reader);
 			if ($this->resolvedKey !== null) {
 				foreach ($this->resolvedKey->getValues() as $pkCol => $pkVal) {
 					if (array_key_exists($pkCol, $rootValues) && $rootValues[$pkCol] !== null && $rootValues[$pkCol] !== $pkVal) {
@@ -359,7 +375,7 @@ final class WriteIntent
 			// flow exclusively through Synchronizer's DTO pass, preserving pre-SQL conflict detection.
 			if ($this->tracked === null) {
 				$isOrderedPatch = is_array($this->data);
-				$rootValues ??= $this->extractRootValues($reader);
+				$rootValues ??= $this->getRootScalarValues($reader);
 				foreach ($this->resolvedKey->getValues() as $pkCol => $pkVal) {
 					if (array_key_exists($pkCol, $rootValues)) {
 						if ($rootValues[$pkCol] !== $pkVal) {
@@ -408,7 +424,7 @@ final class WriteIntent
 			}
 
 			$relColDef = $this->session->bindCollection($relFields['collection']);
-			$relValues = $relFields['values'];
+			$relValues = FieldValues::fromPhp($relColDef, $relFields['values'], $this->gateway);
 
 			if ($entry['op'] === 'update') {
 				$relKeyRaw = $entry['key'] ?? $this->extractPrimaryKeyFromValues($relColDef, $relValues);
@@ -417,7 +433,7 @@ final class WriteIntent
 						"Related path update('{$path}') requires an identity key (argument or PK field in projection).",
 					);
 				}
-				$relKey = Session::normalizeKey($relColDef, $relKeyRaw);
+				$relKey = isset($entry['key']) ? $this->session->normalizeKey($relColDef, $relKeyRaw) : $relColDef->getKey($relKeyRaw);
 				foreach ($relKey->getValues() as $pkCol => $pkVal) {
 					if (array_key_exists($pkCol, $relValues)) {
 						if ($relValues[$pkCol] !== $pkVal) {
@@ -527,7 +543,7 @@ final class WriteIntent
 			return $raw;
 		}
 
-		return $this->schema->getRootValues($raw);
+		return FieldValues::collect($this->schema->getAssignments($raw));
 	}
 
 	/**
@@ -620,10 +636,15 @@ final class WriteIntent
 			return ['collection' => null, 'values' => []];
 		}
 
-		return $this->schema->getSelectionValues(
-			$segments,
-			$reader->read($this->data, $this->schema->getGroupedPaths()),
-		);
+		foreach ($this->schema->getSources() as $source) {
+			if ($source->getSelectionPath() === $segments) {
+				$props = $reader->read($this->data, $this->schema->getGroupedPaths());
+
+				return ['collection' => $source->getCollection(), 'values' => FieldValues::collect($this->schema->getAssignments($props, $segments))];
+			}
+		}
+
+		return ['collection' => null, 'values' => []];
 	}
 
 	/**

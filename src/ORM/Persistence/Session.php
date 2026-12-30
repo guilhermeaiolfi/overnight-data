@@ -47,6 +47,7 @@ use ON\Data\ORM\Relation\RelationMetadataResolver;
 use function ON\Data\ORM\Relation\relationOwnerCollection;
 use ON\Data\ORM\Representation\RepresentationAttacher;
 use ON\Data\ORM\Representation\RepresentationTracker;
+use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Sync\PendingReplacement;
 use ON\Data\ORM\Sync\Synchronizer;
 use ON\Data\ORM\Sync\SyncObservationSnapshot;
@@ -257,16 +258,16 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	 * without importing external attributes as confirmed and without inferring UPDATE by PK.
 	 * Available when no flush writes are awaiting publication.
 	 *
-	 * @param Key|array<string, mixed>|int|string|null $identity
+	 * @param Key|array<string, mixed>|int|string|float|bool|null $identity
 	 */
 	public function adopt(
 		object $representation,
 		RepresentationSchema $schema,
-		Key|array|int|string|null $identity = null,
+		Key|array|int|string|float|bool|null $identity = null,
 	): static {
 		$schema->assertWritable();
 		$colDef = $this->bindCollection($schema->getCollection());
-		$normalizedKey = $identity !== null ? self::normalizeKey($colDef, $identity) : null;
+		$normalizedKey = $identity !== null ? $this->normalizeKey($colDef, $identity) : null;
 		$this->attacher->adopt($representation, $schema, $normalizedKey);
 
 		return $this;
@@ -305,12 +306,12 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	 * Returns an opaque EntityRef.
 	 * While RecordStore is locked, already-known identities resolve normally and unknown identities are rejected.
 	 *
-	 * @param Key|array<string, mixed>|int|string $identity
+	 * @param Key|array<string, mixed>|int|string|float|bool $identity
 	 */
-	public function identify(CollectionInterface $collection, Key|array|int|string $identity): EntityRef
+	public function identify(CollectionInterface $collection, Key|array|int|string|float|bool $identity): EntityRef
 	{
 		$this->bindCollection($collection);
-		$key = self::normalizeKey($collection, $identity);
+		$key = $this->normalizeKey($collection, $identity);
 
 		return new EntityRef($this->recordStore->identify($key), $this);
 	}
@@ -468,15 +469,15 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	/** Schedule individual deletion of an EntityRef, valid WriteIntent, tracked DTO, or Record. */
 	/**
 	 * @internal Submit a keyed operation claimed by a registered behavior.
-	 * @param Key|array<string, mixed>|int|string $key
+	 * @param Key|array<string, mixed>|int|string|float|bool $key
 	 * @param array<string, mixed> $values
 	 */
-	public function perform(CollectionInterface $collection, UnitEnum $permission, Key|array|int|string $key, array $values = []): void
+	public function perform(CollectionInterface $collection, UnitEnum $permission, Key|array|int|string|float|bool $key, array $values = []): void
 	{
 		$collection = $this->bindCollection($collection);
 		$operation = $this->access->operationFor($collection, $permission);
 		$record = $this->resolveRecord($this->identify($collection, $key));
-		$change = ChangeSet::forPermission($record, $operation, $permission)->set($values);
+		$change = ChangeSet::forPermission($record, $operation, $permission)->set(FieldValues::fromPhp($collection, $values, $this->gateway));
 		$change->freeze();
 		$this->pending[] = $change;
 	}
@@ -510,13 +511,14 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			}
 		}
 
+		$fields = FieldValues::fromPhp($collection, $row, $this->gateway);
 		if ($dto === null) {
-			return $this->recordStore->ingest($collection, $row);
+			return $this->recordStore->ingest($collection, $fields);
 		}
 
 		return $this->recordStore->ingestAndAttach(
 			$collection,
-			$row,
+			$fields,
 			fn (Record $record) => $this->attacher->attachRecord($dto, $schema, $record, $row),
 		);
 	}
@@ -525,7 +527,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	 * Load a relation into RecordStore via RelationDispatcher and optionally record a baseline on the DTO.
 	 * Available when no flush writes are awaiting publication.
 	 *
-	 * @param list<int|string> $ownerKeyValues
+	 * @param list<scalar> $ownerKeyValues
 	 * @return list<Record>
 	 */
 	public function loadRelation(
@@ -547,6 +549,11 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		if ($ownerRecord !== null && $ownerRecord->collection !== relationOwnerCollection($relation)) {
 			throw new RuntimeException('Owner DTO belongs to a different collection.');
 		}
+		$names = $relation->getRelationPath()->ownerKeyPairing()->getLeftFields();
+		if (! array_is_list($ownerKeyValues) || count($names) !== count($ownerKeyValues)) {
+			throw new InvalidArgumentException('Expected the complete, ordered relation key.');
+		}
+		$ownerKeyValues = array_values(FieldValues::fromPhp(relationOwnerCollection($relation), array_combine($names, $ownerKeyValues), $this->gateway));
 		['members' => $loaded, 'coverage' => $observed] = RelationDispatcher::loadInto(
 			$relation,
 			$ownerKeyValues,
@@ -598,7 +605,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	 * Validate session, collection, and cardinality of ALL targets before scheduling (no partial application).
 	 *
 	 * @internal
-	 * @param list<object|int|string|array<string, mixed>> $targets
+	 * @param list<object|int|string|float|bool|array<string, mixed>> $targets
 	 */
 	public function attachAll(object $owner, string $relation, array $targets): static
 	{
@@ -626,7 +633,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	 * Validate session and collection of ALL targets before scheduling (no partial application).
 	 *
 	 * @internal
-	 * @param list<object|int|string|array<string, mixed>> $targets
+	 * @param list<object|int|string|float|bool|array<string, mixed>> $targets
 	 */
 	public function detachAll(object $owner, string $relation, array $targets): static
 	{
@@ -649,7 +656,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		return $this;
 	}
 
-	/** @param list<object|int|string|array<string, mixed>> $targets */
+	/** @param list<object|int|string|float|bool|array<string, mixed>> $targets */
 	public function replace(object $owner, string $relation, array $targets): static
 	{
 		$ownerRec = $this->resolveRecord($owner);
@@ -676,9 +683,9 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 	/**
 	 * @internal Used by RelationHandle::set(): requires a singular relation, same session, and matching target collection.
-	 * @param object|int|string|array<string, mixed> $target
+	 * @param object|int|string|float|bool|array<string, mixed> $target
 	 */
-	public function setSingularRelation(object $owner, string $relation, object|int|string|array $target): void
+	public function setSingularRelation(object $owner, string $relation, object|int|string|float|bool|array $target): void
 	{
 		$ownerRec = $this->resolveRecord($owner);
 		$relDef = $this->resolveWritableRelation($ownerRec, $relation);
@@ -901,9 +908,9 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 	/**
 	 * @internal
-	 * @param Key|array<string, mixed>|int|string $identity
+	 * @param Key|array<string, mixed>|int|string|float|bool $identity
 	 */
-	public static function normalizeKey(CollectionInterface $collection, Key|array|int|string $identity): Key
+	public function normalizeKey(CollectionInterface $collection, Key|array|int|string|float|bool $identity): Key
 	{
 		if (! $collection->hasPrimaryKey()) {
 			throw new InvalidArgumentException("Collection '{$collection->getName()}' has no primary key defined.");
@@ -919,7 +926,10 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		}
 
 		$key = $collection->getKey($identity);
-		Record::assertSupportedKey($key);
+		if (! $identity instanceof Key) {
+			$key = $collection->getKey(FieldValues::fromPhp($collection, $key->getValues(), $this->gateway));
+		}
+
 
 		return $key;
 	}
@@ -951,8 +961,8 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		return $rel;
 	}
 
-	/** @param object|int|string|array<string, mixed> $target */
-	private function resolveRelationTarget(RelationInterface $relDef, object|int|string|array $target): Record
+	/** @param object|int|string|float|bool|array<string, mixed> $target */
+	private function resolveRelationTarget(RelationInterface $relDef, object|int|string|float|bool|array $target): Record
 	{
 		$targetCol = RelationTarget::requireFixed($relDef)->getCollection();
 		if (is_object($target) && ! $target instanceof Key) {
@@ -969,7 +979,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			return $rec;
 		}
 
-		$key = self::normalizeKey($targetCol, $target);
+		$key = $this->normalizeKey($targetCol, $target);
 
 		return $this->recordStore->identify($key);
 	}

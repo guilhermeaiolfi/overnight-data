@@ -10,6 +10,7 @@ use InvalidArgumentException;
 use ON\Data\Database\Exception\QueryNotExecutableException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
@@ -20,6 +21,9 @@ use ON\Data\Mapper\Mapper\ArrayMapperOptions;
 use ON\Data\Mapper\MapperManager;
 use ON\Data\Mapper\Mapping;
 use ON\Data\Mapper\MappingNode;
+use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Mapper\Representation\StorageRepresentation;
+use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\Execution;
 use ON\Data\Operation\ReadOperation;
@@ -36,6 +40,7 @@ use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
+use ON\Data\Query\Expression\RecordLiteral;
 use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\SubqueryExpression;
@@ -219,7 +224,7 @@ final class SelectQuery implements QuerySourceInterface
 	 * Execute a known-key load under the same read operation as fetchOne().
 	 *
 	 * @internal
-	 * @param list<int|string> $tuple
+	 * @param list<scalar> $tuple
 	 * @return array{members: list<Record>, coverage: RelationCoverage}
 	 */
 	public function fetchRelationByKey(
@@ -265,11 +270,11 @@ final class SelectQuery implements QuerySourceInterface
 				}
 				$check = $query->copyForCount();
 				foreach ($primaryKey as $field) {
-					$check->where($check->field($field)->eq($ownerKey->getFieldValue($field)));
+					$check->where($check->field($field)->eq(new RecordLiteral($ownerKey->getFieldValue($field))));
 				}
 				if ($fields !== $primaryKey) {
 					foreach ($fields as $index => $field) {
-						$check->where($check->field($field)->eq($tuple[$index]));
+						$check->where($check->field($field)->eq(new RecordLiteral($tuple[$index])));
 					}
 				}
 				$check->select(x()->literal(1)->as('allowed'));
@@ -281,7 +286,12 @@ final class SelectQuery implements QuerySourceInterface
 			return LoadRuntime::loadByKey($ref, $tuple, $executor, $store);
 		};
 
-		return $query->requiresOperation() ? $query->execute(Action::Get, $ownerKey, $fetch) : $fetch($query);
+		if (! $query->requiresOperation()) {
+			return $fetch($query);
+		}
+		$key = $ownerKey === null ? null : $query->toPhpKey($ownerKey);
+
+		return $query->execute(Action::Get, $key, $fetch);
 	}
 
 	public function withoutScope(BackedEnum|string ...$patterns): self
@@ -988,11 +998,31 @@ final class SelectQuery implements QuerySourceInterface
 	{
 		if ($this->requiresOperation()) {
 			$key = $identity === null ? null : $this->getCollection()->getKey($identity);
+			if ($identity instanceof Key) {
+				$key = $this->toPhpKey($identity);
+			}
 
-			return $this->execute($key === null ? Action::List : Action::Get, $key, fn (self $query) => $this->fetchSingle($query, $key));
+			return $this->execute($key === null ? Action::List : Action::Get, $key, fn (self $query) => $this->fetchSingle($query, $identity));
 		}
 
 		return $this->fetchSingle($this->fetchQuery($identity !== null), $identity);
+	}
+
+	private function toPhpKey(Key $key): Key
+	{
+		$collection = $this->getCollection();
+		$values = [];
+		foreach ($key->getValues() as $name => $value) {
+			$field = $collection->getFields()->get($name);
+			$values[$name] = $this->getGateway()->to(
+				StorageRepresentation::class,
+				$value,
+				PhpRepresentation::class,
+				LeafNodeResolution::fromField($field),
+			);
+		}
+
+		return $collection->getKey($values);
 	}
 
 	private function fetchSingle(self $executionQuery, Key|array|string|int|float|bool|null $identity): array|object|null
@@ -1132,7 +1162,7 @@ final class SelectQuery implements QuerySourceInterface
 		$key = $this->source->getKey($identity);
 		$conditions = [];
 		foreach ($key->getValues() as $fieldName => $value) {
-			$conditions[] = x()->eq($this->field($fieldName), $value);
+			$conditions[] = x()->eq($this->field($fieldName), $identity instanceof Key ? new RecordLiteral($value) : $value);
 		}
 
 		$this->conditions->replaceByTag(ConditionTag::IDENTITY, ...$conditions);
@@ -1266,7 +1296,7 @@ final class SelectQuery implements QuerySourceInterface
 	/**
 	 * @internal Keep correlation keys separate from a dynamic target's public projection.
 	 * @param list<string> $fields
-	 * @return iterable<array{array<string, mixed>, array<string, mixed>}>
+	 * @return iterable<array{array<string, mixed>, Closure(): array<string, mixed>}>
 	 */
 	public function fetchTargetRows(array $fields): iterable
 	{
@@ -1477,6 +1507,44 @@ final class SelectQuery implements QuerySourceInterface
 			}
 		}
 		$fields[$path] = ['type' => $type, 'nullable' => $nullable];
+	}
+
+	/**
+	 * @internal Declared field provenance of a flat SQL result.
+	 * @return array<string, FieldInterface>
+	 */
+	public function getOutputFields(): array
+	{
+		$fields = [];
+		foreach ($this->selections->getAll() as $item) {
+			$selection = $item->getExpression();
+			if ($selection instanceof StarExpression) {
+				$source = $selection->getSource();
+				if ($source instanceof self && ! $source->isDerivedSource()) {
+					$collection = $source->getCollection();
+					foreach ($collection->getVisibleFields() as $name) {
+						$fields[$name] = $collection->getFields()->get($name);
+					}
+				}
+
+				continue;
+			}
+			$expression = $selection instanceof AliasedExpression ? $selection->getExpression() : $selection;
+			if ($expression instanceof FieldRef || $expression instanceof SourceFieldExpression) {
+				$field = $expression->getField();
+				if ($field !== null) {
+					$fields[$selection instanceof SourceFieldExpression ? $selection->getName() : $item->getSelectionKey()] = $field;
+				}
+			}
+		}
+
+		return $fields;
+	}
+
+	/** @internal */
+	public function getGateway(): ConversionGateway
+	{
+		return $this->gateway ?? Mapping::getDefaultGateway();
 	}
 
 	private function getMapperManager(): MapperManager

@@ -5,17 +5,18 @@ declare(strict_types=1);
 namespace ON\Data\Database\Query;
 
 use function array_map;
+use ON\Data\Database\DatabaseRepresentation;
 use ON\Data\Database\Exception\QueryExecutionException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Database\WriteReadback;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Mapper\ConversionGateway;
-use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\Query\Exception\RecursiveScopeException;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Record\Record;
 use ON\Database\Database;
 use Throwable;
 
@@ -108,12 +109,8 @@ final class SelectExecutor implements QueryExecutorInterface
 			$value = $row[$col['backend']] ?? null;
 			$field = $col['field'];
 			if ($value !== null && $field !== null) {
-				$value = $this->gateway->to(
-					StorageRepresentation::class,
-					$value,
-					PhpRepresentation::class,
-					LeafNodeResolution::fromField($field),
-				);
+				$value = $this->gateway->to(DatabaseRepresentation::class, $value, StorageRepresentation::class, LeafNodeResolution::fromField($field));
+				Record::assertValue($field->getName(), $value);
 			}
 			$mapped[$col['logical']] = $value;
 		}

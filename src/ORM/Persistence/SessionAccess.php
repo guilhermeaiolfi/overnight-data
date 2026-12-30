@@ -10,6 +10,9 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Mapper\Representation\StorageRepresentation;
+use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\Execution;
 use ON\Data\Operation\OperationContext;
@@ -18,6 +21,7 @@ use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\NestedCreation;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
+use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
@@ -28,6 +32,7 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
+use ON\Data\Record\ValueRef;
 use ON\Database\Database;
 use ON\Database\Query\Condition\ComparisonCondition;
 use ON\Database\Query\Condition\ConditionInterface;
@@ -118,7 +123,7 @@ final readonly class SessionAccess
 			$col,
 			$action,
 			$this->execution?->user,
-			$identity === null ? null : $col->getKeyFromRecord($identity),
+			$identity === null ? null : $col->getKeyFromRecord(FieldValues::toPhp($col, $identity, $this->gateway)),
 			data: $data,
 			parent: $parent,
 			relation: $relation,
@@ -270,6 +275,18 @@ final readonly class SessionAccess
 			ChangeOperation::Delete => Action::Delete,
 		};
 
+		foreach ($authorizedFields as $name => $value) {
+			$field = $col->getField($name);
+			if ($field !== null && ! $value instanceof ValueRef) {
+				$authorizedFields[$name] = $this->gateway->to(
+					StorageRepresentation::class,
+					$value,
+					PhpRepresentation::class,
+					LeafNodeResolution::fromField($field),
+				);
+			}
+		}
+
 		return $this->operation($col, $action, $identity, $authorizedFields, $parent, $relation, $cmd->permission, $checkingWriteResult);
 	}
 
@@ -314,7 +331,8 @@ final readonly class SessionAccess
 				$this->deny();
 			}
 			$parent = $this->nestedParentOperation($origin['owner'], $link, $attempt);
-			$identity = $parent->key?->getValues();
+			$owner = $origin['owner']->getRecord();
+			$identity = $owner === null ? null : $this->recordIdentity($owner, $attempt);
 			if ($identity === null) {
 				$this->deny();
 			}

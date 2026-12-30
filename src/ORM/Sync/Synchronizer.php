@@ -32,12 +32,17 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Mapping;
 use ON\Data\Mapper\PropertySnapshot;
+use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Mapper\Representation\StorageRepresentation;
+use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Persistence\Session;
 use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Representation\TrackedRepresentation;
+use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\EntityRef;
@@ -51,9 +56,9 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
+use ON\Data\Record\ValueRef;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Support\ValueComparison;
 use RuntimeException;
 use function spl_object_id;
 use function sprintf;
@@ -118,13 +123,15 @@ final class Synchronizer
 	private ?RecordStore $activeRecords = null;
 	private ?SyncObservationSnapshot $activeObservations = null;
 	private PropertySnapshot $reader;
+	private readonly ConversionGateway $gateway;
 
 	/** @param (Closure(Key): Record)|null $resolveReference */
 	public function __construct(
 		private readonly ?RecordStore $records = null,
 		private readonly ?Closure $resolveReference = null,
-		private readonly ?ConversionGateway $gateway = null,
+		?ConversionGateway $gateway = null,
 	) {
+		$this->gateway = $gateway ?? Mapping::getDefaultGateway();
 		$this->defaultSchemas = new WeakMap();
 	}
 
@@ -407,23 +414,18 @@ final class Synchronizer
 				continue;
 			}
 			$indexRoot = $observedRoot !== null && $source->isRepresented();
+			$edits = $paths = [];
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
 				if (! array_key_exists($path, $props)) {
 					continue;
 				}
 				$currentValue = $props[$path];
-				if ($indexRoot) {
-					$column = $field->getFieldName();
-					if (! array_key_exists($column, $observedRoot) || ! ValueComparison::equals($observedRoot[$column], $currentValue)) {
-						$observedRoot[$column] = $currentValue;
-					}
-				}
 				if (! $field->isWritable() || $field->isImplicit()) {
 					continue;
 				}
 				$hasBaseline = array_key_exists($path, $tracked->fieldBaseline);
-				$unchanged = $hasBaseline && ValueComparison::equals($currentValue, $tracked->fieldBaseline[$path]);
+				$unchanged = $hasBaseline && $currentValue === $tracked->fieldBaseline[$path];
 				++$observedCount;
 				if (! $unchanged) {
 					$captured[$path] = $currentValue;
@@ -433,7 +435,23 @@ final class Synchronizer
 				}
 
 				$column = $field->getFieldName();
-				$this->applyScalar($targetRec, ChangeOperation::Update, $column, $currentValue, allowOrderedPatchOverwrite: false);
+				if (array_key_exists($column, $edits) && $edits[$column] !== $currentValue) {
+					throw new RuntimeException("Sync conflict on {$targetRec->collection->getName()}.{$column} between projection aliases.");
+				}
+				$edits[$column] = $currentValue;
+				$paths[$column][] = $path;
+			}
+			foreach (FieldValues::fromPhp($targetRec->collection, $edits, $this->gateway) as $column => $value) {
+				if ($indexRoot) {
+					$observedRoot[$column] = $value;
+				}
+				if (! $targetRec->has($column) || $targetRec->get($column) !== $value) {
+					$this->applyScalar($targetRec, ChangeOperation::Update, $column, $value);
+				} else {
+					foreach ($paths[$column] as $path) {
+						$tracked->fieldBaseline[$path] = $captured[$path];
+					}
+				}
 			}
 		}
 
@@ -453,10 +471,11 @@ final class Synchronizer
 				continue;
 			}
 			$baselineEntry = $tracked->computedBaseline[$path] ?? null;
-			if ($baselineEntry !== null && ValueComparison::equals($captured[$path], $baselineEntry['value'])) {
+			if ($baselineEntry !== null && $captured[$path] === $baselineEntry['value']) {
 				continue;
 			}
 
+			$changed = false;
 			$assignments = $computed->decompose($captured[$path]);
 			$baselineDecomposed = $baselineEntry['decomposed'] ?? null;
 			foreach ($assignments as $outputKey => $assignedValue) {
@@ -472,11 +491,23 @@ final class Synchronizer
 				}
 
 				$column = $outputField->getFieldName();
+				$definition = $targetRec->collection->getFields()->get($column);
+				$assignedValue = $this->gateway->to(
+					PhpRepresentation::class,
+					$assignedValue,
+					StorageRepresentation::class,
+					LeafNodeResolution::fromField($definition),
+				);
 				if ($targetRec->has($column)) {
-					$unchanged = ValueComparison::equals($assignedValue, $targetRec->get($column));
+					$unchanged = $assignedValue === $targetRec->get($column);
 				} else {
 					$unchanged = $baselineDecomposed !== null && array_key_exists($outputKey, $baselineDecomposed)
-						&& ValueComparison::equals($assignedValue, $baselineDecomposed[$outputKey]);
+						&& $assignedValue === $this->gateway->to(
+							PhpRepresentation::class,
+							$baselineDecomposed[$outputKey],
+							StorageRepresentation::class,
+							LeafNodeResolution::fromField($definition),
+						);
 				}
 
 				if ($unchanged) {
@@ -498,12 +529,16 @@ final class Synchronizer
 				}
 
 				if ($observedRoot !== null && $outputField->getSourcePath() === $representedPath) {
-					if (! array_key_exists($column, $observedRoot) || ! ValueComparison::equals($observedRoot[$column], $assignedValue)) {
+					if (! array_key_exists($column, $observedRoot) || $observedRoot[$column] !== $assignedValue) {
 						$observedRoot[$column] = $assignedValue;
 					}
 				}
 
-				$this->applyScalar($targetRec, ChangeOperation::Update, $column, $assignedValue, allowOrderedPatchOverwrite: false);
+				$changed = true;
+				$this->applyScalar($targetRec, ChangeOperation::Update, $column, $assignedValue);
+			}
+			if (! $changed) {
+				$tracked->computedBaseline[$path]['value'] = $captured[$path];
 			}
 		}
 
@@ -515,7 +550,7 @@ final class Synchronizer
 				continue;
 			}
 			if (array_key_exists($path, $tracked->unselectedBaseline)
-				&& ValueComparison::equals($currentValue, $tracked->unselectedBaseline[$path])) {
+				&& $currentValue === $tracked->unselectedBaseline[$path]) {
 				continue;
 			}
 			$fieldNode = FieldNode::bind($rootCollection, $origin, $path, $path);
@@ -527,16 +562,24 @@ final class Synchronizer
 			if ($tracked->schema->getSource($sourcePath)?->hasField($fieldNode->getFieldName()) ?? false) {
 				continue;
 			}
+			$column = $fieldNode->getFieldName();
+			$value = $this->gateway->to(
+				PhpRepresentation::class,
+				$currentValue,
+				StorageRepresentation::class,
+				LeafNodeResolution::fromField(
+					$targetRec->collection->getFields()->get($column),
+				)
+			);
 			if ($observedRoot !== null && $sourcePath === $representedPath) {
-				$column = $fieldNode->getFieldName();
-				if (! array_key_exists($column, $observedRoot) || ! ValueComparison::equals($observedRoot[$column], $currentValue)) {
-					$observedRoot[$column] = $currentValue;
-				}
+				$observedRoot[$column] = $value;
 			}
 			++$observedCount;
 			$captured[$path] = $currentValue;
 			$extended[$path] = $fieldNode;
-			$this->applyScalar($targetRec, ChangeOperation::Update, $fieldNode->getFieldName(), $currentValue, allowOrderedPatchOverwrite: false);
+			if (! $targetRec->has($column) || $targetRec->get($column) !== $value) {
+				$this->applyScalar($targetRec, ChangeOperation::Update, $column, $value);
+			}
 		}
 
 		if ($extended !== []) {
@@ -571,7 +614,7 @@ final class Synchronizer
 	private function applyWriteIntent(WriteIntent $item, RepresentationTracker $representations): ?CreatedDto
 	{
 		$rootValues = null;
-		if ($item->hasRecord() && $this->uniqueSpecsFor($item->getTargetCollection()) !== []) {
+		if (! $item->isTrackedDtoUpdate() && $item->hasRecord() && $this->uniqueSpecsFor($item->getTargetCollection()) !== []) {
 			$rootValues = $item->getRootScalarValues($this->reader);
 			$record = $item->getInternalRecord();
 			$this->indexLocalUniqueKeys($record->collection, array_replace($record->getFields(), $rootValues));
@@ -623,7 +666,7 @@ final class Synchronizer
 					continue;
 				}
 				foreach ($assertions as $assertion) {
-					if (! ValueComparison::equals($contribution['value'], $assertion['value'])) {
+					if ($contribution['value'] !== $assertion['value']) {
 						throw new RuntimeException(sprintf(
 							'Sync conflict on %s.%s between representations/intents (%s vs %s).',
 							$assertion['collection'],
@@ -711,7 +754,9 @@ final class Synchronizer
 			: ChangeSet::update($record))->atSubmissionPhase($phase);
 
 		$existing = $this->scalarContributions[$oid][$column] ?? null;
-		if ($existing !== null && ! ValueComparison::equals($existing['value'], $value) && ! ($allowOrderedPatchOverwrite && $existing['ordered'])) {
+		if ($existing !== null && $existing['value'] !== $value
+			&& ! ($value instanceof ValueRef && $existing['value'] instanceof ValueRef && $value->equals($existing['value']))
+			&& ! ($allowOrderedPatchOverwrite && $existing['ordered'])) {
 			throw new RuntimeException(sprintf(
 				"Sync conflict on %s.%s between representations/intents (%s vs %s).",
 				$record->collection->getName(),
@@ -1170,7 +1215,7 @@ final class Synchronizer
 		$extraFields = [];
 
 		if ($schema !== null) {
-			foreach ($schema->getRootValues($props) as $column => $value) {
+			foreach (FieldValues::collect($schema->getAssignments($props)) as $column => $value) {
 				if (! isset($pkColSet[$column])) {
 					$scalars[$column] = $value;
 				} elseif ($value !== null) {
@@ -1207,7 +1252,7 @@ final class Synchronizer
 			if (isset($pkColSet[$col])) {
 				continue;
 			}
-			if (array_key_exists($col, $scalars) && ! ValueComparison::equals($scalars[$col], $val)) {
+			if (array_key_exists($col, $scalars) && $scalars[$col] !== $val) {
 				throw new RuntimeException(sprintf(
 					"Conflicting scalar values on discovered '%s.%s' (%s vs %s).",
 					$collection->getName(),
@@ -1222,7 +1267,7 @@ final class Synchronizer
 			}
 		}
 
-		return [$scalars, $baseSchema->withAdditionalFields(...$extraFields)];
+		return [FieldValues::fromPhp($collection, $scalars, $this->gateway), $baseSchema->withAdditionalFields(...$extraFields)];
 	}
 
 	/** @return list<list<string>> */

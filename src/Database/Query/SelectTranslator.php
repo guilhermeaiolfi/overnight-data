@@ -8,6 +8,7 @@ use function array_unique;
 use Closure;
 use InvalidArgumentException;
 use function min;
+use ON\Data\Database\DatabaseRepresentation;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
@@ -33,6 +34,7 @@ use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\FunctionCallExpression;
 use ON\Data\Query\Expression\LiteralExpression;
 use ON\Data\Query\Expression\RawSqlExpression;
+use ON\Data\Query\Expression\RecordLiteral;
 use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\SubqueryExpression;
@@ -594,12 +596,11 @@ final class SelectTranslator
 		if ($expression instanceof LiteralExpression) {
 			$value = $expression->getValue();
 			if ($value !== null && $conversionField !== null) {
-				$value = $this->gateway->to(
-					PhpRepresentation::class,
-					$value,
-					StorageRepresentation::class,
-					LeafNodeResolution::fromField($conversionField),
-				);
+				$leaf = LeafNodeResolution::fromField($conversionField);
+				if (! $expression instanceof RecordLiteral) {
+					$value = $this->gateway->to(PhpRepresentation::class, $value, StorageRepresentation::class, $leaf);
+				}
+				$value = DatabaseRepresentation::encode($this->gateway, $leaf, $value);
 			}
 
 			return DbExpr::literal($value);

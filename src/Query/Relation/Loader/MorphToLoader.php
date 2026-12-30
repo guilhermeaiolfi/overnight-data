@@ -70,7 +70,7 @@ final class MorphToLoader extends AbstractLoader
 			foreach (array_chunk($references, max(1, $this->getSeparateQueryBatchSize())) as $chunk) {
 				$query->getConditionList()->replaceByTag(
 					ConditionTag::CORRELATION,
-					x()->inKeys($query, $link->keys, $chunk),
+					x()->inKeys($query, $link->keys, $chunk, canonical: true),
 				);
 				$rows = [];
 				foreach ($query->fetchTargetRows($right) as [$values, $row]) {

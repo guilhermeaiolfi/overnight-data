@@ -12,6 +12,10 @@ use ON\Data\Definition\Field\Generator\FieldGeneratorFactory;
 use ON\Data\Definition\Field\Generator\GenerationContext;
 use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Field\Generator\When;
+use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Mapper\Representation\StorageRepresentation;
+use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Hook\Enrichment;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
@@ -40,7 +44,7 @@ final class FieldGenerators
 	private readonly CollectionInterface $collection;
 	private ?FieldGeneratorFactory $factory = null;
 
-	public function __construct(Command $command)
+	public function __construct(Command $command, private readonly ConversionGateway $gateway)
 	{
 		$this->collection = $command->getCollection();
 		$this->when = match ($command->kind) {
@@ -209,12 +213,17 @@ final class FieldGenerators
 		$generated = $generator->generate(new GenerationContext(
 			$this->collection,
 			$field,
-			$current,
+			FieldValues::toPhp($this->collection, $current, $this->gateway),
 			$this->when,
 			$config['arg'],
-			$original,
+			FieldValues::toPhp($this->collection, $original, $this->gateway),
 		));
-		$payload->set($name, $generated, Origin::Behavior);
+		$payload->set($name, $this->gateway->to(
+			PhpRepresentation::class,
+			$generated,
+			StorageRepresentation::class,
+			LeafNodeResolution::fromField($field),
+		), Origin::Behavior);
 		unset($this->pending[$name], $this->blocked[$name], $this->generators[$name]);
 
 		return true;
