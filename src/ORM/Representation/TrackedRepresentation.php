@@ -120,11 +120,9 @@ final class TrackedRepresentation
 	public function refresh(RecordStore $store, array $publishedFields): void
 	{
 		// A sibling read can advance the store without changing what this DTO observed.
-		$confirmed = static function (Record $observed) use ($store, $publishedFields): Record {
-			$current = $store->getCurrent($observed);
-
-			return $current->isDeleted() || isset($publishedFields[$observed->getIdentity()]) ? $current : $observed;
-		};
+		$confirmed = static fn (Record $observed): Record => isset($publishedFields[$observed->getIdentity()])
+			? $store->getCurrent($observed)
+			: $observed;
 		$sources = array_map($confirmed, $this->representation->getSources());
 		if ($sources !== $this->representation->getSources()) {
 			$this->representation = new RecordRepresentation(

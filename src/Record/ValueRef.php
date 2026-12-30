@@ -33,6 +33,9 @@ final readonly class ValueRef
 	/** @param array<string, scalar|null|self> $workingFields */
 	public function resolve(array $workingFields = [], ?RecordStore $store = null): int|float|string|bool|null|self
 	{
+		if ($store?->isDeleted($this->record)) {
+			return $this;
+		}
 		if (array_key_exists($this->field, $workingFields)) {
 			$value = $workingFields[$this->field];
 
@@ -40,6 +43,6 @@ final readonly class ValueRef
 		}
 		$record = $store?->getCurrent($this->record) ?? $this->record;
 
-		return ! $record->isDeleted() && $record->has($this->field) ? $record->get($this->field) : $this;
+		return $record->has($this->field) ? $record->get($this->field) : $this;
 	}
 }

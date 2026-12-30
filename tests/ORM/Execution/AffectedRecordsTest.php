@@ -55,8 +55,8 @@ final class AffectedRecordsTest extends TestCase
 		$session = new Session($this->database, $registry);
 		$tracked = $session->load($images, ['id' => 10, 'label' => 'confirmed']);
 		$veto = true;
-		$session->forCollection($images)->afterDelete(static function (Outcome $outcome) use ($tracked, &$veto): void {
-			self::assertFalse($tracked->isDeleted());
+		$session->forCollection($images)->afterDelete(static function (Outcome $outcome) use ($session, $tracked, &$veto): void {
+			self::assertFalse($session->recordStore->isDeleted($tracked));
 			self::assertSame('confirmed', $tracked->get('label'));
 			self::assertEqualsCanonicalizing(['a', 'b'], array_column($outcome->getRecords(), 'label'));
 			if ($veto) {
@@ -72,11 +72,11 @@ final class AffectedRecordsTest extends TestCase
 		} catch (DomainException $failure) {
 			self::assertSame('Veto', $failure->getMessage());
 		}
-		self::assertFalse($tracked->isDeleted());
+		self::assertFalse($session->recordStore->isDeleted($tracked));
 		self::assertSame([10, 11], $this->ownerImageIds());
 		$veto = false;
 		self::assertTrue($session->flush());
-		self::assertTrue($session->recordStore->getCurrent($tracked)->isDeleted());
+		self::assertTrue($session->recordStore->isDeleted($tracked));
 		self::assertSame(['DELETE', 'DELETE'], $this->pdo->statements);
 	}
 

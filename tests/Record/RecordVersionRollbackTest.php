@@ -49,7 +49,7 @@ final class RecordVersionRollbackTest extends TestCase
 				self::assertSame(2, $newlyCreated->get('id'));
 
 				$store->remove($existing);
-				self::assertTrue($store->getCurrent($existing)->isDeleted());
+				self::assertTrue($store->isDeleted($existing));
 
 				throw new RuntimeException('abort');
 			});
@@ -58,7 +58,7 @@ final class RecordVersionRollbackTest extends TestCase
 			self::assertSame('abort', $error->getMessage());
 		}
 
-		self::assertFalse($existing->isDeleted());
+		self::assertFalse($store->isDeleted($existing));
 		self::assertSame(100, $refPrice->record->get($refPrice->getFieldName()));
 		self::assertSame($existing, $store->query(new RecordSlice($items, ['code'], ['a']))->getOne());
 		self::assertSame($existing, $store->find($items->getKey(1)));
@@ -162,8 +162,14 @@ final class RecordVersionRollbackTest extends TestCase
 
 		$store->remove($first);
 		$replacement = $store->ingest($items, ['id' => 1, 'code' => 'c']);
-		self::assertTrue($store->getCurrent($latest)->isDeleted());
-		self::assertFalse($first->isDeleted());
+		self::assertTrue($store->isDeleted($latest));
+		self::assertTrue($store->isDeleted($first));
+		self::assertFalse($store->isDeleted($replacement));
+		self::assertSame($first, $store->getCurrent($first));
+		self::assertSame('a', $first->get('code'));
+		$reference = $first->ref('code');
+		self::assertSame($reference, $reference->resolve(store: $store));
+		self::assertSame('c', $replacement->ref('code')->resolve(store: $store));
 		self::assertSame($replacement, $store->find($first->getKey()));
 		$this->expectException(LogicException::class);
 		$store->ingest($items, ['owner' => 1], $first);

@@ -25,7 +25,6 @@ final readonly class Record
 		public CollectionInterface $collection,
 		?Key $key = null,
 		array $initialFields = [],
-		private bool $deleted = false,
 	) {
 		if ($key !== null && $key->getCollection() !== $collection) {
 			throw new InvalidArgumentException('Record key belongs to another collection.');
@@ -125,17 +124,12 @@ final readonly class Record
 		return KeyTuple::extract($fields, $this->fields);
 	}
 
-	public function isDeleted(): bool
-	{
-		return $this->deleted;
-	}
-
 	/** @param array<string, mixed> $values */
 	public function withValues(array $values): self
 	{
 		foreach ($values as $name => $value) {
 			if (! $this->has($name) || $this->fields[$name] !== $value) {
-				return new self($this->collection, $this->key, array_replace($this->fields, $values), $this->deleted);
+				return new self($this->collection, $this->key, array_replace($this->fields, $values));
 			}
 		}
 
@@ -152,11 +146,6 @@ final readonly class Record
 			}
 		}
 
-		return new self($this->collection, $this->key, $next, $this->deleted);
-	}
-
-	public function asDeleted(): self
-	{
-		return new self($this->collection, $this->key, $this->fields, true);
+		return new self($this->collection, $this->key, $next);
 	}
 }

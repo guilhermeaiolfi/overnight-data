@@ -161,7 +161,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$this->execution->behaviors,
 		);
 		$this->attacher = new RepresentationAttacher($this->recordStore, $this->representations, $this->gateway, $this->bindCollection(...));
-		$this->reconciler = new Reconciler($this->gateway, $this->services, $this->attacher);
+		$this->reconciler = new Reconciler($this->gateway, $this->services, $this->attacher, $this->recordStore);
 		$this->lastReconciliation = ReconciliationReport::empty();
 		$this->defaultSchemas = new WeakMap();
 		$this->queryExecutor = $queryExecutor ?? new SelectExecutor($this->database, $this->gateway);
@@ -860,7 +860,6 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			onReconcile: function (PublishedRecordChanges $publication) use ($evidence, $readback): void {
 				$this->lastReconciliation = $this->reconciler->reconcile(
 					$this->representations,
-					$this->recordStore,
 					$readback,
 					$publication,
 					$evidence,
@@ -908,12 +907,11 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 				?? throw new RuntimeException('Object is not a tracked representation in this Session.');
 		}
 
-		$record = $this->recordStore->getCurrent($record);
-		if ($record->isDeleted()) {
+		if ($this->recordStore->isDeleted($record)) {
 			throw new InvalidArgumentException('Cannot use a deleted record in this Session.');
 		}
 
-		return $record;
+		return $this->recordStore->getCurrent($record);
 	}
 
 	/**

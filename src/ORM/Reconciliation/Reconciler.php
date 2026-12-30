@@ -52,6 +52,7 @@ final class Reconciler
 		private readonly ConversionGateway $gateway,
 		private readonly ServiceResolverInterface $services,
 		private readonly RepresentationAttacher $attacher,
+		private readonly RecordStore $records,
 	) {
 	}
 
@@ -60,7 +61,6 @@ final class Reconciler
 	 */
 	public function reconcile(
 		RepresentationTracker $representations,
-		RecordStore $records,
 		RelationReadback $readback,
 		PublishedRecordChanges $publication,
 		SyncObservationInterface $evidence,
@@ -74,7 +74,7 @@ final class Reconciler
 		foreach ($evidence->createdDtos() as $created) {
 			$dto = $created->dto;
 			$rec = $publication->getRecord($created->record);
-			if ($rec->isDeleted()) {
+			if ($this->records->isDeleted($rec)) {
 				continue;
 			}
 			$tracked = $this->attacher->prepareRecord(
@@ -92,7 +92,7 @@ final class Reconciler
 
 		$this->seedCommittedRelationBaselines($representations, $evidence->newRelations(), $publication);
 		foreach ($representations->participating($evidence) as ['tracked' => $tracked]) {
-			$tracked->refresh($records, $publication->fields);
+			$tracked->refresh($this->records, $publication->fields);
 		}
 
 		foreach ($representations->participating($evidence) as $dto => ['tracked' => $tracked, 'includeRelations' => $includeRelations]) {
@@ -125,7 +125,6 @@ final class Reconciler
 					$reader->read($dto),
 					$reader,
 					$representations,
-					$records,
 					$readback,
 					$publication,
 					$evidence,
@@ -148,7 +147,7 @@ final class Reconciler
 			if ($tracked === null || $tracked->ignored || isset($tracked->relationBaselines[$property])) {
 				continue;
 			}
-			$members = array_filter(array_map($publication->getRecord(...), $relation->members), static fn (Record $member): bool => ! $member->isDeleted());
+			$members = array_filter(array_map($publication->getRecord(...), $relation->members), fn (Record $member): bool => ! $this->records->isDeleted($member));
 			if ($members === [] && $relation->members !== []) {
 				continue;
 			}
@@ -382,7 +381,6 @@ final class Reconciler
 		array $props,
 		PropertySnapshot $reader,
 		RepresentationTracker $representations,
-		RecordStore $records,
 		RelationReadback $readback,
 		PublishedRecordChanges $publication,
 		SyncObservationInterface $evidence,
@@ -407,9 +405,9 @@ final class Reconciler
 
 			$nav = $readback->getMembership($rec, $relDef);
 			if ($nav === null) {
-				$nav = RelationDispatcher::navigate($relDef, $rec, $records, $this->services);
+				$nav = RelationDispatcher::navigate($relDef, $rec, $this->records, $this->services);
 			} else {
-				$nav['members'] = array_map($records->getCurrent(...), $nav['members']);
+				$nav['members'] = array_map($this->records->getCurrent(...), $nav['members']);
 				if ($meta['coverage'] === RelationCoverage::Full) {
 					$tracked->relationBaselines[$relProp]['coverage'] = $nav['coverage'];
 				}
@@ -493,7 +491,7 @@ final class Reconciler
 			} else {
 				$baseline['members'] = array_values(array_filter(
 					$baseline['members'],
-					static fn (Record $member): bool => ! $member->isDeleted() && ! isset($removed[$member->getIdentity()]),
+					fn (Record $member): bool => ! $this->records->isDeleted($member) && ! isset($removed[$member->getIdentity()]),
 				));
 			}
 
@@ -515,7 +513,7 @@ final class Reconciler
 		}
 		$baseline['members'] = $currentMembers;
 		if (! $authoritative
-			&& ($currentRecord === null || (! $currentRecord->isDeleted() && ! isset($removed[$currentRecord->getIdentity()])))) {
+			&& ($currentRecord === null || (! $this->records->isDeleted($currentRecord) && ! isset($removed[$currentRecord->getIdentity()])))) {
 			return;
 		}
 
@@ -581,7 +579,7 @@ final class Reconciler
 		$navCoverage = $nav['coverage'];
 		$baseline = &$tracked->relationBaselines[$relProp];
 		foreach ($meta['occurrences'] ?? [] as $id => [$occurrence, $target]) {
-			if ($occurrence->isDeleted() || $target->isDeleted()
+			if ($this->records->isDeleted($occurrence) || $this->records->isDeleted($target)
 				|| (($navCoverage === RelationCoverage::Full || isset($removed[$target->getIdentity()])) && ! $target->isIn($confirmed))) {
 				unset($baseline['occurrences'][$id]);
 			}
@@ -594,7 +592,8 @@ final class Reconciler
 			// already reflected and remains confirmed (without injecting unreflected members that would cause phantom unlinks).
 			$nextBaseline = [];
 			foreach ($this->extractProjectedPairs($observed, $representations) as [$object, $memberRec]) {
-				if ($memberRec->isDeleted() || $representations->getTracked($object)?->getOccurrence()?->isDeleted()) {
+				$occurrence = $representations->getTracked($object)?->getOccurrence();
+				if ($this->records->isDeleted($memberRec) || ($occurrence !== null && $this->records->isDeleted($occurrence))) {
 					continue;
 				}
 				if ((isset($removed[$memberRec->getIdentity()]) || $navCoverage === RelationCoverage::Full)
@@ -656,11 +655,12 @@ final class Reconciler
 			}
 		}
 		foreach ($pairs as [$object, $member]) {
-			if (isset($meta['occurrences']) && $representations->getTracked($object)?->getOccurrence()?->isDeleted()) {
+			$occurrence = $representations->getTracked($object)?->getOccurrence();
+			if ($occurrence !== null && $this->records->isDeleted($occurrence)) {
 				continue;
 			}
 			$confirmedMember = $member->isIn($confirmed);
-			if ((! $isFullUnfilteredDto && $member->isDeleted())
+			if ((! $isFullUnfilteredDto && $this->records->isDeleted($member))
 				|| (! $confirmedMember && (isset($removed[$member->getIdentity()]) || $navCoverage === RelationCoverage::Full))) {
 				continue;
 			}

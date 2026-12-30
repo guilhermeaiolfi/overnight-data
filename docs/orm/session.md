@@ -46,6 +46,10 @@ Use `getValue()` for a single field. The stored identity is the ordered field ma
 
 A `Record` is an immutable observation. Later reads and writes can replace the version in the store. To read the latest managed version, call `$store->find($key)`. Compare `$first->getIdentity() === $second->getIdentity()` for row identity and `$first === $second` for the exact version. Identity is local to the collection instance. Keyless rows and pending inserts match only themselves. Use `getKey()` for a database key.
 
+Use `$store->isDeleted($record)` to check whether this store has confirmed a deletion. A transaction can see the deletion while the session still sees the original row. Rollback discards that change. Eviction only removes the row from the indexes and leaves deletion unknown.
+
+After deletion, `$record->get('name')` still reads the observed value if it was loaded. If a new row reuses the primary key, `$store->find($key)` returns the new row. The old observation stays deleted in that store, and its field references cannot resolve against the replacement.
+
 A complete alternate unique tuple can locate an existing row for a partial update. An observation without a complete primary key stays local until you pass it to `$store->ingest($collection, $remainingFields, $partial)` with the missing components. If that key already exists, only fields supplied in the completion call update the managed row. Collections without a primary key stay outside the store even when they declare a unique index. This includes unkeyed through rows.
 
 Use `$record->ref('fieldName')` for each referenced field, including each component of a composite key. A pending insert gains a database identity through its execution result. After commit use the write intent's `getKey()` to look up the row. A retained draft never changes.

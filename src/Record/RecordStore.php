@@ -50,15 +50,20 @@ final class RecordStore implements RecordIndexInterface
 		return $this->state->records[spl_object_id($key->getCollection())][$key->getHash()] ?? null;
 	}
 
-	/** Resolve retained observations for live operations. Eviction is not deletion. */
+	/** Versions share a Key instance. A later row reusing its values has a new Key. */
+	public function isDeleted(Record $record): bool
+	{
+		$key = $record->getKey();
+
+		return $key !== null && isset($this->state->deleted[$key]);
+	}
+
+	/** A deleted observation must never resolve to a replacement with the same primary key. */
 	public function getCurrent(Record $record): Record
 	{
 		$key = $record->getKey();
-		if ($key === null || $record->isDeleted()) {
+		if ($key === null || $this->isDeleted($record)) {
 			return $record;
-		}
-		if (isset($this->state->deleted[$key])) {
-			return $record->asDeleted();
 		}
 
 		return $this->find($key) ?? $record;
@@ -239,7 +244,7 @@ final class RecordStore implements RecordIndexInterface
 	/** @internal */
 	public function contains(Record $record): bool
 	{
-		return ($key = $record->getKey()) !== null && $this->find($key) !== null && ! $record->isDeleted() && ! isset($this->state->deleted[$key]);
+		return ($key = $record->getKey()) !== null && ! $this->isDeleted($record) && $this->find($key) !== null;
 	}
 
 	/**
@@ -323,7 +328,7 @@ final class RecordStore implements RecordIndexInterface
 			$targetRecord = $targetRecord->withValues($confirmedFields);
 		}
 		$target = $targetRecord === null ? null : $this->getCurrent($targetRecord);
-		if ($target?->isDeleted()) {
+		if ($target !== null && $this->isDeleted($target)) {
 			throw new LogicException("Cannot ingest into a deleted Record on '{$collection->getName()}'.");
 		}
 		$matched = $this->findUnique($collection, $confirmedFields);
@@ -357,7 +362,7 @@ final class RecordStore implements RecordIndexInterface
 			return;
 		}
 		$this->assertUnlocked();
-		if ($record->isDeleted() || isset($this->state->deleted[$key])) {
+		if ($this->isDeleted($record)) {
 			throw new LogicException('Cannot install a deleted Record.');
 		}
 		$this->index($record);
@@ -384,7 +389,7 @@ final class RecordStore implements RecordIndexInterface
 		$this->assertUnlocked();
 		$record = $this->getCurrent($record);
 		$key = $record->getKey();
-		if ($key !== null && ! $record->isDeleted()) {
+		if ($key !== null && ! $this->isDeleted($record)) {
 			$this->state->deleted[$key] = true;
 			$this->detach($record, downgradeFullSlices: false);
 		}
@@ -436,10 +441,10 @@ final class RecordStore implements RecordIndexInterface
 			throw new LogicException('Cannot follow a link from another collection.');
 		}
 
-		$source = $this->getCurrent($source);
-		if ($source->isDeleted()) {
+		if ($this->isDeleted($source)) {
 			return ['members' => [], 'coverage' => RelationCoverage::Unknown];
 		}
+		$source = $this->getCurrent($source);
 		$left = $link->keys->getLeftFields();
 		$right = $link->keys->getRightFields();
 		$tuple = $source->getScalarTuple($left);

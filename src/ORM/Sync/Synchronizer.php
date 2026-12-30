@@ -974,7 +974,7 @@ final class Synchronizer
 			// Objects from another projection may already represent an existing link.
 			$link ??= $owner->collection->getRelation($relation)->getRelationPath()->resolveStep(0);
 			$keys ??= $owner->getScalarTuple($link->keys->getLeftFields());
-			if ($occurrence->isDeleted() || $occurrence->collection !== $link->target || $keys === null
+			if ($this->activeRecords?->isDeleted($occurrence) || $occurrence->collection !== $link->target || $keys === null
 				|| $keys !== $occurrence->getScalarTuple($link->keys->getRightFields())) {
 				throw new RuntimeException('Membership does not match the relation endpoints.');
 			}
