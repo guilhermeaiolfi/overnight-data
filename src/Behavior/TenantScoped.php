@@ -189,7 +189,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 				if ($command->kind === ChangeOperation::Update && $command->getRecord() === null) {
 					$readback = WriteReadback::forBulkUpdate($runtime->database());
 				}
-				$rows = $outcome->rows;
+				$rows = $outcome->getRows();
 				if ($command->kind === ChangeOperation::Delete && $outcome->affectedRows === 1 && ! empty($prepared[$command])) {
 					$rows = [($rows[0] ?? []) + $prepared[$command]];
 				}

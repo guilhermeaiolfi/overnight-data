@@ -6,6 +6,6 @@ namespace ON\Data\Support\Exception;
 
 use RuntimeException;
 
-class ValueSnapshotException extends RuntimeException
+class ImmutableValueException extends RuntimeException
 {
 }

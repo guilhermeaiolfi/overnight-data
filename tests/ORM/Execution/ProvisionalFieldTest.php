@@ -74,7 +74,7 @@ final class ProvisionalFieldTest extends TestCase
 			$command->returning->add('id');
 		});
 		$hooks->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($events): void {
-			self::assertSame([['id' => 1]], $outcome->rows);
+			self::assertSame([['id' => 1]], $outcome->getRows());
 			$record = $outcome->command->getRecord() ?? throw new LogicException('Expected an identity update.');
 			$found = false;
 			$value = $after->provisionalField($record, 'label', $found);

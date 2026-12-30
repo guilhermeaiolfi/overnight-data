@@ -120,7 +120,7 @@ final class AffectedRecordsTest extends TestCase
 			self::assertSame('old', $outcome->getRecords()[0]->label);
 		})->returning('label');
 		$session->on(ReportHook::Committed, static function (array $outcomes): void {
-			self::assertSame([], $outcomes[0]->rows);
+			self::assertSame([], $outcomes[0]->getRows());
 		});
 		$session->delete($session->identify($lines, ['orderId' => 4, 'position' => 1]));
 		self::assertTrue($session->flush());

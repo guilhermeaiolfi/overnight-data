@@ -10,6 +10,8 @@ use function is_array;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Write\Origin;
+use ON\Data\Record\ValueRef;
+use ON\Data\Support\ImmutableValue;
 
 /**
  * Field collection shared by ChangeSet and Command.
@@ -105,7 +107,7 @@ final class FieldValues
 		if ($this->collection !== null && ! $this->collection->hasField($field)) {
 			throw new InvalidArgumentException("Unknown field '{$this->collection->getName()}.{$field}'.");
 		}
-		$this->values[$field] = $value;
+		$this->values[$field] = $value instanceof ValueRef ? $value : ImmutableValue::isolate($value);
 		$this->origins[$field] = $origin;
 	}
 

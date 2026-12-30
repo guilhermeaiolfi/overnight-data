@@ -5,14 +5,10 @@ declare(strict_types=1);
 namespace ON\Data\Query\Relation;
 
 use ON\Data\Query\Exception\LoadRuntimeException;
+use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 
-/**
- * Deterministic scalar/tuple encoder for record identity and relation key matching.
- *
- * Integer strings (e.g. MySQL derived/window columns returned as strings) encode
- * identically to native integers so separate-query correlation matches reliably.
- */
+/** Strict logical key matching after driver value conversion. */
 final class KeyEncoder
 {
 	private function __construct()
@@ -22,8 +18,7 @@ final class KeyEncoder
 	public static function encodeValue(mixed $value): string
 	{
 		return match (true) {
-			is_int($value) => 'n:' . $value,
-			is_string($value) => self::encodeString($value),
+			is_int($value), is_string($value) => KeyTuple::encodeValue($value),
 			is_float($value) => 'f:' . serialize($value),
 			is_bool($value) => 'b:' . ($value ? '1' : '0'),
 			default => throw LoadRuntimeException::nonScalarKeyValue('(value)', $value),
@@ -85,14 +80,5 @@ final class KeyEncoder
 		}
 
 		return $hasNull ? null : $values;
-	}
-
-	private static function encodeString(string $value): string
-	{
-		if (preg_match('/^-?(0|[1-9]\d*)$/', $value) === 1) {
-			return 'n:' . $value;
-		}
-
-		return 's:' . strlen($value) . ':' . $value;
 	}
 }

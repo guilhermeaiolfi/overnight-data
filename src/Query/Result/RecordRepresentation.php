@@ -10,6 +10,7 @@ use function count;
 use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Support\ImmutableValue;
 use OutOfBoundsException;
 
 /**
@@ -21,6 +22,9 @@ use OutOfBoundsException;
  */
 final readonly class RecordRepresentation
 {
+	/** @var array<string, mixed> */
+	private array $values;
+
 	/**
 	 * @param array<string, FieldNode> $fields
 	 * @param array<int|string, Record> $sources
@@ -32,9 +36,14 @@ final readonly class RecordRepresentation
 		private Record $rootRecord,
 		private array $fields = [],
 		private array $sources = [],
-		private array $values = [],
+		array $values = [],
 		private array $relations = [],
 	) {
+		$isolated = [];
+		foreach ($values as $path => $value) {
+			$isolated[$path] = $value instanceof ConfirmedComputation ? $value : ImmutableValue::isolate($value);
+		}
+		$this->values = $isolated;
 	}
 
 	public function getSchema(): RepresentationSchema

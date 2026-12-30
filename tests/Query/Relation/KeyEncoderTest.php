@@ -6,16 +6,19 @@ namespace Tests\ON\Data\Query\Relation;
 
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Relation\KeyEncoder;
+use ON\Data\Record\KeyTuple;
 use PHPUnit\Framework\TestCase;
 
 final class KeyEncoderTest extends TestCase
 {
-	public function testIntegerAndCanonicalIntegerStringEncodeIdentically(): void
+	public function testIntegerAndStringKeysUseTheRecordTupleEncoding(): void
 	{
-		self::assertSame(KeyEncoder::encodeValue(42), KeyEncoder::encodeValue('42'));
-		self::assertSame(KeyEncoder::encodeValue(-7), KeyEncoder::encodeValue('-7'));
-		self::assertSame(KeyEncoder::encodeValue(0), KeyEncoder::encodeValue('0'));
-		self::assertNotSame(KeyEncoder::encodeValue(42), KeyEncoder::encodeValue('042'));
+		foreach ([16, -7, 0] as $integer) {
+			self::assertSame(KeyTuple::encodeValue($integer), KeyEncoder::encodeValue($integer));
+			self::assertSame(KeyTuple::encodeValue((string) $integer), KeyEncoder::encodeValue((string) $integer));
+			self::assertNotSame(KeyEncoder::encodeValue($integer), KeyEncoder::encodeValue((string) $integer));
+		}
+		self::assertNotSame(KeyEncoder::encodeValue('42'), KeyEncoder::encodeValue('042'));
 	}
 
 	public function testCompositeTuplesDoNotCollideOnDelimiterCharacters(): void

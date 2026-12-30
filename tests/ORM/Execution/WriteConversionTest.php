@@ -73,9 +73,9 @@ final class WriteConversionTest extends TestCase
 		self::assertSame($firstMeta, $record->get('meta'));
 		self::assertEquals(new DateTimeImmutable('2026-08-17 12:30:00'), $record->get('createdAt'));
 		self::assertInstanceOf(Outcome::class, $outcomes[0]);
-		self::assertSame($firstDate, $outcomes[0]->rows[0]['publishedAt']);
-		self::assertSame($firstMeta, $outcomes[0]->rows[0]['meta']);
-		self::assertSame($record->get('createdAt'), $outcomes[0]->rows[0]['createdAt']);
+		self::assertSame($firstDate, $outcomes[0]->getRows()[0]['publishedAt']);
+		self::assertSame($firstMeta, $outcomes[0]->getRows()[0]['meta']);
+		self::assertSame($record->get('createdAt'), $outcomes[0]->getRows()[0]['createdAt']);
 
 		$projection = $session->query($articles)->to(ArticleProjection::class)->writable($session)->fetchOne(1);
 		self::assertInstanceOf(ArticleProjection::class, $projection);
@@ -99,7 +99,7 @@ final class WriteConversionTest extends TestCase
 		self::assertSame($nextDate, $record->get('publishedAt'));
 		self::assertSame($nextMeta, $record->get('meta'));
 		self::assertInstanceOf(Outcome::class, $outcomes[1]);
-		self::assertInstanceOf(DateTimeImmutable::class, $outcomes[1]->rows[0]['createdAt']);
+		self::assertInstanceOf(DateTimeImmutable::class, $outcomes[1]->getRows()[0]['createdAt']);
 
 		$writes = $database->fetchOne('SELECT total_changes() AS writes');
 		self::assertTrue($session->flush());

@@ -12,10 +12,8 @@ use function array_key_first;
 use function array_keys;
 use function array_replace;
 use function array_values;
-use BackedEnum;
 use Closure;
 use function count;
-use DateTimeInterface;
 use function implode;
 use function in_array;
 use function intdiv;
@@ -414,10 +412,10 @@ final class Synchronizer
 				if (! array_key_exists($path, $props)) {
 					continue;
 				}
-				$currentValue = $props[$path];
+				$currentValue = TrackedRepresentation::isolateField($props[$path], $path);
 				if ($indexRoot) {
 					$column = $field->getFieldName();
-					if (! array_key_exists($column, $observedRoot) || $observedRoot[$column] !== $currentValue) {
+					if (! array_key_exists($column, $observedRoot) || ! ValueComparison::equals($observedRoot[$column], $currentValue)) {
 						$observedRoot[$column] = $currentValue;
 					}
 				}
@@ -425,7 +423,7 @@ final class Synchronizer
 					continue;
 				}
 				$hasBaseline = array_key_exists($path, $tracked->fieldBaseline);
-				$unchanged = $hasBaseline && $currentValue === $tracked->fieldBaseline[$path];
+				$unchanged = $hasBaseline && ValueComparison::equals($currentValue, $tracked->fieldBaseline[$path]);
 				++$observedCount;
 				if (! $unchanged) {
 					$captured[$path] = $currentValue;
@@ -447,22 +445,22 @@ final class Synchronizer
 			if (! array_key_exists($path, $props)) {
 				continue;
 			}
-			$currentValue = $props[$path];
 			$observedComputed[$path] = true;
-			$captured[$path] = TrackedRepresentation::snapshotComputed($currentValue, $path);
+			$captured[$path] = TrackedRepresentation::isolateComputed($props[$path], $path);
 			++$observedCount;
 
 			if (! $computed->isWritable()) {
 				continue;
 			}
 			$baselineEntry = $tracked->computedBaseline[$path] ?? null;
-			if ($baselineEntry !== null && $captured[$path] === $baselineEntry['snapshot']) {
+			if ($baselineEntry !== null && ValueComparison::equals($captured[$path], $baselineEntry['value'])) {
 				continue;
 			}
 
-			$assignments = $computed->decompose($currentValue);
+			$assignments = $computed->decompose($captured[$path]);
 			$baselineDecomposed = $baselineEntry['decomposed'] ?? null;
 			foreach ($assignments as $outputKey => $assignedValue) {
+				$assignedValue = TrackedRepresentation::isolateComputed($assignedValue, $path);
 				$outputField = $computed->getOutputs()[$outputKey];
 				$targetRec = $tracked->getRecordForSourceKey($outputField->getSourcePathKey());
 				if ($targetRec === null) {
@@ -479,7 +477,7 @@ final class Synchronizer
 					$unchanged = ValueComparison::equals($assignedValue, $targetRec->get($column));
 				} else {
 					$unchanged = $baselineDecomposed !== null && array_key_exists($outputKey, $baselineDecomposed)
-						&& TrackedRepresentation::snapshotComputed($assignedValue, $path) === $baselineDecomposed[$outputKey];
+						&& ValueComparison::equals($assignedValue, $baselineDecomposed[$outputKey]);
 				}
 
 				if ($unchanged) {
@@ -501,7 +499,7 @@ final class Synchronizer
 				}
 
 				if ($observedRoot !== null && $outputField->getSourcePath() === $representedPath) {
-					if (! array_key_exists($column, $observedRoot) || $observedRoot[$column] !== $assignedValue) {
+					if (! array_key_exists($column, $observedRoot) || ! ValueComparison::equals($observedRoot[$column], $assignedValue)) {
 						$observedRoot[$column] = $assignedValue;
 					}
 				}
@@ -514,20 +512,12 @@ final class Synchronizer
 		$extended = [];
 		$origin = $tracked->schema->getOrigin();
 		foreach ($props as $path => $currentValue) {
-			if (! is_string($path)) {
+			if (! is_string($path) || TrackedRepresentation::unselectedWritableField($tracked->schema, $path, $currentValue) === null) {
 				continue;
 			}
+			$currentValue = TrackedRepresentation::isolateField($currentValue, $path);
 			if (array_key_exists($path, $tracked->unselectedBaseline)
-				&& $currentValue === $tracked->unselectedBaseline[$path]) {
-				continue;
-			}
-			$fieldDef = TrackedRepresentation::unselectedWritableField($tracked->schema, $path);
-			if ($fieldDef === null) {
-				continue;
-			}
-			if ($rootCollection->hasRelation($path)
-				&& ((is_object($currentValue) && ! $currentValue instanceof DateTimeInterface && ! $currentValue instanceof BackedEnum)
-					|| (is_array($currentValue) && $fieldDef->getType() !== 'json'))) {
+				&& ValueComparison::equals($currentValue, $tracked->unselectedBaseline[$path])) {
 				continue;
 			}
 			$fieldNode = FieldNode::bind($rootCollection, $origin, $path, $path);
@@ -541,7 +531,7 @@ final class Synchronizer
 			}
 			if ($observedRoot !== null && $sourcePath === $representedPath) {
 				$column = $fieldNode->getFieldName();
-				if (! array_key_exists($column, $observedRoot) || $observedRoot[$column] !== $currentValue) {
+				if (! array_key_exists($column, $observedRoot) || ! ValueComparison::equals($observedRoot[$column], $currentValue)) {
 					$observedRoot[$column] = $currentValue;
 				}
 			}
@@ -1219,7 +1209,7 @@ final class Synchronizer
 			if (isset($pkColSet[$col])) {
 				continue;
 			}
-			if (array_key_exists($col, $scalars) && $scalars[$col] !== $val) {
+			if (array_key_exists($col, $scalars) && ! ValueComparison::equals($scalars[$col], $val)) {
 				throw new RuntimeException(sprintf(
 					"Conflicting scalar values on discovered '%s.%s' (%s vs %s).",
 					$collection->getName(),
@@ -1388,14 +1378,14 @@ final class Synchronizer
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
 				if (array_key_exists($path, $props)) {
-					$this->activeObservations->recordScalar($dto, $path, $props[$path]);
+					$this->activeObservations->recordScalar($dto, $path, TrackedRepresentation::isolateField($props[$path], $path));
 				}
 			}
 		}
 		foreach ($schema->getComputedNodes() as $computed) {
 			$path = $computed->getPath();
 			if (array_key_exists($path, $props)) {
-				$this->activeObservations->recordScalar($dto, $path, TrackedRepresentation::snapshotComputed($props[$path], $path));
+				$this->activeObservations->recordScalar($dto, $path, TrackedRepresentation::isolateComputed($props[$path], $path));
 			}
 		}
 	}

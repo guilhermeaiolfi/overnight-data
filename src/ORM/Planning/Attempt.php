@@ -38,6 +38,7 @@ use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Record\ValueRef;
 use ON\Data\Support\ServiceResolverInterface;
+use ON\Data\Support\ValueComparison;
 use ON\Database\Query\SelectBuilder;
 use RuntimeException;
 use function spl_object_id;
@@ -887,7 +888,7 @@ final class Attempt
 			return $a->equals($b);
 		}
 
-		return $a === $b && (! $unique || $a !== null);
+		return $unique ? (is_int($a) || is_string($a)) && $a === $b : ValueComparison::equals($a, $b);
 	}
 
 	/** @param array<string, true> $visiting */

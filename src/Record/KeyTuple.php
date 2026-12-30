@@ -41,12 +41,17 @@ final class KeyTuple
 		return implode("\0", $fields);
 	}
 
+	public static function encodeValue(int|string $value): string
+	{
+		return is_int($value) ? 'i:' . $value : 's:' . strlen($value) . ':' . $value;
+	}
+
 	/** @param list<int|string> $values */
 	public static function encode(array $values): string
 	{
 		$parts = [];
 		foreach ($values as $value) {
-			$parts[] = is_int($value) ? 'i:' . $value : 's:' . strlen($value) . ':' . $value;
+			$parts[] = self::encodeValue($value);
 		}
 
 		return implode('|', $parts);

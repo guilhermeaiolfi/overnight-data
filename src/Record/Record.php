@@ -5,13 +5,10 @@ declare(strict_types=1);
 namespace ON\Data\Record;
 
 use ArgumentCountError;
-use function array_key_exists;
-use function array_replace;
 use function func_num_args;
 use InvalidArgumentException;
 use function is_int;
 use function is_string;
-use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use OutOfBoundsException;
@@ -70,7 +67,7 @@ final class Record
 			throw new ArgumentCountError('Record::has() expects 1 argument; read contextual values from RecordRepresentation instead.');
 		}
 
-		return array_key_exists($field, $this->state->fields);
+		return $this->state->has($field);
 	}
 
 	public function get(string $field): mixed
@@ -78,17 +75,17 @@ final class Record
 		if (func_num_args() > 1) {
 			throw new ArgumentCountError('Record::get() expects 1 argument; read contextual values from RecordRepresentation instead.');
 		}
-		if (! array_key_exists($field, $this->state->fields)) {
+		if (! $this->state->has($field)) {
 			throw new OutOfBoundsException("Field '{$this->collection->getName()}.{$field}' is not loaded on Record.");
 		}
 
-		return $this->state->fields[$field];
+		return $this->state->get($field);
 	}
 
 	/** @return array<string, mixed> */
 	public function getFields(): array
 	{
-		return $this->state->fields;
+		return $this->state->getFields();
 	}
 
 	/** @internal */
@@ -100,18 +97,7 @@ final class Record
 	/** @internal Absence on reload invalidates the previous FK without asserting it became null. */
 	public function forgetFields(array $fields): void
 	{
-		$primary = $this->collection->hasPrimaryKey() ? $this->collection->getPrimaryKey() : [];
-		$next = $this->state->fields;
-		$changed = false;
-		foreach ($fields as $field) {
-			if (! in_array($field, $primary, true) && array_key_exists($field, $next)) {
-				unset($next[$field]);
-				$changed = true;
-			}
-		}
-		if ($changed) {
-			$this->state = new SharedState($next, $this->state->key, $this->state->deleted);
-		}
+		$this->state = $this->state->withoutFields($this->collection, $fields);
 	}
 
 	/**
@@ -122,7 +108,7 @@ final class Record
 	 */
 	public function getScalarTuple(array $fields): ?array
 	{
-		return KeyTuple::extract($fields, $this->state->fields);
+		return $this->state->getScalarTuple($fields);
 	}
 
 	public function isDeleted(): bool
@@ -149,14 +135,7 @@ final class Record
 		if ($key->getCollection() !== $this->collection) {
 			throw new InvalidArgumentException('Record key belongs to another collection.');
 		}
-		self::assertSupportedKey($key);
-		$current = $this->state;
-		if ($current->key !== null && ! $current->key->equals($key)) {
-			throw new LogicException("Record already has a different confirmed Key on '{$this->collection->getName()}'.");
-		}
-
-		$merged = array_replace($current->fields, $key->getValues());
-		$this->state = new SharedState($merged, $key, $current->deleted);
+		$this->state = $this->state->withKey($key);
 	}
 
 	/** @param array<string, mixed> $values */
@@ -173,45 +152,7 @@ final class Record
 	 */
 	public function prepareValues(array $values): SharedState
 	{
-		$current = $this->state;
-		if ($values === []) {
-			return $current;
-		}
-		if ($current->key !== null) {
-			foreach ($current->key->getValues() as $field => $expected) {
-				if (array_key_exists($field, $values) && $values[$field] !== $expected) {
-					throw new LogicException("Record already has a different confirmed Key on '{$this->collection->getName()}'.");
-				}
-			}
-		}
-
-		$currentFields = $current->fields;
-		if ($currentFields === []) {
-			$merged = $values;
-		} else {
-			$changed = false;
-			foreach ($values as $field => $value) {
-				if (! array_key_exists($field, $currentFields) || $currentFields[$field] !== $value) {
-					$changed = true;
-
-					break;
-				}
-			}
-			if (! $changed) {
-				return $current;
-			}
-			$merged = array_replace($currentFields, $values);
-		}
-
-		$key = $current->key;
-		if ($key === null && $this->collection->hasPrimaryKey()) {
-			$tuple = KeyTuple::extract($this->collection->getPrimaryKey(), $merged);
-			if ($tuple !== null) {
-				$key = $this->collection->getKey($tuple);
-			}
-		}
-
-		return new SharedState($merged, $key, $current->deleted);
+		return $this->state->withValues($this->collection, $values);
 	}
 
 	/**
@@ -227,8 +168,6 @@ final class Record
 	/** @internal */
 	public function markDeleted(): void
 	{
-		if (! $this->state->deleted) {
-			$this->state = new SharedState($this->state->fields, $this->state->key, deleted: true);
-		}
+		$this->state = $this->state->asDeleted();
 	}
 }

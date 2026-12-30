@@ -35,6 +35,7 @@ use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\ValueNodeInterface;
 use ON\Data\Support\ServiceResolverInterface;
+use ON\Data\Support\ValueComparison;
 use function sort;
 use function spl_object_id;
 
@@ -197,23 +198,23 @@ final class Reconciler
 				}
 				if (! $record->has($column)) {
 					if ($created && $present) {
-						$tracked->fieldBaseline[$path] = $props[$path];
+						$tracked->fieldBaseline[$path] = TrackedRepresentation::isolateField($props[$path], $path);
 					}
 
 					continue;
 				}
 
 				$confirmed = $record->get($column);
-				$current = $props[$path] ?? null;
-				if (! $present || $current !== $confirmed) {
+				$current = TrackedRepresentation::isolateField($props[$path] ?? null, $path);
+				if (! $present || ! ValueComparison::equals($current, $confirmed)) {
 					if ($evidence->hasScalar($dto, $path)) {
-						$lateEdit = $present && $current !== $evidence->scalar($dto, $path);
+						$lateEdit = $present && ! ValueComparison::equals($current, $evidence->scalar($dto, $path));
 					} elseif ($evidence->observedScalars($dto)) {
 						// Field was absent during sync capture and assigned afterwards.
 						$lateEdit = $present;
 					} else {
 						$observed = array_key_exists($path, $tracked->fieldBaseline) ? $tracked->fieldBaseline[$path] : $current;
-						$lateEdit = $present && $current !== $observed;
+						$lateEdit = $present && ! ValueComparison::equals($current, $observed);
 					}
 					if ($lateEdit) {
 						$issues[] = new ReconciliationIssue(
@@ -227,7 +228,7 @@ final class Reconciler
 						$updates[$path] = $confirmed;
 					}
 				}
-				$tracked->fieldBaseline[$path] = $confirmed;
+				$tracked->fieldBaseline[$path] = TrackedRepresentation::isolateField($confirmed, $path);
 				if ($field->isPublic()) {
 					$boundFields[$path] = $field;
 				}
@@ -281,7 +282,7 @@ final class Reconciler
 					$observed = $evidence->scalar($dto, $path);
 					$present = array_key_exists($path, $props);
 					$current = $props[$path] ?? null;
-					if ($present && TrackedRepresentation::snapshotComputed($current, $path) !== $observed) {
+					if ($present && ! ValueComparison::equals(TrackedRepresentation::isolateComputed($current, $path), $observed)) {
 						$issues[] = new ReconciliationIssue(
 							$dto,
 							$path,
@@ -295,11 +296,11 @@ final class Reconciler
 					foreach ($computed->getOutputs() as $outputKey => $outputField) {
 						$outputRecord = $tracked->getRecordForSourceKey($outputField->getSourcePathKey());
 						if ($outputRecord !== null && $outputRecord->has($outputField->getFieldName())) {
-							$nextDecomposed[$outputKey] = TrackedRepresentation::snapshotComputed($outputRecord->get($outputField->getFieldName()), $path);
+							$nextDecomposed[$outputKey] = TrackedRepresentation::isolateComputed($outputRecord->get($outputField->getFieldName()), $path);
 						}
 					}
 					$tracked->computedBaseline[$path] = [
-						'snapshot' => $observed,
+						'value' => TrackedRepresentation::isolateComputed($observed, $path),
 						'decomposed' => $nextDecomposed,
 					];
 				}
@@ -308,26 +309,24 @@ final class Reconciler
 			}
 
 			$boundValues[$path] = new ConfirmedComputation($computed, $inputs);
-			$confirmed = $boundValues[$path]->value();
-			$confirmedSnapshot = TrackedRepresentation::snapshotComputed($confirmed, $path);
+			$confirmed = TrackedRepresentation::isolateComputed($boundValues[$path]->value(), $path);
 
 			$present = array_key_exists($path, $props);
 			if (! $present && ! $reader->isUninitialized($dto, $path)) {
-				$tracked->computedBaseline[$path] = ['snapshot' => $confirmedSnapshot];
+				$tracked->computedBaseline[$path] = ['value' => $confirmed];
 
 				continue;
 			}
 
-			$current = $props[$path] ?? null;
-			$currentSnapshot = $present ? TrackedRepresentation::snapshotComputed($current, $path) : null;
-			if (! $present || $currentSnapshot !== $confirmedSnapshot) {
+			$current = TrackedRepresentation::isolateComputed($props[$path] ?? null, $path);
+			if (! $present || ! ValueComparison::equals($current, $confirmed)) {
 				if ($evidence->hasScalar($dto, $path)) {
-					$lateEdit = $present && $currentSnapshot !== $evidence->scalar($dto, $path);
+					$lateEdit = $present && ! ValueComparison::equals($current, $evidence->scalar($dto, $path));
 				} elseif ($evidence->observedScalars($dto)) {
 					$lateEdit = $present;
 				} else {
-					$baselineSnapshot = $tracked->computedBaseline[$path]['snapshot'] ?? null;
-					$lateEdit = $present && isset($tracked->computedBaseline[$path]) && $currentSnapshot !== $baselineSnapshot;
+					$baseline = $tracked->computedBaseline[$path]['value'] ?? null;
+					$lateEdit = $present && isset($tracked->computedBaseline[$path]) && ! ValueComparison::equals($current, $baseline);
 				}
 				if ($lateEdit) {
 					$issues[] = new ReconciliationIssue(
@@ -341,7 +340,7 @@ final class Reconciler
 					$updates[$path] = $confirmed;
 				}
 			}
-			$tracked->computedBaseline[$path] = ['snapshot' => $confirmedSnapshot];
+			$tracked->computedBaseline[$path] = ['value' => $confirmed];
 		}
 
 		if ($updates !== []) {
@@ -354,9 +353,9 @@ final class Reconciler
 					throw new MappingException("Mapped output '{$path}' is missing after updating " . $dto::class . '.');
 				}
 				if ($tracked->schema->find($path) instanceof ComputedNode) {
-					$tracked->computedBaseline[$path] = ['snapshot' => TrackedRepresentation::snapshotComputed($values[$path], $path)];
+					$tracked->computedBaseline[$path] = ['value' => TrackedRepresentation::isolateComputed($values[$path], $path)];
 				} else {
-					$tracked->fieldBaseline[$path] = $values[$path];
+					$tracked->fieldBaseline[$path] = TrackedRepresentation::isolateField($values[$path], $path);
 				}
 			}
 		}
@@ -400,7 +399,7 @@ final class Reconciler
 			$nav = RelationDispatcher::navigate($relDef, $rec, $records, $this->services);
 			$hasObserved = $evidence->hasRelation($dto, $relProp);
 			$observed = $hasObserved ? $evidence->relation($dto, $relProp) : null;
-			$lateEdit = $hasObserved && $current !== $observed;
+			$lateEdit = $hasObserved && ! ValueComparison::equals($current, $observed);
 			$removed = $ownerUnlinks[$relName] ?? [];
 
 			if ($meta['singular']) {

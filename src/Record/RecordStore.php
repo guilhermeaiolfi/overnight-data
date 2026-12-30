@@ -16,6 +16,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Key;
+use ON\Data\Support\ValueComparison;
 use RuntimeException;
 use function sort;
 use const SORT_NUMERIC;
@@ -335,7 +336,7 @@ final class RecordStore implements RecordIndexInterface
 				throw new LogicException('Cannot attach a new row while RecordStore is locked.');
 			}
 			foreach ($confirmedFields as $field => $value) {
-				if (! $record->has($field) || $record->get($field) !== $value) {
+				if (! $record->has($field) || ! ValueComparison::equals($record->get($field), $value)) {
 					throw new LogicException('Only confirmed values already in RecordStore can be attached while it is locked.');
 				}
 			}
@@ -370,8 +371,8 @@ final class RecordStore implements RecordIndexInterface
 		$needsIndex = $stateChanged || ! $this->contains($record);
 
 		// The initial lookup checked every supplied tuple. Only a merge can complete another one.
-		if ($needsIndex && $previousState->fields !== []) {
-			$keys = self::uniqueEntries($collection, $candidate->fields);
+		if ($needsIndex && ! $previousState->isEmpty()) {
+			$keys = self::uniqueEntries($collection, $candidate->getFields());
 			$this->validateUniqueEntries($record, $keys);
 		}
 

@@ -41,6 +41,7 @@ use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
+use ON\Data\Support\ValueComparison;
 use ON\Database\Database;
 use ON\Database\Exception\ReadbackConditionException;
 use ON\Database\Query\Condition\ComparisonCondition;
@@ -662,7 +663,7 @@ final class CommandExecutor
 	{
 		foreach ($agreements as [$field, $expected]) {
 			$resolvedExpected = $this->resolveValue($expected);
-			if (! array_key_exists($field, $resolved) || $resolved[$field] !== $resolvedExpected) {
+			if (! array_key_exists($field, $resolved) || ! ValueComparison::equals($resolved[$field], $resolvedExpected)) {
 				throw new RuntimeException("Shared column agreement failed on '{$col->getName()}.{$field}'.");
 			}
 		}

@@ -765,7 +765,7 @@ final class TenantScopedTest extends TestCase
 			self::assertSame(ChangeOperation::Delete, $outcome->command->kind);
 			self::assertTrue($outcome->command->returning->isEmpty());
 			self::assertSame(1, $outcome->affectedRows);
-			self::assertSame([], $outcome->rows);
+			self::assertSame([], $outcome->getRows());
 		});
 		$session->bulk($registry->getCollection('comments'))->all()->delete();
 		$session->flush();

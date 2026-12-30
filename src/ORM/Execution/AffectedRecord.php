@@ -4,14 +4,19 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Execution;
 
+use ON\Data\Support\ImmutableValue;
 use OutOfBoundsException;
 
 /** Detached snapshot in logical field names. Missing fields never trigger a query. */
 final readonly class AffectedRecord
 {
+	/** @var array<string, mixed> */
+	private array $values;
+
 	/** @internal @param array<string, mixed> $values */
-	public function __construct(private array $values)
+	public function __construct(array $values)
 	{
+		$this->values = ImmutableValue::isolateArray($values);
 	}
 
 	public function get(string $field): mixed

@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Write;
 
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\ORM\Support\ConditionValues;
 use ON\Data\ORM\Sync\Synchronizer;
+use ON\Data\Record\ValueRef;
+use ON\Data\Support\ImmutableValue;
 use ON\Database\Query\Condition\ConditionInterface;
 use ON\Database\Query\Tag\TagSet;
 
@@ -15,6 +18,12 @@ use ON\Database\Query\Tag\TagSet;
  */
 final readonly class PendingBulkWrite
 {
+	/** @var array<string, mixed> */
+	public array $values;
+
+	/** @var list<array{condition: ConditionInterface, tags: TagSet, explicit: bool, meta: array<string, mixed>}> */
+	public array $conditions;
+
 	/**
 	 * @param array<string, mixed> $values
 	 * @param list<array{condition: ConditionInterface, tags: TagSet, explicit: bool, meta: array<string, mixed>}> $conditions
@@ -22,10 +31,26 @@ final readonly class PendingBulkWrite
 	public function __construct(
 		public ChangeOperation $operation,
 		public CollectionInterface $collection,
-		public array $values,
-		public array $conditions,
+		array $values,
+		array $conditions,
 		public bool $allowAll,
 	) {
+		$isolatedValues = [];
+		foreach ($values as $field => $value) {
+			$isolatedValues[$field] = $value instanceof ValueRef ? $value : ImmutableValue::isolate($value);
+		}
+		$this->values = $isolatedValues;
+
+		$isolatedConditions = [];
+		foreach ($conditions as $entry) {
+			$isolatedConditions[] = [
+				'condition' => ConditionValues::isolate($entry['condition']),
+				'tags' => $entry['tags'],
+				'explicit' => $entry['explicit'],
+				'meta' => ImmutableValue::isolateArray($entry['meta']),
+			];
+		}
+		$this->conditions = $isolatedConditions;
 	}
 
 	public function toChangeSet(): ChangeSet
