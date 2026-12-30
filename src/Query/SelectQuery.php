@@ -925,6 +925,29 @@ final class SelectQuery implements QuerySourceInterface
 	}
 
 	/**
+	 * @internal Read scoped occurrences and their relation bindings without attaching DTOs.
+	 * @return list<RecordRepresentation>
+	 */
+	public function fetchRepresentations(): array
+	{
+		if ($this->requiresOperation()) {
+			return $this->execute(Action::List, null, static fn (self $query) => $query->fetchRepresentations());
+		}
+		$query = $this->fetchQuery(true);
+		$query->fetchSchema = $query->getRepresentationSchema();
+		$runtime = $query->createLoadRuntime(new RecordStore());
+		$roots = [];
+
+		try {
+			iterator_count($runtime->fetchRows(false, $roots));
+
+			return $roots;
+		} finally {
+			$runtime->releaseSelections();
+		}
+	}
+
+	/**
 	 * Fetch a page and named counts inside one list operation. Each count ignores
 	 * pagination and can omit conditions by tag prefix. Policy and behavior scopes
 	 * apply to every statement. The original query retains all its conditions.

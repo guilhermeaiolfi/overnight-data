@@ -40,9 +40,15 @@ $reference = $session->identify($images, $key);
 $record = $session->recordStore->find($key);
 ~~~
 
-Records use definition fields, including renamed keys. With `field('itemId', 'int')->column('id')`, `$session->load($items, ['itemId' => 7])` produces a record whose `get('itemId')` returns 7. Direct store calls such as `ingest()`, `findBy()` and `markCoverage()` use `itemId`. ORM commands, hooks, authorization and outcome rows all use logical fields. SQL expressions and database commands use physical columns. Wildcard results expose only declared fields.
+Records use definition fields, including renamed keys. With `field('itemId', 'int')->column('id')`, `$session->load($items, ['itemId' => 7])` produces a record whose `get('itemId')` returns 7. Direct store calls such as `ingest()`, `query()` and `markCoverage()` use `itemId`. ORM commands, hooks, authorization and outcome rows all use logical fields. SQL expressions and database commands use physical columns. Wildcard results expose only declared fields.
 
 Use `getValue()` for a single field. The stored identity is the ordered field map. The physical column map is derived from the definition. Serialization, equality and hashing still use the collection name and typed field values. Sessions reject keys from another registry. The record store partitions all indexes and slice coverage by collection instance, even for collections with equal names. Record identities and SQL relation correlation share the same strict logical key normalization after driver value conversion, requiring non-null scalars and distinguishing `16` from `'16'`.
+
+A `Record` is an immutable observation. Later reads and writes can replace the version in the store. To read the latest managed version, call `$store->find($key)`. Compare observations with `$first->sameRow($second)` when you care about row identity. Use `===` to check for the exact same version.
+
+A complete alternate unique tuple can locate an existing row for a partial update. An observation without a complete primary key stays local until you pass it to `$store->ingest($collection, $remainingFields, $partial)` with the missing components. If that key already exists, only fields supplied in the completion call update the managed row. Collections without a primary key stay outside the store even when they declare a unique index. This includes unkeyed through rows.
+
+Use `$record->ref('fieldName')` for each referenced field, including each component of a composite key. A pending insert gains a database identity through its execution result. After commit use the write intent's `getKey()` to look up the row. A retained draft never changes.
 
 ### Record values and DTO edits
 
@@ -165,7 +171,7 @@ A condition on the old title applies only to the original match. A required tena
 
 The session requests the key, written columns, declared generated columns and explicitly requested fields. Reading the final row also observes SQLite AFTER triggers. A trigger that changes unrelated columns requires those columns to be declared or requested. The record store receives converted values. The extra internal columns do not broaden the projection exposed to outcome hooks. See the [identity update tests](../../tests/ORM/Execution/ScopedIdentityUpdateTest.php).
 
-For example, if an update requests only `id` and a trigger uppercases the submitted `label`, the outcome still contains only `id`. In the execution hook, `provisionalField($record, 'label', $found)` and a dependent `ValueRef` use the converted value already read for that update. An observed SQL NULL sets `$found` to true. An unobserved field may have no provisional value. The [regression tests](../../tests/ORM/Execution/ProvisionalFieldTest.php) cover both cases.
+For example, if an update requests only `id` and a trigger uppercases the submitted `label`, the outcome still contains only `id`. In the execution hook, `$scope->resolve($record->ref('label'))` and dependent writes use the converted value already read for that update. A known SQL NULL resolves to `null`. When the value is unavailable, resolution returns the original `ValueRef`. A newer unresolved assignment prevents fallback to an older value. The [regression tests](../../tests/ORM/Execution/ProvisionalFieldTest.php) cover both cases.
 
 MySQL and MariaDB normally use a locking read, the guarded UPDATE and a final read. This path accepts repeatable filters on the target row. A nonpersistent connection opened by ON\Database with `options: [PDO::MYSQL_ATTR_FOUND_ROWS => true]` can skip the first read and accept relational filters. This changes the count reported by the driver for all updates on that connection. A repeated value reports one affected row in that mode. An externally provided PDO uses the conservative strategy.
 
@@ -242,7 +248,7 @@ Use the [relation metadata keys](../definition-extension-guide.md#relation-loade
 
 `RecordStore::query($collection)->where('field', $value)->getAll()` returns matches in the same order as `RecordStore::query($collection)->getAll()`. `where()` uses exact canonical scalar equality, hits unique or secondary indexes, and tracks slice coverage; `filter()` runs a PHP predicate in memory (slower scan) and always reports `RelationCoverage::Unknown`. Updating an existing record preserves its place, even when it leaves a matching slice and later returns. Evicting and reattaching it puts it at the end. Rollback restores the original order. Query selections retain their own ordering and pagination.
 
-`RecordStore::atomic($operation)` returns the callback result. If the callback throws, the store restores membership, key and secondary indexes, coverage and the previous state of records changed through the store. Existing references still point at the same objects. An inner failure can be caught and retried. A successful inner operation remains subject to outer rollback.
+`RecordStore::atomic($operation)` returns the callback result. If the callback throws, the store restores membership, key and secondary indexes, coverage and the previous versions in the store. Versions retained by a caller keep the values they observed, even if the operation rolled back. An inner failure can be caught and retried. A successful inner operation remains subject to outer rollback.
 
 This scope covers store operations only. It does not undo direct object edits, projection tracking or database writes. Session hydration coordinates projection tracking separately. Flush publication and atomic store operations cannot overlap.
 
@@ -253,6 +259,10 @@ A writable session fetch loads logical values and keys into the store before map
 The store combines fields from selected sources and relation loaders by declared identity as rows arrive. Each supplied field replaces its previous value, including when the new value is null. Omitted fields keep their values. Aliases for the same field within one source row must agree. A failed fetch, mapping or attachment restores the previous values, indexes, slices and attachments.
 
 A known-key relation load uses the same publication process. The owner tuple is only a correlation input. Unkeyed through rows supply neither persistent identities nor complete through-row coverage.
+
+A projection can know its related endpoints even when the through collection has no primary key. For unique endpoint pairs, the database establishes whether a link exists. Attaching the same pair again preserves the existing row and its attributes, even without a tracked DTO. A confirmed targeted unlink removes that endpoint. For attaches and replacements on tracked owners, the session verifies visible membership before commit using scoped list queries batched by relation and owner key. These queries run with the session's read permissions. Projections of the same owner share the result. Filtered projections retain their limited coverage, and reconciliation runs without querying the database.
+
+A direct write to an unkeyed collection may lack enough information to identify which owners changed. In that case the session withdraws the completeness guarantee for affected paths without inferring that their membership is empty. Reload the relation to obtain current membership.
 
 After commit, the session maps confirmed values back into the same DTO using the selected paths as input keys. Use `#[MapFrom('manager'), MapTo('manager')] public string $label;` for a two-way alias. `MapTo` alone only changes output. A custom mapper exposing private values needs a writer that can update the instance. Declared groups use recursive mapping so updates preserve unselected siblings.
 

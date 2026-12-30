@@ -572,9 +572,9 @@ final class TenantScopedTest extends TestCase
 		$observed = [];
 		if ($observe) {
 			$session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use (&$observed): void {
-				$found = false;
-				$observed[] = $after->provisionalField($outcome->command->getRecord(), 'label', $found);
-				self::assertTrue($found);
+				$value = $after->resolve($outcome->command->getRecord()->ref('label'));
+				self::assertIsString($value);
+				$observed[] = $value;
 			});
 		}
 		for ($id = 1; $id <= 128; $id++) {
@@ -1213,7 +1213,7 @@ final class ForgedValueRefBehavior extends Behavior implements WriteBehaviorInte
 		$hooks->on(CommandHook::Enrich, function (Command $command) use ($posts): void {
 			if ($posts !== null && $this->forgedPostId !== null && $command->kind === ChangeOperation::Create) {
 				$post = new Record($posts, $posts->getKey($this->forgedPostId));
-				$command->values->set('post_id', ValueRef::keyOf($post));
+				$command->values->set('post_id', $post->ref('id'));
 			}
 		});
 	}

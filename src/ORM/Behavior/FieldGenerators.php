@@ -80,7 +80,7 @@ final class FieldGenerators
 	}
 
 	/**
-	 * @param array<int, array<string, mixed>> $workingValues
+	 * @param array<array-key, array<string, mixed>|null> $workingValues
 	 * @return list<Closure>
 	 */
 	public function handlers(array $workingValues, ?FieldValues $executionValues = null): array
@@ -93,7 +93,7 @@ final class FieldGenerators
 		return $handlers;
 	}
 
-	/** @param array<int, array<string, mixed>> $workingValues */
+	/** @param array<array-key, array<string, mixed>|null> $workingValues */
 	private function handler(string $name, FieldInterface $field, array $workingValues, ?FieldValues $executionValues): Closure
 	{
 		return function (Command $cmd, Enrichment $scope) use ($name, $field, $workingValues, $executionValues): ?Closure {
@@ -122,7 +122,7 @@ final class FieldGenerators
 
 	/**
 	 * @param array<string, mixed> $fields
-	 * @param array<int, array<string, mixed>> $workingValues
+	 * @param array<array-key, array<string, mixed>|null> $workingValues
 	 * @return array<string, mixed>
 	 */
 	public function finish(Command $cmd, Attempt $attempt, array $fields, array $workingValues): array
@@ -145,7 +145,7 @@ final class FieldGenerators
 		}
 	}
 
-	/** @param array<int, array<string, mixed>> $workingValues */
+	/** @param array<array-key, array<string, mixed>|null> $workingValues */
 	private function apply(
 		string $name,
 		FieldInterface $field,
@@ -173,14 +173,13 @@ final class FieldGenerators
 		}
 		$record = $cmd->getRecord();
 		$original = $record?->getFields() ?? [];
-		$provisional = $record === null ? [] : ($workingValues[spl_object_id($record)] ?? []);
+		$provisional = $record === null ? [] : ($workingValues[$record->getIdentityHash()] ?? []);
 		$current = array_replace($original, $provisional, $changes);
 		$references = [];
 		foreach ($current as $logical => $value) {
 			if ($value instanceof ValueRef) {
-				$found = false;
-				$resolved = $value->resolve($workingValues[spl_object_id($value->record)] ?? [], $found);
-				if ($found) {
+				$resolved = $scope->resolve($value);
+				if (! $resolved instanceof ValueRef) {
 					$current[$logical] = $resolved;
 				} else {
 					unset($current[$logical]);

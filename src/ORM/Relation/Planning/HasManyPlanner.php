@@ -7,7 +7,6 @@ namespace ON\Data\ORM\Relation\Planning;
 use function array_keys;
 use function array_values;
 use function count;
-use function in_array;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
@@ -30,7 +29,6 @@ use ON\Data\Record\RelationCoverage;
 use ON\Data\Record\ValueRef;
 use ON\Database\Query\Expr;
 use RuntimeException;
-use function spl_object_id;
 use function sprintf;
 
 final readonly class HasManyPlanner implements RelationPlannerInterface
@@ -175,7 +173,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		}
 
 		foreach ($loaded['members'] as $member) {
-			if (in_array($member, $keptTargets, true)) {
+			if ($member->isIn($keptTargets)) {
 				continue;
 			}
 			if (self::isRemovedOrReassignedInAttempt($member, $owner, $fkMap, $attempt)) {
@@ -223,7 +221,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 				return false;
 			}
 			if ($nextVal instanceof ValueRef) {
-				if ($nextVal->record !== $owner) {
+				if (! $nextVal->record->sameRow($owner)) {
 					$differsFromOwner = true;
 				}
 			} elseif ($nextVal !== $ownerVal) {
@@ -243,9 +241,9 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$seen = [];
 		$unique = [];
 		foreach ($records as $record) {
-			$oid = spl_object_id($record);
-			if (! isset($seen[$oid])) {
-				$seen[$oid] = true;
+			$rowId = $record->getIdentityHash();
+			if (! isset($seen[$rowId])) {
+				$seen[$rowId] = true;
 				$unique[] = $record;
 			}
 		}

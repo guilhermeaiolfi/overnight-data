@@ -218,7 +218,7 @@ final class SparseWriteSemanticsTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertTrue($session->getLastReconciliation()->isComplete());
 		self::assertSame('John', $db->fetchOne('SELECT name FROM users WHERE id = 1')['name']);
-		self::assertSame('John', $record->get('name'));
+		self::assertSame('John', $session->recordStore->getCurrent($record)->get('name'));
 
 		self::assertNotSame($querySchema, $editedTracked->schema);
 		self::assertTrue($editedTracked->schema->hasField('name'));
@@ -444,7 +444,7 @@ final class SparseWriteSemanticsTest extends TestCase
 		$this->assertNotReadable($adoptedRep, 'name');
 
 		$sibling = $query->to(SparseUninitializedUserDto::class)->writable($session)->fetchOne(1);
-		self::assertSame($session->representations->getRecord($adopted), $session->representations->getRecord($sibling));
+		self::assertTrue($session->representations->getRecord($adopted)->sameRow($session->representations->getRecord($sibling)));
 		self::assertSame('Stored', $session->representations->getRepresentation($sibling)->get('name'));
 		$this->assertNotReadable($session->representations->getRepresentation($adopted), 'name');
 

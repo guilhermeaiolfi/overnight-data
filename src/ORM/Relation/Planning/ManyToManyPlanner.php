@@ -73,6 +73,10 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		$targetPending = pendingJoinInputs($targetUpdate, $targetKey);
 		[$values, $agreements] = $this->mergeEndpointRefs($relation, $owner, $target, $ownerPending, $targetPending);
 
+		// Unique endpoints identify a link even when the through row cannot enter the store.
+		$endpoints = ! $through->hasPrimaryKey() && $this->identifiesMembership($through, $values)
+			? array_keys($values) : [];
+
 		$rawDefaults = $relation->getMetadata('orm.default_pivot_values', []);
 		/** @var array<string, mixed> $defaults */
 		$defaults = is_array($rawDefaults) ? $rawDefaults : [];
@@ -85,6 +89,9 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 
 		$cmd = $attempt->upsertInsertCommand($through, $values, agreements: $agreements, ignoreIfExists: $ignoreIfExists);
 		if ($cmd !== null) {
+			if ($endpoints !== [] && $cmd->kind === ChangeOperation::Create) {
+				$cmd->ignoreIfExists(fields: $endpoints);
+			}
 			$cmd->realizes($realized);
 			if ($ownerUpdate !== null && $ownerPending !== []) {
 				$cmd->after($ownerUpdate);
@@ -111,6 +118,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 
 		$pivot = $realized instanceof RelationLink ? $realized->occurrence : null;
 		if ($pivot !== null) {
+			$pivot = $recordStore->getCurrent($pivot);
 			if ($pivot->collection !== $through || ! $pivot->hasKey() || $recordStore->find($pivot->getKey()) !== $pivot) {
 				throw new RuntimeException('Membership does not belong to this relation and session.');
 			}
@@ -125,8 +133,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			}
 			$pivot = $recordStore->findUnique($through, $joinMap);
 		}
-		// A unique index may locate an unkeyed record. Only a primary key permits a record command.
-		$keyed = $pivot?->hasKey();
+		$keyed = $pivot !== null;
 		$cs = ChangeSet::delete($keyed ? $pivot : $through)->expect(ExpectedAffectedRows::zeroOrOne());
 		$guards = $keyed ? array_diff_key($joinMap, array_flip($through->getPrimaryKey())) : $joinMap;
 		foreach ($guards as $field => $value) {
@@ -214,7 +221,9 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			$this->planLink($relation, RelationMutation::link($mutation->owner, $t, $mutation->payload), $attempt, ignoreIfExists: true, realized: $realized);
 		}
 
-		$attempt->markCoverageOnCommit($through, array_keys($ownerKey), array_values($ownerRefs), $coverage);
+		if ($through->hasPrimaryKey()) {
+			$attempt->markCoverageOnCommit($through, array_keys($ownerKey), array_values($ownerRefs), $coverage);
+		}
 	}
 
 	/** A single observed match cannot establish uniqueness, especially on a page. */

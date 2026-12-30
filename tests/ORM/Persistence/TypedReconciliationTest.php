@@ -319,6 +319,8 @@ final class TypedReconciliationTest extends TestCase
 		self::assertTrue($session->representations->getRepresentation($first)->has('posts'));
 		self::assertSame([], $session->representations->getRepresentation($first)->get('posts'));
 
+		self::assertSame(1, $movedPost->get('user_id'));
+		$movedPost = $session->recordStore->getCurrent($movedPost);
 		self::assertSame([$movedPost], $second->articles);
 		self::assertFalse(property_exists($second, 'posts'));
 		self::assertSame([$movedPost], $session->representations->getTracked($second)?->relationBaselines['posts']['members']);

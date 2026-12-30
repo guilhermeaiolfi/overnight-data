@@ -36,6 +36,8 @@ use ON\Data\ORM\Hook\HookDispatcher;
 use ON\Data\ORM\Hook\HookPointInterface;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\HooksInterface;
+use ON\Data\ORM\Hook\PlanHook;
+use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\NestedCreations;
@@ -45,6 +47,7 @@ use ON\Data\ORM\Reconciliation\ReconciliationReport;
 use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use function ON\Data\ORM\Relation\relationOwnerCollection;
+use ON\Data\ORM\Relation\RelationReadback;
 use ON\Data\ORM\Representation\RepresentationAttacher;
 use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Support\FieldValues;
@@ -125,7 +128,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	private readonly Database $database;
 	private readonly ConversionGateway $gateway;
 
-	/** @var WeakMap<Record, WeakMap<WriteIntent, true>>|null */
+	/** @var WeakMap<object, WeakMap<WriteIntent, true>>|null */
 	private ?WeakMap $pendingObjects = null;
 	private readonly QueryExecutorInterface $queryExecutor;
 	private readonly SessionAccess $access;
@@ -456,8 +459,8 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		}
 		$record = $intent->getInternalRecord();
 		$this->pendingObjects ??= new WeakMap();
-		$this->pendingObjects[$record] ??= new WeakMap();
-		$this->pendingObjects[$record][$intent] = true;
+		$this->pendingObjects[$record->getKey() ?? $record] ??= new WeakMap();
+		$this->pendingObjects[$record->getKey() ?? $record][$intent] = true;
 	}
 
 	/** @internal */
@@ -593,7 +596,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$this->bindCollection($relation->getCollection());
 		}
 
-		return RelationDispatcher::navigate($relation, $owner, $this->recordStore, $this->services);
+		return RelationDispatcher::navigate($relation, $this->recordStore->getCurrent($owner), $this->recordStore, $this->services);
 	}
 
 	public function ignore(object $dto): void
@@ -646,7 +649,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$resolved = [];
 		foreach ($targets as $target) {
 			$record = $this->resolveRelationTarget($relDef, $target);
-			$occurrence = is_object($target) ? $this->representations->getTracked($target)?->occurrence : null;
+			$occurrence = is_object($target) ? $this->representations->getTracked($target)?->getOccurrence() : null;
 			$resolved[] = new RelationLink($relation, 'unlink', $record, Origin::User, $occurrence);
 		}
 		foreach ($resolved as $change) {
@@ -675,7 +678,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$resolved,
 			$this->representations,
 			new PropertySnapshot($this->gateway),
-			$this->pendingObjects[$ownerRec] ?? [],
+			$this->pendingObjects[$ownerRec->getKey() ?? $ownerRec] ?? [],
 		);
 
 		return $this;
@@ -706,9 +709,9 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$this->pending = array_values(array_filter(
 				$this->pending,
 				static fn ($item): bool => $item instanceof PendingReplacement
-					? $item->owner !== $ownerRec || $item->relation !== $definition
+					? ! $ownerRec->sameRow($item->owner) || $item->relation !== $definition
 					: ! is_array($item)
-						|| $item['owner'] !== $ownerRec
+						|| ! $ownerRec->sameRow($item['owner'])
 						|| $item['change']->relation !== $relation
 						|| $item['change']->action === 'unlink',
 			));
@@ -768,6 +771,10 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 			return $collection === null ? [] : $install($collection, $hooks);
 		});
+
+		$readback = new RelationReadback();
+		$hooks->on(PlanHook::Plan, fn (ChangeSet $change) => $readback->observe($change, $this->representations));
+		$hooks->on(ReportHook::BeforeCommit, fn () => $readback->fetch($this));
 
 		$stage = 'execution';
 		/** @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}> $batch */
@@ -849,18 +856,19 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$forceRollback,
 			$hooks,
 			$this->services,
-			onReconcile: function (PublishedRecordChanges $publication) use ($evidence): void {
+			onReconcile: function (PublishedRecordChanges $publication) use ($evidence, $readback): void {
 				$this->lastReconciliation = $this->reconciler->reconcile(
 					$this->representations,
 					$this->recordStore,
+					$readback,
 					$publication,
 					$evidence,
 				);
 			},
-			onCommitted: static function () use ($batch): void {
+			onCommitted: static function () use ($batch, $attempt): void {
 				foreach ($batch as $item) {
 					if ($item instanceof WriteIntent) {
-						$item->markCommitted();
+						$item->markCommitted($item->getOperation() === ChangeOperation::Create ? $attempt->getResult($item->getInternalRecord()) : null);
 					}
 				}
 			},
@@ -899,6 +907,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 				?? throw new RuntimeException('Object is not a tracked representation in this Session.');
 		}
 
+		$record = $this->recordStore->getCurrent($record);
 		if ($record->isDeleted()) {
 			throw new InvalidArgumentException('Cannot use a deleted record in this Session.');
 		}

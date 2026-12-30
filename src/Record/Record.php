@@ -7,55 +7,80 @@ namespace ON\Data\Record;
 use ArgumentCountError;
 use function func_num_args;
 use InvalidArgumentException;
+use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use OutOfBoundsException;
 
-/**
- * Stable identity with replaceable canonical logical fields.
- * Holds only this database row's own columns; occurrence-specific projections live on RecordRepresentation.
- *
- * Boundary: no Attempt may mutate a Record before confirmed COMMIT;
- * provisional results live on the attempt until post-commit publication.
- */
-final class Record
+/** One immutable observation of a row, in logical fields and canonical storage scalars. */
+final readonly class Record
 {
-	private SharedState $state;
+	private ?Key $key;
 
-	/**
-	 * @param array<string, mixed> $initialFields
-	 */
+	/** @var array<string, scalar|null> */
+	private array $fields;
+
+	/** @param array<string, mixed> $initialFields */
 	public function __construct(
-		public readonly CollectionInterface $collection,
+		public CollectionInterface $collection,
 		?Key $key = null,
 		array $initialFields = [],
+		private bool $deleted = false,
 	) {
-		$this->state = SharedState::empty();
-		if ($key !== null) {
-			$this->confirmKey($key);
+		if ($key !== null && $key->getCollection() !== $collection) {
+			throw new InvalidArgumentException('Record key belongs to another collection.');
 		}
-		if ($initialFields !== []) {
-			$this->confirmValues($initialFields);
+		$fields = $key?->getValues() ?? [];
+		foreach ($initialFields as $field => $value) {
+			self::assertValue($field, $value);
+			if (isset($fields[$field]) && $fields[$field] !== $value) {
+				throw new LogicException("Record already has a different confirmed Key on '{$collection->getName()}'.");
+			}
+			$fields[$field] = $value;
 		}
+		if ($key === null && $collection->hasPrimaryKey() && KeyTuple::extract($collection->getPrimaryKey(), $fields) !== null) {
+			$key = $collection->getKeyFromRecord($fields);
+		}
+		$this->key = $key;
+		$this->fields = $fields;
 	}
 
 	public function getKey(): ?Key
 	{
-		return $this->state->key;
+		return $this->key;
 	}
 
 	public function hasKey(): bool
 	{
-		return $this->state->key !== null;
+		return $this->key !== null;
 	}
 
-	/** Produce a ValueRef for a field on this record (single-column PK produces ValueRef::keyOf). */
-	public function ref(string $field): ValueRef
+	/** @internal Keyless occurrences and pending inputs can only match themselves. */
+	public function getIdentityHash(): string|int
 	{
-		if ($this->collection->hasPrimaryKey() && $this->collection->getPrimaryKey() === [$field]) {
-			return ValueRef::keyOf($this);
+		return $this->key === null ? spl_object_id($this) : spl_object_id($this->collection) . ':' . $this->key->getHash();
+	}
+
+	public function sameRow(?self $other): bool
+	{
+		return $this === $other || ($this->key !== null && $other?->key !== null
+			&& $this->collection === $other->collection && $this->key->equals($other->key));
+	}
+
+	/** @param iterable<Record> $records */
+	public function isIn(iterable $records): bool
+	{
+		foreach ($records as $record) {
+			if ($this->sameRow($record)) {
+				return true;
+			}
 		}
 
+		return false;
+	}
+
+	public function ref(string $field): ValueRef
+	{
 		return ValueRef::fieldOf($this, $field);
 	}
 
@@ -73,7 +98,7 @@ final class Record
 			throw new ArgumentCountError('Record::has() expects 1 argument; read contextual values from RecordRepresentation instead.');
 		}
 
-		return $this->state->has($field);
+		return array_key_exists($field, $this->fields);
 	}
 
 	public function get(string $field): int|float|string|bool|null
@@ -81,89 +106,60 @@ final class Record
 		if (func_num_args() > 1) {
 			throw new ArgumentCountError('Record::get() expects 1 argument; read contextual values from RecordRepresentation instead.');
 		}
-		if (! $this->state->has($field)) {
+		if (! array_key_exists($field, $this->fields)) {
 			throw new OutOfBoundsException("Field '{$this->collection->getName()}.{$field}' is not loaded on Record.");
 		}
 
-		return $this->state->get($field);
+		return $this->fields[$field];
 	}
 
 	/** @return array<string, scalar|null> */
 	public function getFields(): array
 	{
-		return $this->state->getFields();
-	}
-
-	/** @internal */
-	public function getSharedState(): SharedState
-	{
-		return $this->state;
-	}
-
-	/** @internal Absence on reload invalidates the previous FK without asserting it became null. */
-	public function forgetFields(array $fields): void
-	{
-		$this->state = $this->state->withoutFields($this->collection, $fields);
+		return $this->fields;
 	}
 
 	/**
-	 * Returns an ordered list of scalar values for $fields if all fields are present and non-null.
-	 *
 	 * @param list<string> $fields
 	 * @return list<scalar>|null
 	 */
 	public function getScalarTuple(array $fields): ?array
 	{
-		return $this->state->getScalarTuple($fields);
+		return KeyTuple::extract($fields, $this->fields);
 	}
 
 	public function isDeleted(): bool
 	{
-		return $this->state->deleted;
-	}
-
-	/**
-	 * Attach the confirmed post-commit Key (Reconciliation).
-	 * Never replaces an already confirmed Key with a different one.
-	 */
-	public function confirmKey(Key $key): void
-	{
-		if ($key->getCollection() !== $this->collection) {
-			throw new InvalidArgumentException('Record key belongs to another collection.');
-		}
-		$this->state = $this->state->withKey($key);
+		return $this->deleted;
 	}
 
 	/** @param array<string, mixed> $values */
-	public function confirmValues(array $values): void
+	public function withValues(array $values): self
 	{
-		$this->installState($this->prepareValues($values));
+		foreach ($values as $name => $value) {
+			if (! $this->has($name) || $this->fields[$name] !== $value) {
+				return new self($this->collection, $this->key, array_replace($this->fields, $values), $this->deleted);
+			}
+		}
+
+		return $this;
 	}
 
-	/**
-	 * Validate primary identity and prepare the next immutable SharedState from logical values.
-	 *
-	 * @internal
-	 * @param array<string, mixed> $values
-	 */
-	public function prepareValues(array $values): SharedState
+	/** @internal Absence after a full reload does not imply SQL NULL. */
+	public function withoutFields(array $fields): self
 	{
-		return $this->state->withValues($this->collection, $values);
+		$next = $this->fields;
+		foreach ($fields as $field) {
+			if (! isset($this->key?->getValues()[$field])) {
+				unset($next[$field]);
+			}
+		}
+
+		return new self($this->collection, $this->key, $next, $this->deleted);
 	}
 
-	/**
-	 * Install a validated or previously captured immutable SharedState on this canonical Record.
-	 *
-	 * @internal
-	 */
-	public function installState(SharedState $state): void
+	public function asDeleted(): self
 	{
-		$this->state = $state;
-	}
-
-	/** @internal */
-	public function markDeleted(): void
-	{
-		$this->state = $this->state->asDeleted();
+		return new self($this->collection, $this->key, $this->fields, true);
 	}
 }

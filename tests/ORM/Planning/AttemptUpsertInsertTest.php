@@ -524,10 +524,12 @@ final class AttemptUpsertInsertTest extends TestCase
 		$concreteLink = $attempt->upsertInsertCommand($linksCol, ['code' => 'K']);
 		self::assertSame($concreteLink, $attempt->upsertInsertCommand($linksCol, ['code' => $item2->ref('code')]));
 
-		// Standalone Record::confirmValues() mutation also resolves reference ValueRef
-		$externalItem = new Record($itemsCol);
+		// References to a retained version resolve against the current store.
+		$store = new RecordStore();
+		$attempt = new Attempt(new DateTimeImmutable(), $store);
+		$externalItem = $store->identify($itemsCol->getKey(3));
 		$extLink = $attempt->upsertInsertCommand($linksCol, ['code' => $externalItem->ref('code')]);
-		$externalItem->confirmValues(['code' => 'C']);
+		$store->ingest($itemsCol, ['id' => 3, 'code' => 'C']);
 		self::assertSame($extLink, $attempt->upsertInsertCommand($linksCol, ['code' => 'C']));
 
 		$mixedDefs = new Definitions();

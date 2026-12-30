@@ -9,6 +9,7 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Mapper\Attribute\MapFrom;
+use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\Query\Exception\RelationSelectionException;
@@ -235,7 +236,7 @@ final class OrderProductsTest extends TestCase
 		self::assertSame(['Acme', 'Acme', 'Acme'], array_column([$a, $b, $c], 'maker'));
 		$tracker = $session->representations;
 		self::assertSame($tracker->getRecord($a), $tracker->getRecord($c));
-		self::assertNotSame($tracker->getTracked($a)->occurrence, $tracker->getTracked($b)->occurrence);
+		self::assertNotSame($tracker->getTracked($a)->getOccurrence(), $tracker->getTracked($b)->getOccurrence());
 		$registry = $orders->getCollection()->getRegistry();
 		foreach (['orders' => 2, 'products' => 1, 'manufacturers' => 1, 'order_items' => 3] as $name => $count) {
 			self::assertCount($count, $session->recordStore->query($registry->getCollection($name))->getAll());
@@ -307,6 +308,122 @@ final class OrderProductsTest extends TestCase
 		self::assertSame([['product_id' => 10]], $db->fetchAll('SELECT product_id FROM order_items WHERE order_id=1'));
 	}
 
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testAttachingAnObservedUniqueEndpointPreservesItsKeylessRow(bool $filtered): void
+	{
+		[$orders, $session, $db] = $this->fixture(keyed: false, unique: true);
+		$orders->products->select('name');
+		if ($filtered) {
+			$orders->products->where($orders->products->id->eq(10));
+		}
+		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
+		$product = $order->products[0];
+		$changes = $db->fetchOne('SELECT total_changes() AS n');
+		$session->relation($order, 'products')->attach(10);
+		self::assertTrue($session->flush());
+		self::assertSame([$product], $order->products);
+		self::assertTrue($session->flush());
+		self::assertSame($changes, $db->fetchOne('SELECT total_changes() AS n'));
+		self::assertSame([['slot' => 1, 'qty' => 2]], $db->fetchAll('SELECT slot, qty FROM order_items WHERE order_id = 1'));
+	}
+
+	#[TestWith(['adopt'])]
+	#[TestWith(['identify'])]
+	#[TestWith(['filtered'])]
+	public function testExplicitAttachUsesDatabaseMembershipAcrossFlushes(string $entry): void
+	{
+		[$orders, $session, $db] = $this->fixture(keyed: false, unique: true);
+		$orders->select('id');
+		$orders->products->select('id', 'name');
+		if ($entry === 'filtered') {
+			$orders->products->where($orders->products->id->eq(10));
+			$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
+			$items = $session->bulk($session->getRegistry()->getCollection('order_items'));
+			$items->where($items->field('orderId')->eq(1))->delete();
+			self::assertTrue($session->flush());
+		} else {
+			$db->sql('DELETE FROM order_items WHERE order_id = 1');
+			if ($entry === 'adopt') {
+				$order = (object) ['id' => 1, 'products' => [(object) ['id' => 10, 'name' => 'Keyboard']]];
+				$session->adopt($order, $orders->getRepresentationSchema());
+			} else {
+				$order = $session->identify($orders->getCollection(), 1);
+			}
+		}
+
+		for ($i = 0; $i < 2; ++$i) {
+			$session->relation($order, 'products')->attach(10);
+			self::assertTrue($session->flush());
+			self::assertSame([['product_id' => 10]], $db->fetchAll('SELECT product_id FROM order_items WHERE order_id = 1'));
+		}
+	}
+
+	public function testKeylessMembershipIsReadInsideTheTransactionOnceForAffectedOwners(): void
+	{
+		[$orders, $session, $db, $pdo] = $this->fixture(keyed: false, unique: true);
+		$db->sql('INSERT INTO orders VALUES (3)');
+		$db->sql('DELETE FROM order_items WHERE order_id = 1');
+		$orders->products->select('name');
+		$products = $orders->getRepresentationSchema()->getRelation('products')->getRelatedSchema()->getCollection();
+		$product = $session->query($products)->select('name')->to(stdClass::class)->writable($session)->fetchOne(10);
+		$orders->to(stdClass::class)->writable($session);
+		$first = $orders->fetchOne(1);
+		$sibling = $orders->fetchOne(1);
+		$filtered = $orders->copy();
+		$filtered->products->where($filtered->products->id->eq(99));
+		$partial = $filtered->fetchOne(1);
+		$unrelated = $orders->fetchOne(2);
+		$third = $orders->fetchOne(3);
+		$original = $unrelated->products;
+		$session->relation($first, 'products')->attach(10);
+		$session->relation($third, 'products')->attach(10);
+		$session->on(ReportHook::BeforeReconciliation, static function () use ($pdo): void {
+			// Another writer changes the table immediately after our transaction.
+			$pdo->exec('DELETE FROM order_items WHERE order_id = 1');
+		});
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame([], $first->products);
+		self::assertSame([], $sibling->products);
+		self::assertSame([], $third->products);
+
+		$pdo->statements = [];
+		$pdo->outsideTransaction = [];
+		self::assertTrue($session->flush());
+		self::assertSame([], $pdo->outsideTransaction);
+		$reads = array_values(array_filter($pdo->statements, static fn ($sql) => str_starts_with($sql, 'SELECT') && str_contains($sql, 'order_items')));
+		self::assertCount(1, $reads);
+		self::assertSame(2, preg_match_all('/\?|:\w+/', $reads[0]));
+		foreach ([$first, $sibling, $third] as $order) {
+			self::assertSame([$product], $order->products);
+		}
+		self::assertSame($original, $unrelated->products);
+		self::assertSame([], $partial->products);
+		self::assertSame(RelationCoverage::Partial, $session->representations->getRepresentation($partial)->getRelation('products')->getCoverage());
+		$pdo->statements = [];
+		self::assertTrue($session->flush());
+		self::assertSame([], $pdo->statements);
+		self::assertSame([['order_id' => 2], ['order_id' => 3]], $db->fetchAll('SELECT order_id FROM order_items ORDER BY order_id'));
+	}
+
+	public function testUncorrelatedKeylessWriteWithdrawsCompletenessWithoutReplayingEdits(): void
+	{
+		[$orders, $session, , $pdo] = $this->fixture(keyed: false, unique: true);
+		$orders->products->select('name');
+		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
+		$observed = $session->representations->getRepresentation($order);
+		self::assertSame(RelationCoverage::Full, $observed->getRelation('products')->getCoverage());
+		$items = $session->bulk($session->getRegistry()->getCollection('order_items'));
+		$items->where($items->field('orderId')->eq(1))->delete();
+		self::assertTrue($session->flush());
+		$current = $session->representations->getRepresentation($order);
+		self::assertSame(RelationCoverage::Unknown, $current->getRelation('products')->getCoverage());
+		self::assertSame(RelationCoverage::Full, $observed->getRelation('products')->getCoverage());
+		$pdo->statements = [];
+		self::assertTrue($session->flush());
+		self::assertSame([], $pdo->statements);
+	}
+
 	public function testNameOnlyDetachFromPageSurvivesRollbackAndPreservesSharedEdits(): void
 	{
 		[$orders, $session, $db] = $this->fixture();
@@ -320,8 +437,8 @@ final class OrderProductsTest extends TestCase
 		$second = $session->representations->getTracked($page->products[0]);
 		self::assertSame($first->getRootRecord(), $second->getRootRecord());
 		self::assertSame('products', $first->getRootRecord()->collection->getName());
-		self::assertSame(1, $first->occurrence->get('slot'));
-		self::assertSame(2, $second->occurrence->get('slot'));
+		self::assertSame(1, $first->getOccurrence()->get('slot'));
+		self::assertSame(2, $second->getOccurrence()->get('slot'));
 		$full->products[0]->name = 'Edited';
 		$session->relation($page, 'products')->detach($page->products[0]);
 		self::assertFalse($session->flush(forceRollback: true));
@@ -655,7 +772,7 @@ final class OrderProductsTest extends TestCase
 		$page->products->offset(1)->limit(1);
 		self::assertSame([], $page->fetchOne(1)['products']);
 		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
-		self::assertNull($session->representations->getTracked($order->products[0])->occurrence);
+		self::assertNull($session->representations->getTracked($order->products[0])->getOccurrence());
 	}
 
 	public function testNestedSelectionWithoutProductScalarsStillBindsBothIdentities(): void
@@ -666,7 +783,7 @@ final class OrderProductsTest extends TestCase
 		self::assertSame(array_fill(0, 2, ['manufacturer' => ['name' => 'Acme']]), $rows);
 		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
 		$state = $session->representations->getTracked($order->products[1]);
-		self::assertSame(2, $state->occurrence->get('slot'));
+		self::assertSame(2, $state->getOccurrence()->get('slot'));
 		self::assertSame(10, $state->getRootRecord()->get('id'));
 	}
 
@@ -900,11 +1017,15 @@ final class OrderProductsTest extends TestCase
 		$pdo = new class ('sqlite::memory:') extends PDO {
 			public int $prepared = 0;
 			public array $statements = [];
+			public array $outsideTransaction = [];
 
 			public function prepare(string $query, array $options = []): PDOStatement|false
 			{
 				++$this->prepared;
 				$this->statements[] = $query;
+				if (! $this->inTransaction()) {
+					$this->outsideTransaction[] = $query;
+				}
 
 				return parent::prepare($query, $options);
 			}

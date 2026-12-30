@@ -79,7 +79,7 @@ final class ObservedSelectionTest extends TestCase
 		self::assertSame('updated', $all->images[0]->caption);
 		self::assertSame([16, 15, 14], array_column($all->images, 'id'));
 		self::assertSame([14], array_column($page->images, 'id'));
-		self::assertSame($baseline['latestImage']['members'], $tracker->getTracked($all)->relationBaselines['latestImage']['members']);
+		self::assertSame(array_map($session->recordStore->getCurrent(...), $baseline['latestImage']['members']), $tracker->getTracked($all)->relationBaselines['latestImage']['members']);
 		self::assertNull($empty->latestImage);
 	}
 
@@ -269,9 +269,9 @@ final class ObservedSelectionTest extends TestCase
 		$db->sql("UPDATE tags SET code = 'old' WHERE id = 21");
 		$retry = $query->fetchOne(1);
 		self::assertSame($owner, $tracker->getRecord($retry));
-		self::assertSame($tag, $tracker->getRecord($retry->tags[0]));
-		self::assertSame($first, $tracker->getRecord($retry->images[0]));
-		self::assertSame('changed', $first->get('caption'));
+		self::assertTrue($tag->sameRow($tracker->getRecord($retry->tags[0])));
+		self::assertTrue($first->sameRow($tracker->getRecord($retry->images[0])));
+		self::assertSame('changed', $store->getCurrent($first)->get('caption'));
 		self::assertSame([14, 15, 16, 17], array_column($retry->images, 'id'));
 		self::assertSame(Coverage::Full, $store->query(new RecordSlice($tags, ['postId'], [1]))->getCoverage());
 	}

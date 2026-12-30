@@ -261,7 +261,7 @@ final class FlushIsolationTest extends TestCase
 		self::assertSame('Original', $database->fetchOne('SELECT title FROM posts WHERE id = 0')['title']);
 		$session->ignore($dto);
 		self::assertTrue($session->flush());
-		self::assertSame('Edited', $confirmed->get('title'));
+		self::assertSame('Edited', $session->recordStore->getCurrent($confirmed)->get('title'));
 	}
 
 	public function testDirectStoreIdentifyAndRejectedDeferredUpdateDuringFlushHook(): void

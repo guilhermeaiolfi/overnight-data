@@ -104,7 +104,7 @@ final class FlushExecutor
 
 		try {
 			$this->assertIdleConnection();
-			$attempt->setObservedFieldReader($publication->readObservedField(...));
+			$attempt->setReferenceResolver($publication->resolve(...));
 			$records = $attempt->recordStore;
 			if ($records !== null) {
 				$records->lock();
@@ -197,7 +197,7 @@ final class FlushExecutor
 
 			throw $e;
 		} finally {
-			$attempt->setObservedFieldReader(null);
+			$attempt->setReferenceResolver(null);
 		}
 
 		return $this->completeCommit($attempt, $publication, $hooks, $onCommitted, $onReconcile, $onReconciliationFailed, $lockedRecords);
@@ -234,7 +234,7 @@ final class FlushExecutor
 			}
 
 			$publishedFields = $publication->publish();
-			$onReconcile?->__invoke(new PublishedRecordChanges($publishedFields, $attempt->appliedUnlinks()));
+			$onReconcile?->__invoke(new PublishedRecordChanges($publishedFields, $attempt->appliedUnlinks(), $attempt));
 			$reconciled = true;
 		} catch (Throwable $e) {
 			$postCommitError = $e;
@@ -275,7 +275,7 @@ final class FlushExecutor
 
 	/**
 	 * @param WeakMap<Command, FieldGenerators> $generators
-	 * @param array<int, array<string, mixed>> $workingValues
+	 * @param array<array-key, array<string, mixed>|null> $workingValues
 	 * @return list<Command>
 	 */
 	private function prepareRound(
@@ -309,7 +309,7 @@ final class FlushExecutor
 		$vals = [];
 		foreach ($cmd->values->getAll() as $k => $v) {
 			$vals[$k] = $v instanceof ValueRef
-				? 'ref:' . spl_object_id($v->record) . ':' . $v->getFieldName()
+				? 'ref:' . $v->record->getIdentityHash() . ':' . $v->getFieldName()
 				: (is_object($v) ? 'obj:' . spl_object_id($v) : get_debug_type($v) . ':' . var_export($v, true));
 		}
 

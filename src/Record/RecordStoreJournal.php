@@ -6,23 +6,11 @@ namespace ON\Data\Record;
 
 use function array_reverse;
 use Closure;
-use function is_array;
-use function spl_object_id;
-use function strlen;
 
 /** @internal First changes in one atomic scope, in mutation order. */
 final class RecordStoreJournal
 {
-	/** @var list<Record> Retain appended records for this scope so object IDs cannot be reused before rollback. */
-	private array $appendedRecords = [];
-
-	/** @var array<int, Record> First touched records in this scope, keyed by spl_object_id. */
-	private array $records = [];
-
-	/** @var array<int, SharedState> Original SharedState for each touched record. */
-	private array $recordStates = [];
-
-	/** @var array<string, array{0: int, 1: int}|Closure(): void> */
+	/** @var array<string, Closure(): void> */
 	private array $undo = [];
 
 	/** @var array<string, array{state: object, absorb: Closure, rollback: Closure}> */
@@ -49,58 +37,15 @@ final class RecordStoreJournal
 		return $this->participants[$key]['state'];
 	}
 
-	public function remember(Record $record): void
+	public function remember(string $key, Closure $restore): void
 	{
-		$id = spl_object_id($record);
-		if (! isset($this->recordStates[$id])) {
-			$this->records[$id] = $record;
-			$this->recordStates[$id] = $record->getSharedState();
-		}
-	}
-
-	public function beforeAppend(Record $record, int $collectionId): void
-	{
-		$recordId = spl_object_id($record);
-		$key = "append:$collectionId:$recordId";
-		if (! isset($this->undo[$key])) {
-			$this->undo[$key] = [$collectionId, $recordId];
-			$this->appendedRecords[] = $record;
-		}
-	}
-
-	/**
-	 * @param array<int, Record> $rows
-	 * @param Closure(array<int, Record>): void $restore
-	 */
-	public function beforeRemoval(int $collectionId, array $rows, Closure $restore): void
-	{
-		$this->undo["order:$collectionId"] ??= static function () use ($restore, $rows): void {
-			$restore($rows);
-		};
-	}
-
-	/** @param Closure(): void $restore */
-	public function beforeCoverageChange(int $collectionId, string $spec, string $tuple, Closure $restore): void
-	{
-		$key = "slice:$collectionId:" . strlen($spec) . ":$spec$tuple";
 		$this->undo[$key] ??= $restore;
-	}
-
-	/** @param Closure(): void $restore */
-	public function beforeInvalidation(int $collectionId, Closure $restore): void
-	{
-		$this->undo["coverage:$collectionId"] ??= $restore;
 	}
 
 	public function absorb(self $child): void
 	{
 		// Union keeps the parent's earlier snapshots and appends new ones in child order.
-		$this->records += $child->records;
-		$this->recordStates += $child->recordStates;
 		$this->undo += $child->undo;
-		foreach ($child->appendedRecords as $record) {
-			$this->appendedRecords[] = $record;
-		}
 		foreach ($child->participants as $key => $entry) {
 			if (isset($this->participants[$key])) {
 				($this->participants[$key]['absorb'])($this->participants[$key]['state'], $entry['state']);
@@ -110,20 +55,13 @@ final class RecordStoreJournal
 		}
 	}
 
-	public function rollback(array &$collections): void
+	public function rollback(): void
 	{
 		foreach (array_reverse($this->participants) as $entry) {
 			($entry['rollback'])($entry['state']);
 		}
-		foreach ($this->records as $id => $record) {
-			$record->installState($this->recordStates[$id]);
-		}
 		foreach (array_reverse($this->undo, true) as $restore) {
-			if (is_array($restore)) {
-				unset($collections[$restore[0]][$restore[1]]);
-			} else {
-				$restore();
-			}
+			$restore();
 		}
 	}
 }

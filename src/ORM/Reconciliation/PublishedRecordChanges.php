@@ -15,10 +15,17 @@ use ON\Data\Record\Record;
 final readonly class PublishedRecordChanges
 {
 	/**
-	 * @param array<int, array<string, true>> $fields Physical columns by record object ID.
-	 * @param array<int, array<string, array<int, true>>> $unlinks Target object IDs by owner object ID and relation name.
+	 * @param array<array-key, array<string, true>> $fields Logical fields by row identity.
+	 * @param array<array-key, array<string, array<array-key, true>>> $unlinks Target identities by owner identity and relation name.
 	 */
-	public function __construct(public array $fields, public array $unlinks)
+	public function __construct(public array $fields, public array $unlinks, private Attempt $attempt)
 	{
+	}
+
+	public function getRecord(Record $target): Record
+	{
+		$result = $this->attempt->getResult($target);
+
+		return $this->attempt->recordStore?->getCurrent($result) ?? $result;
 	}
 }

@@ -414,7 +414,7 @@ final class RelationFieldTest extends TestCase
 		$retry = $query->fetchOne(1);
 		self::assertSame(6, $retry->tags[0]->position);
 		self::assertSame('Creator', $retry->tags[0]->creator->name);
-		self::assertSame($link, $session->recordStore->find($pivot->getKey(['postId' => 1, 'tagId' => 10])));
+		self::assertTrue($link->sameRow($session->recordStore->find($pivot->getKey(['postId' => 1, 'tagId' => 10]))));
 	}
 
 	public function testRepeatedDestinationUsesOccurrenceIdentityBeforePagination(): void
@@ -599,15 +599,15 @@ final class RelationFieldTest extends TestCase
 		$second = $session->representations->getTracked($two->tags[0]);
 		self::assertSame($first->getRootRecord(), $second->getRootRecord());
 		self::assertSame('tags', $first->getRootRecord()->collection->getName());
-		self::assertNotSame($first->occurrence, $second->occurrence);
+		self::assertNotSame($first->getOccurrence(), $second->getOccurrence());
 		foreach ([$first, $second] as $item) {
 			$rank = $item->schema->getField('rank');
 			self::assertSame([], $rank->getSourcePath());
 			self::assertSame(['tag'], $item->schema->getField('name')->getSourcePath());
 			self::assertSame($tags->getDefinition()->getRelationPath(), $tags->getRelationPath());
 			self::assertSame($item->getRootRecord(), $item->getRecordForField($item->schema->getField('name')));
-			self::assertSame('post_tags', $item->occurrence->collection->getName());
-			self::assertSame($item->occurrence, $item->getRecordForField($rank));
+			self::assertSame('post_tags', $item->getOccurrence()->collection->getName());
+			self::assertSame($item->getOccurrence(), $item->getRecordForField($rank));
 		}
 	}
 

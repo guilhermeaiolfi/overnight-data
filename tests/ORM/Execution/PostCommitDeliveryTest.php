@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\ON\Data\ORM\Execution;
 
 use Closure;
-use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Execution\PostCommitException;
@@ -154,11 +153,14 @@ final class PostCommitDeliveryTest extends TestCase
 	public function testFailedPublicationPreventsPostCommitNotification(): void
 	{
 		[$database, $posts, $session] = $this->fixture();
-		$creation = $session->create(['title' => 'published'], $posts);
+		$session->create(new class () {
+			public string $title = 'published';
+
+			public function __construct(public readonly ?int $id = null)
+			{
+			}
+		}, $posts);
 		$notified = [];
-		$session->on(ReportHook::BeforeReconciliation, static function () use ($creation): void {
-			$creation->getInternalRecord()->confirmKey($creation->getInternalRecord()->collection->getKey(2));
-		});
 		$session->on(ReportHook::AfterReconciliation, static function () use (&$notified): void {
 			$notified[] = 'reconciled';
 		});
@@ -171,8 +173,7 @@ final class PostCommitDeliveryTest extends TestCase
 			self::fail('Expected failed publication.');
 		} catch (PostCommitException $failure) {
 			self::assertFalse($failure->reconciled);
-			self::assertInstanceOf(LogicException::class, $failure->getPrevious());
-			self::assertStringContainsString('different confirmed Key', $failure->getPrevious()->getMessage());
+			self::assertStringContainsString('readonly', $failure->getPrevious()->getMessage());
 		}
 
 		self::assertSame([], $notified);

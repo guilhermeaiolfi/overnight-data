@@ -64,8 +64,8 @@ final class SessionRollbackTest extends TestCase
 
 		$reject = false;
 		self::assertTrue($session->flush());
-		self::assertSame($record, $session->recordStore->find($key));
-		self::assertSame('Grace', $record->get('name'));
+		self::assertTrue($record->sameRow($session->recordStore->find($key)));
+		self::assertSame('Grace', $session->recordStore->getCurrent($record)->get('name'));
 		self::assertSame(['name' => 'Grace', 'user_id' => 1], $db->fetchOne('SELECT name, user_id FROM users CROSS JOIN posts'));
 	}
 }

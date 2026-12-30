@@ -198,22 +198,33 @@ final class CommandExecutor
 		$expected = $this->storage->columns($col, $expected);
 		$missingPk = $missingPk === null ? null : StorageValues::column($col, $missingPk);
 		$storedValues = $this->storage->encode($col, $resolved);
-		$dbCmd = $resolved === [] && ! $cmd->ignoresIfExists()
+		$match = $this->storage->columns($col, $cmd->getConflictFields() ?? []);
+		$ignore = $cmd->ignoresIfExists();
+		$fetched = null;
+		if ($match !== [] && ! $this->database->dialect()->supportsOnConflictDoNothing()) {
+			$fetched = $this->publication->findExistingByUniqueKey($col, $storedValues, $match);
+			$ignore = false;
+		}
+		$dbCmd = $resolved === [] && ! $ignore
 			? PersistenceCommand::insertDefaults($table, returning: $returning, generatedIdColumn: $missingPk)
 			: PersistenceCommand::insert(
 				table: $table,
 				values: $storedValues,
 				returning: $returning,
-				conflictColumns: $cmd->ignoresIfExists() ? [] : null,
+				conflictColumns: $ignore ? [] : null,
 				generatedIdColumn: $missingPk,
 			);
 
-		$writeResult = $this->database->executeInsert($dbCmd, $col->getUniqueKeyColumns(), $autoIncrement, $sequence);
-		$affected = $writeResult->affectedRows;
-
-		$fetched = null;
-		$returnedRow = $writeResult->firstRow() ?? [];
-		if ($missingPk !== null && ! isset($returnedRow[$missingPk])) {
+		$writeResult = $fetched === null ? $this->database->executeInsert($dbCmd, $col->getUniqueKeyColumns(), $autoIncrement, $sequence) : null;
+		$affected = $writeResult?->affectedRows ?? 0;
+		$returnedRow = $writeResult?->firstRow() ?? [];
+		if ($affected === 0 && $match !== []) {
+			// An unrelated unique conflict cannot establish the requested membership.
+			$fetched ??= $this->publication->findExistingByUniqueKey($col, $storedValues, $match)
+				?? throw new RuntimeException("No matching row for ignored INSERT on '{$col->getName()}'.");
+			$returnedRow = in_array('*', $returning, true) ? $fetched
+				: array_intersect_key($fetched, $storedValues + array_fill_keys($returning, true));
+		} elseif ($missingPk !== null && ! isset($returnedRow[$missingPk])) {
 			if ($affected > 0 && $writeResult->generatedId !== null) {
 				$returnedRow[$missingPk] = $writeResult->generatedId;
 			} elseif ($affected === 0) {

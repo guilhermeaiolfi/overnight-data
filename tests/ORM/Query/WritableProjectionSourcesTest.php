@@ -444,9 +444,9 @@ final class WritableProjectionSourcesTest extends TestCase
 
 		$state = $this->attachFlatProjection((object) $row, $schema, $row, $session);
 		$root = $state->getRootRecord();
-		self::assertSame($root, $state->getRecordForSourceKey('manager'));
-		self::assertSame($root, $session->recordStore->find($users->getKey(2)));
-		self::assertSame('Ada', $root->get('name'));
+		self::assertTrue($root->sameRow($state->getRecordForSourceKey('manager')));
+		self::assertTrue($root->sameRow($session->recordStore->find($users->getKey(2))));
+		self::assertSame('Ada', $session->recordStore->getCurrent($root)->get('name'));
 	}
 
 	public function testAdoptRejectsConflictingAliasesOfTheSameRowBeforeRegisteringIt(): void
@@ -628,7 +628,7 @@ final class WritableProjectionSourcesTest extends TestCase
 			'__company_id' => 5,
 		], $session);
 
-		self::assertSame($existing, $session->recordStore->find($companies->getKey(5)));
+		self::assertTrue($existing->sameRow($session->recordStore->find($companies->getKey(5))));
 	}
 
 	/** @param array<string, mixed> $sourceRow */

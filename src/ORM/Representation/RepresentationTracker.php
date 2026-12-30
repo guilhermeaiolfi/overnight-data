@@ -30,8 +30,8 @@ final class RepresentationTracker
 	/** @var WeakMap<object, TrackedRepresentation> */
 	private WeakMap $representations;
 
-	/** @var WeakMap<Record, WeakMap<object, true>>|null Built on the first owner lookup. */
-	private ?WeakMap $byOwner = null;
+	/** @var array<array-key, WeakMap<object, true>>|null Built on the first owner lookup. */
+	private ?array $byOwner = null;
 
 	public function __construct(
 		private readonly ?RecordStore $store = null,
@@ -55,7 +55,7 @@ final class RepresentationTracker
 	): TrackedRepresentation {
 		$tracked = new TrackedRepresentation($schema, $sources, $properties, $fieldBindings, $computed);
 		$previous = $this->representations[$dto] ?? null;
-		if ($previous !== null && $previous->getRootRecord() !== $tracked->getRootRecord()) {
+		if ($previous !== null && ! $previous->getRootRecord()->sameRow($tracked->getRootRecord())) {
 			throw new LogicException(sprintf(
 				"A tracked object cannot be reassigned from '%s' to '%s'.",
 				$previous->getRootRecord()->getKey()?->getDebugString() ?? $previous->getRootRecord()->collection->getName(),
@@ -94,7 +94,7 @@ final class RepresentationTracker
 	}
 
 	/**
-	 * @param array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}> $baselines
+	 * @param array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<array-key, array{Record, Record}>}> $baselines
 	 * @return array<string, RelationBinding>
 	 */
 	private static function relationBindings(array $baselines): array
@@ -115,14 +115,14 @@ final class RepresentationTracker
 	public function getProjections(Record $owner): iterable
 	{
 		if ($this->byOwner === null) {
-			$this->byOwner = new WeakMap();
+			$this->byOwner = [];
 			foreach ($this->representations as $dto => $tracked) {
-				$this->byOwner[$tracked->getRootRecord()] ??= new WeakMap();
-				$this->byOwner[$tracked->getRootRecord()][$dto] = true;
+				$this->byOwner[$tracked->getRootRecord()->getIdentityHash()] ??= new WeakMap();
+				$this->byOwner[$tracked->getRootRecord()->getIdentityHash()][$dto] = true;
 			}
 		}
 
-		foreach ($this->byOwner[$owner] ?? [] as $dto => $_) {
+		foreach ($this->byOwner[$owner->getIdentityHash()] ?? [] as $dto => $_) {
 			$tracked = $this->representations[$dto];
 			if (! $tracked->ignored) {
 				yield $dto => $tracked;
@@ -197,15 +197,7 @@ final class RepresentationTracker
 
 	private function installAttachment(object $dto, ?TrackedRepresentation $tracked): void
 	{
-		if ($this->byOwner !== null) {
-			if (isset($this->representations[$dto])) {
-				unset($this->byOwner[$this->representations[$dto]->getRootRecord()][$dto]);
-			}
-			if ($tracked !== null) {
-				$this->byOwner[$tracked->getRootRecord()] ??= new WeakMap();
-				$this->byOwner[$tracked->getRootRecord()][$dto] = true;
-			}
-		}
+		$this->byOwner = null;
 		if ($tracked === null) {
 			unset($this->representations[$dto]);
 		} else {
@@ -269,14 +261,15 @@ final class RepresentationTracker
 		);
 	}
 
-	/** @return array<int, array{Record, Record}> Occurrence and destination by occurrence identity. */
+	/** @return array<array-key, array{Record, Record}> Occurrence and destination by occurrence identity. */
 	public function getOccurrences(array $items): array
 	{
 		$occurrences = [];
 		foreach ($items as $item) {
 			$tracked = is_object($item) ? $this->getTracked($item) : null;
-			if ($tracked?->occurrence !== null) {
-				$occurrences[spl_object_id($tracked->occurrence)] = [$tracked->occurrence, $tracked->getRootRecord()];
+			$occurrence = $tracked?->getOccurrence();
+			if ($occurrence !== null) {
+				$occurrences[$occurrence->getIdentityHash()] = [$occurrence, $tracked->getRootRecord()];
 			}
 		}
 

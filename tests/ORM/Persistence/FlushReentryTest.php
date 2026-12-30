@@ -164,10 +164,13 @@ final class FlushReentryTest extends TestCase
 	{
 		[$database, $registry, $session] = $this->fixture();
 		$posts = $registry->getCollection('posts');
-		$creation = $session->create(['title' => 'committed'], $posts);
-		$session->on(ReportHook::BeforeReconciliation, static function () use ($creation): void {
-			$creation->getInternalRecord()->confirmKey($creation->getInternalRecord()->collection->getKey(2));
-		});
+		$session->create(new class () {
+			public string $title = 'committed';
+
+			public function __construct(public readonly ?int $id = null)
+			{
+			}
+		}, $posts);
 		$rejection = null;
 		$session->on(FailureHook::Failed, static function () use ($session, &$rejection): void {
 			try {
@@ -182,7 +185,7 @@ final class FlushReentryTest extends TestCase
 			self::fail('Expected a post-commit publication failure.');
 		} catch (PostCommitException $error) {
 			self::assertFalse($error->reconciled);
-			self::assertStringContainsString('different confirmed Key', $error->getPrevious()?->getMessage() ?? '');
+			self::assertStringContainsString('readonly', $error->getPrevious()?->getMessage() ?? '');
 		}
 
 		self::assertStringContainsString('reconciliation failed', $rejection?->getMessage() ?? '');

@@ -76,20 +76,20 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 		$this->relations[$dto][$relationPath] = is_array($value) ? array_values($value) : $value;
 	}
 
-	/** @var array<int, array<string, list<Record>>> */
+	/** @var array<array-key, array<string, list<Record>>> */
 	private array $replacements = [];
 
 	/** @param list<Record> $targets */
 	public function recordReplacement(Record $owner, string $relation, array $targets): void
 	{
 		$this->assertOpen();
-		$this->replacements[spl_object_id($owner)][$relation] = $targets;
+		$this->replacements[$owner->getIdentityHash()][$relation] = $targets;
 	}
 
 	/** @return list<Record>|null */
 	public function replacementOrder(Record $owner, string $relation): ?array
 	{
-		return $this->replacements[spl_object_id($owner)][$relation] ?? null;
+		return $this->replacements[$owner->getIdentityHash()][$relation] ?? null;
 	}
 
 	public function observedScalars(object $dto): bool

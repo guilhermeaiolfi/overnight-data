@@ -31,11 +31,11 @@ final class CommandOrderer
 	 */
 	public static function sort(array $commands, WeakMap $executed): array
 	{
-		/** @var array<int, Command> $producerByRecordOid */
-		$producerByRecordOid = [];
+		/** @var array<array-key, Command> $producers */
+		$producers = [];
 		foreach ($commands as $cmd) {
 			if ($cmd->kind === ChangeOperation::Create && $cmd->getRecord() !== null) {
-				$producerByRecordOid[spl_object_id($cmd->getRecord())] = $cmd;
+				$producers[$cmd->getRecord()->getIdentityHash()] = $cmd;
 			}
 		}
 
@@ -45,13 +45,13 @@ final class CommandOrderer
 			$cmdDeps = $cmd->getDependencies();
 			$cmdRecord = $cmd->getRecord();
 			if ($cmdRecord !== null && $cmd->kind !== ChangeOperation::Create) {
-				$producer = $producerByRecordOid[spl_object_id($cmdRecord)] ?? null;
+				$producer = $producers[$cmdRecord->getIdentityHash()] ?? null;
 				if ($producer !== null && $producer !== $cmd && ! in_array($producer, $cmdDeps, true)) {
 					$cmdDeps[] = $producer;
 				}
 			}
 			foreach (self::extractValueRefs($cmd) as $ref) {
-				$producer = $producerByRecordOid[spl_object_id($ref->record)] ?? null;
+				$producer = $producers[$ref->record->getIdentityHash()] ?? null;
 				if ($producer !== null && $producer !== $cmd && ! in_array($producer, $cmdDeps, true)) {
 					$cmdDeps[] = $producer;
 				}
