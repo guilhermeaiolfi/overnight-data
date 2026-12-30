@@ -1097,7 +1097,7 @@ final class SelectQuery implements QuerySourceInterface
 						throw new RuntimeException('Writable result requires a mapped object binding.');
 					}
 				}
-				$session->track($bindings, $runtime->getFetchedRecords(), $runtime->getSlices());
+				$session->track($bindings);
 			}
 
 			return $objects;

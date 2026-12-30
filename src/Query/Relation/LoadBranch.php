@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation;
 
-use ArrayObject;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -121,27 +120,20 @@ abstract class LoadBranch
 
 	private readonly ?LoadBranch $parent;
 
-	/** @var ArrayObject<int|string, Record> Keyed rows shared only by branches of this fetch. */
-	private readonly ArrayObject $byIdentity;
+	/** @var array<int|string, Record> Keep unmatched loader fragments local to their branch. */
+	private array $byIdentity = [];
 
 	protected function __construct(
 		?LoadBranch $parent = null,
 		bool $managed = false,
 	) {
 		$this->parent = $parent;
-		$this->byIdentity = $parent?->byIdentity ?? new ArrayObject();
 		$this->managedRegistry = $managed ? $this->getCollection()->getRegistry() : $parent?->managedRegistry;
 	}
 
 	public function getParent(): ?LoadBranch
 	{
 		return $this->parent;
-	}
-
-	/** @return iterable<Record> All keyed rows, including loader preloads outside the selected membership. */
-	public function getFetchedRecords(): iterable
-	{
-		return $this->byIdentity;
 	}
 
 	protected function getCurrent(Record $record): Record

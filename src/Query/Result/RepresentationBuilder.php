@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\Query\Relation;
+namespace ON\Data\Query\Result;
 
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Representation\PhpRepresentation;
@@ -12,9 +12,9 @@ use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\SourceFieldExpression;
-use ON\Data\Query\Result\MaterializedFields;
-use ON\Data\Query\Result\RecordRepresentation;
-use ON\Data\Query\Result\RelationBinding;
+use ON\Data\Query\Relation\LoadBranch;
+use ON\Data\Query\Relation\RelationLoadBranch;
+use ON\Data\Query\Relation\RootLoadBranch;
 use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RelationCoverage;
@@ -36,7 +36,7 @@ use Throwable;
  * @phpstan-type HiddenPromotion array{branch: RelationLoadBranch, collection: bool, items: array<int|string, Record|array>}
  * @phpstan-type HiddenPromotions array<string, HiddenPromotion>
  */
-final class RelationOutputProcessor
+final class RepresentationBuilder
 {
 	/** @var array<int, array<int, array{array<int|string, Record>, array<string, true>}>> Branch and target to resolved shared sources and omitted field paths. */
 	private array $sharedSources = [];
@@ -226,7 +226,7 @@ final class RelationOutputProcessor
 
 					continue;
 				}
-				$relations[$name] = $this->bindVisibleRelation($child, $value, $child->returnsMany(), $level->getCoverage($record));
+				$relations[$name] = $this->bindVisibleRelation($child, $value, $child->returnsMany(), $record);
 
 				continue;
 			}
@@ -248,7 +248,7 @@ final class RelationOutputProcessor
 		RelationLoadBranch $branch,
 		Record|array|null $value,
 		bool $many,
-		?RelationCoverage $coverage = null,
+		?Record $owner = null,
 	): RelationBinding {
 		$members = [];
 		$children = [];
@@ -263,9 +263,10 @@ final class RelationOutputProcessor
 		return new RelationBinding(
 			many: $many,
 			members: $members,
-			coverage: $coverage ?? RelationCoverage::Unknown,
+			coverage: $owner === null ? RelationCoverage::Unknown : $branch->getCoverage($owner),
 			schema: $branch->getRepresentationSchema(),
 			children: $children,
+			slices: $owner !== null && $branch->isManaged() ? $branch->getFirst()->getSlices($owner) : [],
 		);
 	}
 
@@ -472,7 +473,10 @@ final class RelationOutputProcessor
 			}
 			$collection = $source->getCollection();
 			if ($collection->hasPrimaryKey() && KeyTuple::extract($collection->getPrimaryKey(), $fields) !== null) {
-				$records[$key] = $branch->ingest($collection, $fields);
+				// A flat source can have the same key as an unmatched row in this loader.
+				$records[$key] = $source->isFlat()
+					? new Record($collection, initialFields: $fields)
+					: $branch->ingest($collection, $fields);
 
 				continue;
 			}

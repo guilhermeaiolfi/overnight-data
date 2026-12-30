@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Query;
 
+use Closure;
 use InvalidArgumentException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -11,14 +12,19 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\Query\Relation\RelationOutputProcessor;
+use ON\Data\Query\Relation\Load;
+use ON\Data\Query\Relation\Loader\AbstractLoader;
+use ON\Data\Query\Relation\Loader\HasManyLoader;
 use ON\Data\Query\Relation\RootLoadBranch;
 use ON\Data\Query\Result\RecordRepresentation;
+use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Database\Database;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -432,6 +438,31 @@ final class WritableProjectionSourcesTest extends TestCase
 		self::assertSame(['manager'], $managerField->getSourcePath());
 	}
 
+	public function testFlatSourceDoesNotInheritUnmatchedLoaderFields(): void
+	{
+		[$users, $session] = $this->usersWithManagers();
+		$query = $session->query($users)->select('id');
+		$reports = $query->reports;
+		$reports->select('id', $reports->manager->id->as('bossId'))->separate();
+		$manager = $query->to(stdClass::class)->writable($session)->fetchOne(3);
+
+		self::assertSame([3, 3], array_column($manager->reports, 'bossId'));
+		self::assertSame(['id' => 3], $session->recordStore->find($users->getKey(3))->getFields());
+	}
+
+	public function testSharedKeySliceIsIndependentOfIndividualDtoMembership(): void
+	{
+		[$users, $session] = $this->usersWithManagers();
+		$query = $session->query($users)->select('id');
+		$query->where($query->id->lt(3))->orderBy($query->id->asc());
+		$query->selectedManager->select('id')->separate();
+		[$first, $second] = $query->to(stdClass::class)->writable($session)->fetchAll();
+
+		self::assertSame(3, $first->selectedManager->id);
+		self::assertNull($second->selectedManager);
+		self::assertNotNull($session->recordStore->find($users->getKey(3)));
+	}
+
 	public function testSelfJoinSelectingTheSameRowBindsOneSharedRecordWithBothFieldSets(): void
 	{
 		$users = $this->makeSelfRelationRegistry()->getCollection('users');
@@ -640,11 +671,11 @@ final class WritableProjectionSourcesTest extends TestCase
 	): RecordRepresentation {
 		$root = new RootLoadBranch(new SelectQuery($schema->getCollection()), managed: true);
 		$roots = [];
-		$processor = new RelationOutputProcessor(ConversionGateway::createDefault());
-		iterator_to_array($processor->bindFlat($root, $schema, [$sourceRow], $roots));
+		$builder = new RepresentationBuilder(ConversionGateway::createDefault());
+		iterator_to_array($builder->bindFlat($root, $schema, [$sourceRow], $roots));
 		$bindings = new WeakMap();
 		$bindings[$object] = $roots[0];
-		$session->track($bindings, $root->getFetchedRecords());
+		$session->track($bindings);
 		$tracked = $session->representations->getRepresentation($object);
 		self::assertInstanceOf(RecordRepresentation::class, $tracked);
 
@@ -679,6 +710,18 @@ final class WritableProjectionSourcesTest extends TestCase
 		return $schema;
 	}
 
+	private function usersWithManagers(): array
+	{
+		$registry = $this->makeSelfRelationRegistry();
+		$users = $registry->getCollection('users');
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE users (id INTEGER PRIMARY KEY, manager_id INTEGER, name TEXT)');
+		$db->sql("INSERT INTO users VALUES (1, 3, 'One'), (2, 3, 'Two'), (3, 9, 'Manager')");
+		$session = new Session($db, $registry);
+
+		return [$users, $session];
+	}
+
 	private function makeSelfRelationRegistry(): Registry
 	{
 		$definitions = new Definitions();
@@ -693,6 +736,10 @@ final class WritableProjectionSourcesTest extends TestCase
 			->belongsTo('manager', 'users')
 			->innerKey('manager_id')
 			->outerKey('id');
+		$definitions->getCollection('users')->hasMany('reports', 'users')
+			->innerKey('id')->outerKey('manager_id')->metadata('query.loader', ReportsWithExtraRow::class);
+		$definitions->getCollection('users')->belongsTo('selectedManager', 'users')
+			->innerKey('manager_id')->outerKey('id')->metadata('query.loader', FirstUsersManager::class);
 		$registry = $definitions->build();
 
 		return $registry;
@@ -731,5 +778,35 @@ final class WritableProjectionSourcesTest extends TestCase
 		$registry = $definitions->build();
 
 		return $registry;
+	}
+}
+
+final class ReportsWithExtraRow extends AbstractLoader
+{
+	public function fetch(Load $load): ?Closure
+	{
+		return (new HasManyLoader())->fetch($load);
+	}
+
+	public function load(Load $load): void
+	{
+		parent::load($load);
+		$load->put(['id' => 3, 'manager_id' => 9, 'name' => 'Unrelated']);
+	}
+}
+
+final class FirstUsersManager extends AbstractLoader
+{
+	public function fetch(Load $load): ?Closure
+	{
+		$load->setRows([['id' => 3]]);
+		$load->observeSlices(RelationCoverage::Full);
+
+		return null;
+	}
+
+	public function load(Load $load): void
+	{
+		$load->put(['id' => 3], owner: $load->getOwners()[0]);
 	}
 }

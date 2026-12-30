@@ -196,7 +196,7 @@ final class CountingWritableHandler implements WritableQuerySessionInterface
 		++$this->assertWritableCalls;
 	}
 
-	public function track(WeakMap $bindings, iterable $records, array $slices = []): void
+	public function track(WeakMap $bindings): void
 	{
 		++$this->trackCalls;
 	}

@@ -23,10 +23,10 @@ use ON\Data\Query\Expression\RecordLiteral;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\ProjectionMode;
 use ON\Data\Query\Result\RecordRepresentation;
+use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\RelationNode;
@@ -102,11 +102,17 @@ final class LoadRuntime
 			$owner = $runtime->rootBranch->seed(array_combine($fields, $values));
 			$runtime->run($runtime->rootBranch);
 
+			// Known-key loads have no DTO. Only correlated rows belong to this owner.
+			$records = [];
+			for ($level = $branch; $level !== null; $level = $level->getNext()) {
+				array_push($records, ...$level->getRecords());
+			}
+
 			return [
 				'members' => $branch->getResult()->getRecords(),
 				'coverage' => $branch->getCoverage($owner),
-				'records' => $runtime->getFetchedRecords(),
-				'slices' => $runtime->getSlices(),
+				'records' => $records,
+				'slices' => $branch->getSlices($owner),
 			];
 		} finally {
 			$runtime->clearInputs();
@@ -181,7 +187,7 @@ final class LoadRuntime
 			if ($roots !== null) {
 				$schema = $this->schema ?? throw LoadRuntimeException::schemaMissing();
 
-				return (new RelationOutputProcessor($this->rootQuery->getGateway()))->bindFlat($this->rootBranch, $schema, $rows, $roots);
+				return (new RepresentationBuilder($this->rootQuery->getGateway()))->bindFlat($this->rootBranch, $schema, $rows, $roots);
 			}
 
 			return ArrayPathExpander::expandRows($this->materialize($rows));
@@ -192,10 +198,10 @@ final class LoadRuntime
 			unset($rows, $row);
 			$this->loadChildren();
 
-			return (new RelationOutputProcessor($this->rootQuery->getGateway()))->processRoot($this->rootBranch, null, $roots);
+			return (new RepresentationBuilder($this->rootQuery->getGateway()))->processRoot($this->rootBranch, null, $roots);
 		}
 
-		return (new RelationOutputProcessor($this->rootQuery->getGateway()))->processRoot($this->rootBranch, $rows, $roots);
+		return (new RepresentationBuilder($this->rootQuery->getGateway()))->processRoot($this->rootBranch, $rows, $roots);
 	}
 
 	private function loadChildren(): void
@@ -306,7 +312,7 @@ final class LoadRuntime
 			$this->prepare();
 			$this->rootBranch->setRows($this->executor->fetchAll($this->rootQuery));
 			$this->loadChildren();
-			$rows = new DeferredRows($this->rootBranch, new RelationOutputProcessor($this->rootQuery->getGateway()));
+			$rows = new DeferredRows($this->rootBranch, new RepresentationBuilder($this->rootQuery->getGateway()));
 		} catch (Throwable $failure) {
 			$this->clearInputs();
 			$this->rootBranch->releaseSelections();
@@ -528,43 +534,6 @@ final class LoadRuntime
 				$level->clearInput();
 			}
 		}
-	}
-
-	/** @return iterable<Record> */
-	public function getFetchedRecords(): iterable
-	{
-		return $this->rootBranch->getFetchedRecords();
-	}
-
-	/**
-	 * Membership established by loaders, in branch order. A complete DTO property
-	 * (for example the latest image) need not cover the underlying collection.
-	 * @return list<array{slice: RecordSlice, coverage: RelationCoverage, members: list<Record>}>
-	 */
-	public function getSlices(): array
-	{
-		$result = [];
-		foreach ($this->branches as $first) {
-			for ($branch = $first; $branch !== null; $branch = $branch->getNext()) {
-				$coverage = $branch->getSliceCoverage();
-				if ($coverage === null) {
-					continue;
-				}
-
-				$pair = $branch->getKeys();
-				$fields = $pair->getRightFields();
-				foreach ($branch->getParent()->getDistinctKeyValues($pair->getLeftFields()) as $reference) {
-					$tuple = array_values($reference);
-					$result[] = [
-						'slice' => new RecordSlice($branch->getCollection(), $fields, $tuple),
-						'coverage' => $coverage,
-						'members' => $branch->findRecordsByKey($fields, $tuple),
-					];
-				}
-			}
-		}
-
-		return $result;
 	}
 
 	private function assertUniqueRootSelectionNames(): void

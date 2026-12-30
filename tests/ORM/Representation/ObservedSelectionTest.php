@@ -81,6 +81,19 @@ final class ObservedSelectionTest extends TestCase
 		self::assertNull($empty->latestImage);
 	}
 
+	public function testSelectedRelationWithoutADtoPropertyStillPopulatesTheObservedSlice(): void
+	{
+		[$session, $posts, $images] = $this->fixture();
+		$query = $session->query($posts)->select('id');
+		$query->images->select('caption');
+		$post = $query->to(PostIdOnly::class)->writable($session)->fetchOne(1);
+
+		self::assertSame(1, $post->id);
+		$slice = $session->recordStore->query(new RecordSlice($images, ['postId'], [1]));
+		self::assertSame(Coverage::Full, $slice->getCoverage());
+		self::assertCount(3, $slice->getAll());
+	}
+
 	public function testRepeatedReadsReleaseTheirDtoContextsWhileTheSessionStaysAlive(): void
 	{
 		[$session, $posts, $images] = $this->fixture();
@@ -467,7 +480,7 @@ final class ObservedSelectionTest extends TestCase
 				$this->session->assertWritable($schema);
 			}
 
-			public function track(WeakMap $bindings, iterable $records, array $slices = []): void
+			public function track(WeakMap $bindings): void
 			{
 				++$this->trackCalls;
 				foreach ($bindings as $dto => $representation) {
@@ -477,7 +490,7 @@ final class ObservedSelectionTest extends TestCase
 					}
 					TestCase::assertInstanceOf(Record::class, $representation->getRootRecord());
 				}
-				$this->session->track($bindings, $records, $slices);
+				$this->session->track($bindings);
 			}
 		};
 
@@ -546,4 +559,9 @@ final class ObservedSelectionTest extends TestCase
 
 		return [new Session($database, $registry), $registry->getCollection('posts'), $registry->getCollection('images'), $registry->getCollection('tags')];
 	}
+}
+
+final class PostIdOnly
+{
+	public int $id;
 }

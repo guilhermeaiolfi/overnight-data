@@ -230,7 +230,7 @@ final class SelectQueryFetchIsolationTest extends TestCase
 				$this->preparation = $schema;
 			}
 
-			public function track(WeakMap $bindings, iterable $records, array $slices = []): void
+			public function track(WeakMap $bindings): void
 			{
 				foreach ($bindings as $entry) {
 					$this->attachedSchema = $entry->getSchema();

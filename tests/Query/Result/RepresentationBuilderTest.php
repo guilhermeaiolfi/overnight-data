@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\ON\Data\Query\Relation;
+namespace Tests\ON\Data\Query\Result;
 
 use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\Database\QueryExecutorInterface;
@@ -31,7 +31,7 @@ use WeakMap;
 use WeakReference;
 
 #[RequiresPhpExtension('pdo_sqlite')]
-final class RelationOutputProcessorTest extends TestCase
+final class RepresentationBuilderTest extends TestCase
 {
 	private PDO $pdo;
 	private Registry $registry;
@@ -135,7 +135,7 @@ final class RelationOutputProcessorTest extends TestCase
 			{
 			}
 
-			public function track(WeakMap $bindings, iterable $records, array $slices = []): void
+			public function track(WeakMap $bindings): void
 			{
 				++$this->trackCalls;
 				foreach ($bindings as $entry) {
@@ -361,7 +361,7 @@ final class RelationOutputProcessorTest extends TestCase
 			{
 			}
 
-			public function track(WeakMap $bindings, iterable $records, array $slices = []): void
+			public function track(WeakMap $bindings): void
 			{
 				foreach ($bindings as $entry) {
 					$this->titles[] = $entry->get('postTitle');
@@ -486,7 +486,7 @@ final class RelationOutputProcessorTest extends TestCase
 			{
 			}
 
-			public function track(WeakMap $bindings, iterable $records, array $slices = []): void
+			public function track(WeakMap $bindings): void
 			{
 				foreach ($bindings as $dto => $_) {
 					if ($dto instanceof ReorderingAuthorDto) {
