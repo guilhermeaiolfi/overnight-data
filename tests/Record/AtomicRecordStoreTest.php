@@ -182,9 +182,7 @@ final class AtomicRecordStoreTest extends TestCase
 		$store = new RecordStore();
 		$stale = $store->ingest($links, ['postId' => 1, 'tagId' => 11]);
 		$other = $store->ingest($links, ['postId' => 2, 'tagId' => 11]);
-		$store->reconcileRead($links, [], [
-			['slice' => new RecordSlice($links, ['postId'], [1]), 'coverage' => Coverage::Full],
-		]);
+		$store->reconcileRead(new RecordSlice($links, ['postId'], [1]), Coverage::Full, []);
 
 		self::assertSame([], $store->query(new RecordSlice($links, ['postId'], [1]))->getAll());
 		self::assertSame(Coverage::Full, $store->query(new RecordSlice($links, ['postId'], [1]))->getCoverage());
@@ -275,9 +273,7 @@ final class AtomicRecordStoreTest extends TestCase
 		$store = new RecordStore();
 		$row = $store->ingest($items, ['id' => 1, 'owner' => 7]);
 		$store->markCoverage(new RecordSlice($items, ['owner'], [7]), Coverage::Full);
-		$empty = static fn () => $store->reconcileRead($items, [], [
-			['slice' => new RecordSlice($items, ['owner'], [7]), 'coverage' => Coverage::Full],
-		]);
+		$empty = static fn () => $store->reconcileRead(new RecordSlice($items, ['owner'], [7]), Coverage::Full, []);
 
 		try {
 			$store->atomic(function () use ($row, $store, $items, $empty): void {

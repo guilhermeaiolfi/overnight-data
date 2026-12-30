@@ -4,14 +4,12 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Representation;
 
-use Closure;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
-use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage as Coverage;
@@ -451,11 +449,11 @@ final class ObservedSelectionTest extends TestCase
 		self::assertSame([$outerDto, $adopted], self::projectedObjects($tracker->getProjections($tracker->getRecord($outerDto))));
 	}
 
-	public function testStoreBackedReadsAttachDirectlyWithoutLeakingExecutionContexts(): void
+	public function testTrackingReleasesExecutionContexts(): void
 	{
 		[$session, $posts] = $this->fixture();
 		$handler = new class ($session) implements WritableQuerySessionInterface {
-			public int $attachCalls = 0;
+			public int $trackCalls = 0;
 
 			/** @var list<WeakReference<object>> */
 			public array $executionContexts = [];
@@ -464,19 +462,14 @@ final class ObservedSelectionTest extends TestCase
 			{
 			}
 
-			public function read(Closure $operation): mixed
+			public function assertWritable(RepresentationSchema $schema): void
 			{
-				return $this->session->read($operation);
+				$this->session->assertWritable($schema);
 			}
 
-			public function prepare(SelectQuery $query): RepresentationSchema
+			public function track(WeakMap $bindings, iterable $records, array $slices = []): void
 			{
-				return $this->session->prepare($query);
-			}
-
-			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
-			{
-				++$this->attachCalls;
+				++$this->trackCalls;
 				foreach ($bindings as $dto => $representation) {
 					// Leaf views can be shared. Only query-time contexts retaining children must be released.
 					if ($representation->getRelations() !== []) {
@@ -484,19 +477,19 @@ final class ObservedSelectionTest extends TestCase
 					}
 					TestCase::assertInstanceOf(Record::class, $representation->getRootRecord());
 				}
-				$this->session->attach($schema, $objects, $bindings);
+				$this->session->track($bindings, $records, $slices);
 			}
 		};
 
 		$flat = $session->query($posts)->select('id')->to(stdClass::class)->writable($handler)->fetchOne(1);
 		self::assertNotNull($flat);
-		self::assertSame(1, $handler->attachCalls);
+		self::assertSame(1, $handler->trackCalls);
 
 		$nestedQuery = $session->query($posts)->select('id');
 		$nestedQuery->images->select('id', 'caption');
 		$nested = $nestedQuery->to(stdClass::class)->writable($handler)->fetchOne(1);
 		self::assertNotNull($nested);
-		self::assertSame(2, $handler->attachCalls);
+		self::assertSame(2, $handler->trackCalls);
 		self::assertNotEmpty($handler->executionContexts);
 
 		gc_collect_cycles();

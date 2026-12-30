@@ -40,7 +40,7 @@ final readonly class RepresentationAttacher
 {
 	/** @param Closure(CollectionInterface): CollectionInterface $bindCollection */
 	public function __construct(
-		public RecordStore $records,
+		public RecordStore $recordStore,
 		public RepresentationTracker $tracker,
 		private ConversionGateway $gateway,
 		private Closure $bindCollection,
@@ -48,21 +48,20 @@ final readonly class RepresentationAttacher
 	}
 
 	/**
-	 * @param list<object> $objects
 	 * @param WeakMap<object, RecordRepresentation> $bindings
 	 */
-	public function attachQuery(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
+	public function attachQuery(WeakMap $bindings): void
 	{
 		$reader = new PropertySnapshot($this->gateway);
-		foreach ($objects as $object) {
-			$this->attachGraph($object, $schema, $reader, $bindings);
+		foreach ($bindings as $object => $entry) {
+			$this->attachGraph($object, $entry->getSchema(), $reader, $bindings);
 		}
 	}
 
 	/** Adopt an external representation by identity without confirming its values in the store. */
 	public function adopt(object $dto, RepresentationSchema $schema, ?Key $rootKey = null): void
 	{
-		$this->records->assertUnlocked();
+		$this->recordStore->assertUnlocked();
 		$this->attachGraph($dto, $schema, new PropertySnapshot($this->gateway), explicitRootKey: $rootKey);
 	}
 
@@ -103,7 +102,8 @@ final readonly class RepresentationAttacher
 			$root = $sources[$schema->getRepresentedSourceKey()] ?? throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no root source identity.");
 			$entry = new RecordRepresentation($schema, $root, $fields, $sources, array_intersect_key($properties, $fields));
 		} else {
-			$entry = $this->consumeBinding($dto, $schema, $bindings, $existing);
+			$entry = $bindings[$dto];
+			$this->validateSources($entry, $existing);
 			if ($existing !== null) {
 				return $existing;
 			}
@@ -118,8 +118,11 @@ final readonly class RepresentationAttacher
 		$tracked = $this->tracker->prepare($dto, $entry, $properties);
 		if ($bindings === null) {
 			foreach ($entry->getSources() as $source) {
-				$this->records->ingest($source->collection, [], $source);
+				$this->recordStore->ingest($source->collection, [], $source);
 			}
+		} else {
+			// Capture defaults and partial outputs from the fetch before sharing the managed row version.
+			$tracked = $tracked->withBindings(sources: array_map($this->recordStore->getCurrent(...), $entry->getSources()));
 		}
 		// Register before descending so shared and cyclic objects keep one observation.
 		$this->tracker->attach($dto, $tracked);
@@ -149,7 +152,9 @@ final readonly class RepresentationAttacher
 					continue;
 				}
 				$memberClass ??= $item::class;
-				$members[] = $this->attachGraph($item, $childSchema, $reader, $bindings)->getRootRecord();
+				$members[] = $bindings === null
+					? $this->attachGraph($item, $childSchema, $reader)->getRootRecord()
+					: $this->recordStore->getCurrent($bindings[$item]->getRootRecord());
 			}
 
 			$coverage = $binding?->getCoverage() ?? RelationCoverage::Unknown;
@@ -172,33 +177,26 @@ final readonly class RepresentationAttacher
 		return $tracked;
 	}
 
-	/**
-	 * @param WeakMap<object, RecordRepresentation> $bindings
-	 */
-	private function consumeBinding(object $dto, RepresentationSchema $schema, WeakMap $bindings, ?RecordRepresentation $existing): RecordRepresentation
+	private function validateSources(RecordRepresentation $entry, ?RecordRepresentation $existing): void
 	{
-		$entry = $bindings[$dto] ?? throw new RuntimeException('Writable result requires a mapped object binding.');
-		unset($bindings[$dto]);
+		$schema = $entry->getSchema();
 		if ($entry->getSource($schema->getRepresentedSourceKey()) !== $entry->getRootRecord()) {
 			throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no root source identity.");
 		}
 		foreach ($schema->getSources() as $source) {
 			$key = $source->getPathKey();
 			$record = $entry->getSource($key);
-			if ($record !== null && ($record->collection !== $source->getCollection() || ! $record->hasKey()
-				|| ! $this->records->contains($record))) {
+			if ($record !== null && ($record->collection !== $source->getCollection() || ! $this->recordStore->contains($record))) {
 				throw new RuntimeException("Writable source '{$key}' must identify a managed record of the selected collection.");
 			}
 			if ($existing !== null && $existing->getSource($key)?->getIdentity() !== $record?->getIdentity()) {
 				throw new RuntimeException("A tracked object cannot represent different fetched sources for '{$schema->getCollectionName()}'.");
 			}
 		}
-
-		return $entry;
 	}
 
 	/**
-	 * Constructors may reorder objects. Match each occurrence by its RecordRepresentation before consuming it.
+	 * Constructors may reorder objects. Match each occurrence by its RecordRepresentation before tracking it.
 	 *
 	 * @param array<array-key, mixed> $items
 	 * @param WeakMap<object, RecordRepresentation> $bindings
@@ -304,7 +302,7 @@ final readonly class RepresentationAttacher
 
 		$identity = $collection->getKeyFromRecord($key);
 
-		return $this->records->find($identity) ?? new Record($collection, $identity);
+		return $this->recordStore->find($identity) ?? new Record($collection, $identity);
 	}
 
 	/**

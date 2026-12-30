@@ -240,7 +240,7 @@ final class NestedWriteAuthorizationTest extends TestCase
 			$query->relation('alternateImages')->select('id', 'caption');
 			$dto->alternateImages = [$alternate];
 		}
-		$session->update($dto, $session->prepare($query))->identity(1);
+		$session->update($dto, $query->getRepresentationSchema())->identity(1);
 	}
 
 	private function images(Database $database): array

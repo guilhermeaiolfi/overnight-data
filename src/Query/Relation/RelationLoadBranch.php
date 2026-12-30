@@ -286,7 +286,7 @@ final class RelationLoadBranch extends LoadBranch
 		return $record;
 	}
 
-	/** Receive one mapped SQL row, including expressions and writable flat keys. */
+	/** Receive one mapped SQL row, including expressions and requested source fields. */
 	public function putRow(array $row, ?Record $owner = null): ?Record
 	{
 		if ($owner !== null) {
@@ -308,7 +308,6 @@ final class RelationLoadBranch extends LoadBranch
 				self::mergeMap($this->expressions, $record, $expressions);
 			}
 		}
-		$mapping->ingestFlatKeys($this, $row);
 
 		return $record;
 	}
@@ -331,7 +330,7 @@ final class RelationLoadBranch extends LoadBranch
 		}
 		$required = $this->getRequiredFieldNames();
 		foreach ($this->pending as $key => $record) {
-			$record = $this->getStore()->getCurrent($record);
+			$record = $this->getCurrent($record);
 			foreach ($required as $field) {
 				if (! $record->has($field)) {
 					throw LoadRuntimeException::missingRecordField($field);
@@ -375,7 +374,7 @@ final class RelationLoadBranch extends LoadBranch
 		$items = [];
 		if ($first->next === null) {
 			$items = ($first->members[$owner->getKey() ?? $owner] ?? null)?->getArrayCopy() ?? [];
-			$items = array_map($this->getStore()->getCurrent(...), $items);
+			$items = array_map($this->getCurrent(...), $items);
 		} else {
 			$first->collect($owner, $items);
 		}
@@ -386,7 +385,7 @@ final class RelationLoadBranch extends LoadBranch
 	private function collect(Record $owner, array &$items, array $sources = [], ?string $identity = null, array $expressions = []): void
 	{
 		foreach ($this->members[$owner->getKey() ?? $owner] ?? [] as $id => $record) {
-			$record = $this->getStore()->getCurrent($record);
+			$record = $this->getCurrent($record);
 			if ($this->next === null) {
 				$key = $identity === null ? $id : $identity . '/' . $id;
 				$items[$key] = $identity === null ? $record : ['target' => $record, 'identity' => $key, 'sources' => $sources, 'expressions' => $expressions];

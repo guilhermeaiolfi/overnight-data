@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Query;
 
+use InvalidArgumentException;
+use LogicException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
@@ -14,6 +16,7 @@ use ON\Data\Query\SelectQuery;
 use OutOfBoundsException;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use stdClass;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 
@@ -166,6 +169,60 @@ final class WritableQueryExportTest extends TestCase
 		self::assertNotNull($session->representations->getRepresentation($row));
 	}
 
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testSessionChecksRunBeforeSqlEvenForAnEmptySelection(bool $locked): void
+	{
+		$session = $this->session();
+		$users = $this->makeRegistry()->getCollection('users');
+		$executor = $this->createMock(QueryExecutorInterface::class);
+		$executor->expects(self::never())->method('fetchOne');
+		$query = (new SelectQuery($users, $executor))->to(stdClass::class)->writable($session);
+		if ($locked) {
+			$session->recordStore->lock();
+			$this->expectException(LogicException::class);
+			$this->expectExceptionMessage('unpublished');
+		} else {
+			$session->bindCollection($this->makeRegistry()->getCollection('users'));
+			$this->expectException(InvalidArgumentException::class);
+			$this->expectExceptionMessage('different Registry');
+		}
+
+		try {
+			$query->fetchOne();
+		} finally {
+			if ($locked) {
+				$session->recordStore->unlock();
+			}
+		}
+	}
+
+	public function testIndependentFetchSurvivesFailureOfTheCallingQuery(): void
+	{
+		$users = $this->makeRegistry()->getCollection('users');
+		$session = $this->session();
+		$query = (new SelectQuery($users, new WritableExportRecordingExecutor()))->to(stdClass::class)->writable($session);
+		$executor = $this->createStub(QueryExecutorInterface::class);
+		$inner = null;
+		$executor->method('fetchOne')->willReturnCallback(static function () use ($query, &$inner): never {
+			$inner = $query->fetchOne();
+
+			throw new RuntimeException('Outer fetch failed');
+		});
+
+		try {
+			(new SelectQuery($users, $executor))->to(stdClass::class)->writable($session)->fetchOne();
+			self::fail('The calling query must fail.');
+		} catch (RuntimeException $error) {
+			self::assertSame('Outer fetch failed', $error->getMessage());
+		}
+
+		self::assertNotNull($inner);
+		$record = $session->representations->getRecord($inner);
+		self::assertNotNull($record);
+		self::assertSame($record, $session->recordStore->find($users->getKey(1)));
+	}
+
 	public function testWritableFetchOneReturningNullDoesNotTrack(): void
 	{
 		$session = $this->session();
@@ -221,6 +278,7 @@ final class WritableQueryExportTest extends TestCase
 		}
 		$rep = $session->representations->getRepresentation($dto);
 		self::assertSame('old', $record->get('name'));
+		self::assertSame($record, $rep->getRootRecord());
 		self::assertTrue($rep->has('id'));
 		self::assertSame(1, $rep->get('id'));
 		self::assertFalse($rep->has('name'));

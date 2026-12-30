@@ -140,7 +140,7 @@ final class LegacyWriteBehaviorTest extends TestCase
 		$query = new SelectQuery($notes);
 		$query->select($query->field('id'));
 		$query->relation('archives')->select('id');
-		$session->update((object) ['id' => 1, 'archives' => [(object) []]], $session->prepare($query))->identity(1);
+		$session->update((object) ['id' => 1, 'archives' => [(object) []]], $query->getRepresentationSchema())->identity(1);
 
 		$this->assertBlocked($session, 'archived_notes', LegacySoftDeletes::class);
 		self::assertSame([], $database->table('archived_notes')->select('id')->fetchAll());

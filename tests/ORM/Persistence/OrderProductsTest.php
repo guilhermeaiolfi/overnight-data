@@ -710,6 +710,35 @@ final class OrderProductsTest extends TestCase
 		self::assertSame([2, 7], array_column($db->fetchAll('SELECT qty FROM order_items WHERE order_id=1 ORDER BY slot'), 'qty'));
 	}
 
+	public function testFlatEditTargetsTheFetchedCountryWithoutLoadingTheManufacturer(): void
+	{
+		[, $session, $db, $pdo] = $this->fixture();
+		$registry = $session->getRegistry();
+		$query = $session->query($registry->getCollection('products'));
+		$query->select('name', $query->manufacturer->country->name->as('origin'))->to(stdClass::class)->writable($session);
+		$product = $query->fetchOne(10);
+		$view = $session->representations->getRepresentation($product);
+		self::assertSame('Brazil', $product->origin);
+		self::assertSame(30, $view->getSourceFor('origin')->get('id'));
+		self::assertSame([], $session->recordStore->query($registry->getCollection('manufacturers'))->getAll());
+
+		$db->sql("INSERT INTO countries VALUES (31, 'Other')");
+		$db->sql('UPDATE manufacturers SET country_id = 31 WHERE id = 20');
+		$product->origin = 'Brasil';
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame('Brazil', $db->fetchOne('SELECT name FROM countries WHERE id = 30')['name']);
+		self::assertTrue($session->flush());
+		self::assertSame(['Brasil', 'Other'], array_column($db->fetchAll('SELECT name FROM countries ORDER BY id'), 'name'));
+		$before = $pdo->prepared;
+		self::assertTrue($session->flush());
+		self::assertSame($before, $pdo->prepared);
+
+		$db->sql('UPDATE manufacturers SET country_id = NULL WHERE id = 20');
+		$unlinked = $query->fetchOne(10);
+		self::assertNull($unlinked->origin);
+		self::assertNull($session->representations->getRepresentation($unlinked)->getSourceFor('origin'));
+	}
+
 	#[TestWith(['sku'])]
 	#[TestWith([null])]
 	public function testOrdinaryLinksCanReadEachItemFromTheStore(?string $link): void
@@ -717,6 +746,7 @@ final class OrderProductsTest extends TestCase
 		[$orders, $session] = $this->fixture($link);
 		$products = $orders->products;
 		$products->select('name', 'quantity', $products->manufacturer->name->as('maker'));
+		$products->manufacturer->select('name');
 		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
 		$state = $session->representations->getRepresentation($order);
 		$relation = $state->getSchema()->getRelation('products');
@@ -737,7 +767,11 @@ final class OrderProductsTest extends TestCase
 			}
 			$rows[] = $row;
 		}
-		self::assertSame(array_map('get_object_vars', $order->products), $rows);
+		self::assertSame(array_map(static fn ($product) => [
+			'name' => $product->name,
+			'quantity' => $product->quantity,
+			'maker' => $product->manufacturer->name,
+		], $order->products), $rows);
 	}
 
 	#[TestWith([true])]

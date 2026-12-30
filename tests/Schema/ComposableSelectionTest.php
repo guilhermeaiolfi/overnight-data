@@ -17,7 +17,6 @@ use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Record\RecordStore;
 use ON\Data\Schema\Computed;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
@@ -306,9 +305,8 @@ final class ComposableSelectionTest extends TestCase
 			}
 		};
 
-		$store = new RecordStore();
 		$query = (new SelectQuery($users, $nullRowExecutor))->select('id', new NullableFullName());
-		$runtime = new LoadRuntime($query->copy(), $nullRowExecutor, $query->getRepresentationSchema(), $store);
+		$runtime = new LoadRuntime($query->copy(), $nullRowExecutor, $query->getRepresentationSchema(), managed: true);
 		$roots = [];
 		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
 		self::assertSame([
@@ -347,7 +345,7 @@ final class ComposableSelectionTest extends TestCase
 		} catch (LoadRuntimeException $error) {
 			self::assertStringContainsString('lastName', $error->getMessage());
 		}
-		$runtime2 = new LoadRuntime($query2->copy(), $absentRowExecutor, $query2->getRepresentationSchema(), new RecordStore());
+		$runtime2 = new LoadRuntime($query2->copy(), $absentRowExecutor, $query2->getRepresentationSchema(), managed: true);
 		$roots2 = [];
 		$this->expectException(LoadRuntimeException::class);
 		iterator_to_array($runtime2->fetchRows(false, $roots2), false);

@@ -16,7 +16,6 @@ use ON\Data\Query\Relation\RootLoadBranch;
 use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordStore;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
@@ -604,7 +603,7 @@ final class WritableProjectionSourcesTest extends TestCase
 		$original = $this->attachFlatProjection($user, $schema, (array) $user, $session);
 
 		try {
-			$session->read(fn ($store) => $this->attachFlatProjection($user, $schema, ['id' => 2, 'name' => 'Grace'], $session, $store));
+			$this->attachFlatProjection($user, $schema, ['id' => 2, 'name' => 'Grace'], $session);
 			self::fail('The same object cannot represent two users.');
 		} catch (RuntimeException $error) {
 			self::assertStringContainsString('different fetched sources', $error->getMessage());
@@ -638,15 +637,14 @@ final class WritableProjectionSourcesTest extends TestCase
 		RepresentationSchema $schema,
 		array $sourceRow,
 		Session $session,
-		?RecordStore $store = null,
 	): RecordRepresentation {
-		$root = new RootLoadBranch(new SelectQuery($schema->getCollection()), $store ?? $session->recordStore);
+		$root = new RootLoadBranch(new SelectQuery($schema->getCollection()), managed: true);
 		$roots = [];
 		$processor = new RelationOutputProcessor(ConversionGateway::createDefault());
 		iterator_to_array($processor->bindFlat($root, $schema, [$sourceRow], $roots));
 		$bindings = new WeakMap();
 		$bindings[$object] = $roots[0];
-		$session->attach($schema, [$object], $bindings);
+		$session->track($bindings, $root->getFetchedRecords());
 		$tracked = $session->representations->getRepresentation($object);
 		self::assertInstanceOf(RecordRepresentation::class, $tracked);
 

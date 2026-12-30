@@ -44,7 +44,7 @@ final class RepresentationTracker
 	}
 
 	/** @internal Publish a successful read without invoking mapping or user code. */
-	public function install(self $pending): void
+	public function merge(self $pending): void
 	{
 		foreach ($pending->representations as $dto => $view) {
 			$this->attach($dto, $view);
@@ -121,7 +121,7 @@ final class RepresentationTracker
 		return $field->isHidden() ? null : $field;
 	}
 
-	/** @internal Install a validated attachment without running user code. */
+	/** @internal Register a validated attachment without running user code. */
 	public function attach(object $dto, RecordRepresentation $tracked): void
 	{
 		if (! isset($this->representations[$dto])) {

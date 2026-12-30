@@ -262,7 +262,9 @@ Use the [relation metadata keys](../definition-extension-guide.md#relation-loade
 
 `RecordStore::atomic($operation)` returns the callback result. If the callback throws, the store restores membership, key and secondary indexes, coverage and the previous versions in the store. Versions retained by a caller keep the values they observed, even if the operation rolled back. An inner failure can be caught and retried. A successful inner operation remains subject to outer rollback.
 
-Use `Session::read($operation)` to group managed reads. The callback receives an isolated `RecordStore`. Writable queries, graph adoption and relation loads use this boundary automatically. The session publishes the rows and validated attachments together when the operation succeeds. A failure discards both. `RecordStore::atomic()` covers only store changes. Direct DTO edits and database writes remain the caller's responsibility. Finish the read before flushing.
+A writable query fetches and maps its objects before the session merges their records, relation membership and attachments. Failure during mapping or tracking leaves the batch unpublished. A successful independent read inside a DTO constructor keeps its own results if the outer mapping fails.
+
+Use `Session::read($operation)` to explicitly group managed reads. The callback receives an isolated `RecordStore`. If the operation fails, the session discards all reads in that group. `RecordStore::atomic()` covers only store changes. Direct DTO edits and database writes remain the caller's responsibility. Finish the group before flushing.
 
 The store shares arrays until the first change to each collection's rows or indexes. A single `load()` or flat `adopt()` prepares the row and the attachment directly. Graph reads use an atomic scope. Run `composer bench:store` with PDO SQLite to measure first-write allocations, 10,000 sequential loads and a writable fetch into a populated session.
 

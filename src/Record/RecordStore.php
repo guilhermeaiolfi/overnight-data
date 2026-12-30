@@ -9,7 +9,6 @@ use function array_key_last;
 use function array_values;
 use Closure;
 use function count;
-use InvalidArgumentException;
 use function ksort;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -228,42 +227,35 @@ final class RecordStore implements RecordIndexInterface
 	}
 
 	/**
-	 * @internal Reconcile the exact members of one branch after correlation.
+	 * Reconcile the members of one observed slice, including a complete empty result.
+	 * @internal
 	 * @param list<Record> $members
-	 * @param list<array{slice: RecordSlice, coverage: RelationCoverage}> $slices
 	 */
-	public function reconcileRead(CollectionInterface $collection, array $members, array $slices): void
+	public function reconcileRead(RecordSlice $slice, RelationCoverage $coverage, array $members): void
 	{
 		$this->assertUnlocked();
-		$seen = [];
-		foreach ($members as $member) {
-			$seen[$member->getIdentity()] = true;
-		}
-		foreach ($slices as $entry) {
-			$slice = $entry['slice'];
-			$coverage = $entry['coverage'];
-			if ($slice->getCollection() !== $collection) {
-				throw new InvalidArgumentException('RecordSlice belongs to another collection.');
-			}
+		if ($coverage === RelationCoverage::Full) {
+			$collection = $slice->getCollection();
 			$fields = $slice->getFields();
-			if ($coverage === RelationCoverage::Full) {
-				foreach ($this->query($slice) as $record) {
-					if (isset($seen[$record->getIdentity()])) {
-						continue;
-					}
-					// The old tuple left this slice. Do not infer DELETE.
-					if ($collection->hasPrimaryKey() && array_diff($fields, $collection->getPrimaryKey()) === []) {
-						$this->remove($record);
-					} else {
-						$this->index($record->withoutFields($fields));
-					}
-				}
-			} elseif ($this->readCoverage($slice) === RelationCoverage::Full) {
-				// A partial projection does not replace earlier full knowledge.
-				continue;
+			$seen = [];
+			foreach ($members as $member) {
+				$seen[$member->getIdentity()] = true;
 			}
-			$this->markCoverage($slice, $coverage);
+			foreach ($this->query($slice) as $record) {
+				if (isset($seen[$record->getIdentity()])) {
+					continue;
+				}
+				// The old tuple left this slice. Do not infer DELETE.
+				if ($collection->hasPrimaryKey() && array_diff($fields, $collection->getPrimaryKey()) === []) {
+					$this->remove($record);
+				} else {
+					$this->index($record->withoutFields($fields));
+				}
+			}
+		} elseif ($this->readCoverage($slice) === RelationCoverage::Full) {
+			return;
 		}
+		$this->markCoverage($slice, $coverage);
 	}
 
 	/** Return the latest version or register the confirmed primary fields. */

@@ -136,7 +136,7 @@ $item->getRelation('manufacturer')->getSourcePath();  // ['product', 'manufactur
 $item->getField('manufacturerName')->getSourcePath(); // ['product', 'manufacturer']
 ```
 
-`getSourceLinks()` returns the corresponding relation definitions, including private links. Follow the first link of `$relation` once per order, then follow each field's links from each returned item. `RecordStore::followPath()` across the whole chain yields distinct destinations and cannot reconstruct repeated items. Path names are local to a schema level. A private target edge can be named `products` or a declared edge can be named `sku`. Neither becomes a public property.
+`getSourceLinks()` returns the corresponding relation definitions, including private links. For explicitly loaded relations, follow the first link of `$relation` once per order, then follow each field's links from each returned item. `RecordStore::followPath()` across the whole chain yields distinct destinations and cannot reconstruct repeated items. Path names are local to a schema level. A private target edge can be named `products` or a declared edge can be named `sku`. Neither becomes a public property.
 
 `getSelectionPath()` gives the logical references from the represented product. It returns `[]` for `name`, `['manufacturer']` for the flat manufacturer name and `null` for an intermediate field. Query reopening and flat write intents use these logical references. Tracking keys records by structural path. The represented source is available at `$item->getSource($item->getRepresentedPath())`.
 

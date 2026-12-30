@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Query\Relation;
 
 use ON\Data\Database\Exception\UnsupportedQueryException;
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Mapper\Support\CompiledArrayPaths;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\AggregateExpression;
@@ -32,9 +31,6 @@ final class FetchMapping
 
 	/** @var array<int, FetchColumns> */
 	private array $columns = [];
-
-	/** @var array<int, array<string, array{CollectionInterface, array<string, string>}>> */
-	private array $flatKeys = [];
 
 	/** @internal */
 	public function getColumns(LoadBranch $branch): FetchColumns
@@ -451,83 +447,6 @@ final class FetchMapping
 			$this->ensureField($branch, $fieldName);
 		} else {
 			$branch->requireFields([$fieldName]);
-		}
-	}
-
-	/**
-	 * Preserve the paired keys of flat to-one joins that have no separate loader.
-	 */
-	public function planFlatKeys(LoadBranch $branch): void
-	{
-		$schema = $branch->getRepresentationSchema();
-		$id = spl_object_id($branch);
-		$keys = [];
-		foreach ($schema->getSources() as $source) {
-			$path = $source->getSelectionPath();
-			if (! $path || ! isset($this->sources[$id][$source->getPathKey()])) {
-				continue;
-			}
-			$prefix = $schema->getRepresentedPath();
-			$links = array_slice($source->getSourceLinks(), count($prefix));
-			foreach ($links as $i => $step) {
-				$linksAtStep = $step->getRelationPath()->navigationPath();
-				if (count($linksAtStep) !== 1 || $linksAtStep[0]->cardinality->isMany()) {
-					break;
-				}
-				$link = $linksAtStep[0];
-				$this->bindFlatKeys($branch, $keys, $prefix, $link->source, $link->keys->getLeftFields());
-				$prefix[] = $path[$i];
-				$key = FieldNode::sourcePathKey($prefix);
-				$this->sources[$id][$key] ??= $this->resolveFlatSource($branch, array_slice($path, 0, $i + 1));
-				$this->bindFlatKeys($branch, $keys, $prefix, $link->target, $link->keys->getRightFields());
-			}
-		}
-
-		if ($keys !== []) {
-			$this->flatKeys[$id] = $keys;
-		}
-	}
-
-	public function hasFlatKeys(LoadBranch $branch): bool
-	{
-		return isset($this->flatKeys[spl_object_id($branch)]);
-	}
-
-	public function ingestFlatKeys(LoadBranch $branch, array $sqlRow): void
-	{
-		foreach ($this->flatKeys[spl_object_id($branch)] ?? [] as [$collection, $columns]) {
-			$row = [];
-			foreach ($columns as $name => $alias) {
-				if (! array_key_exists($alias, $sqlRow)) {
-					continue 2;
-				}
-				$row[$name] = $sqlRow[$alias];
-			}
-			if (LoadBranch::extractKeyTuple($collection->getPrimaryKey(), $row) !== null) {
-				$branch->ingest($collection, $row);
-			}
-		}
-	}
-
-	/**
-	 * @param array<string, array{CollectionInterface, array<string, string>}> $keys
-	 * @param list<string> $path
-	 * @param list<string> $fields
-	 */
-	private function bindFlatKeys(LoadBranch $branch, array &$keys, array $path, CollectionInterface $collection, array $fields): void
-	{
-		if (! $collection->hasPrimaryKey()) {
-			return;
-		}
-		$pk = $collection->getPrimaryKey();
-		// Selected sources already supply their primary keys.
-		if (array_diff($fields, $pk) === [] && $branch->getRepresentationSchema()->getSource($path) !== null) {
-			return;
-		}
-		$key = FieldNode::sourcePathKey($path);
-		$keys[$key] ??= [$collection, []];
-		foreach ([...$pk, ...$fields] as $name) {
-			$keys[$key][1][$name] = $this->ensureField($branch, $name, $key);
 		}
 	}
 
