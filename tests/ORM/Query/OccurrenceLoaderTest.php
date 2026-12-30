@@ -62,7 +62,7 @@ final class OccurrenceLoaderTest extends TestCase
 		self::assertSame(['PHP', 'PHP'], array_column($first->tags, 'name'));
 		self::assertSame('Ada', $second->tags[0]->creator->name);
 		self::assertSame([], $empty->tags);
-		self::assertSame(12, $session->representations->getTracked($first->tags[0])->getOccurrence()->get('id'));
+		self::assertSame(12, $session->representations->getRepresentation($first->tags[0])->getOccurrence()->get('id'));
 	}
 
 	public function testMultiStepCatalogItemsCoverageMatchesBetweenWritableQueryAndFetchRelationByKey(): void
@@ -74,7 +74,7 @@ final class OccurrenceLoaderTest extends TestCase
 		foreach ([$first, $second, $empty] as $dto) {
 			self::assertSame(
 				RelationCoverage::Unknown,
-				$session->representations->getTracked($dto)->representation->getRelation('tags')->getCoverage(),
+				$session->representations->getRepresentation($dto)->getRelation('tags')->getCoverage(),
 			);
 		}
 		foreach ([1, 2, 3] as $postId) {
@@ -90,15 +90,15 @@ final class OccurrenceLoaderTest extends TestCase
 		[$first, $second, $empty] = $posts->to(stdClass::class)->writable($session)->fetchAll();
 		self::assertSame(
 			RelationCoverage::Full,
-			$session->representations->getTracked($first)->representation->getRelation('tags')->getCoverage(),
+			$session->representations->getRepresentation($first)->getRelation('tags')->getCoverage(),
 		);
 		self::assertSame(
 			RelationCoverage::Partial,
-			$session->representations->getTracked($second)->representation->getRelation('tags')->getCoverage(),
+			$session->representations->getRepresentation($second)->getRelation('tags')->getCoverage(),
 		);
 		self::assertSame(
 			RelationCoverage::Full,
-			$session->representations->getTracked($empty)->representation->getRelation('tags')->getCoverage(),
+			$session->representations->getRepresentation($empty)->getRelation('tags')->getCoverage(),
 		);
 		self::assertSame(RelationCoverage::Full, $posts->fetchRelationByKey('tags', [1])['coverage']);
 		self::assertSame(RelationCoverage::Partial, $posts->fetchRelationByKey('tags', [2])['coverage']);
@@ -126,8 +126,8 @@ final class OccurrenceLoaderTest extends TestCase
 		self::assertSame('Ada', $two->firstTag->creator->name);
 		self::assertSame(1, $one->firstTag->position);
 		self::assertSame(3, $two->firstTag->position);
-		$first = $session->representations->getTracked($one->firstTag);
-		$second = $session->representations->getTracked($two->firstTag);
+		$first = $session->representations->getRepresentation($one->firstTag);
+		$second = $session->representations->getRepresentation($two->firstTag);
 		self::assertSame($first->getRootRecord(), $second->getRootRecord());
 		self::assertSame(11, $first->getOccurrence()->get('id'));
 		self::assertSame(13, $second->getOccurrence()->get('id'));

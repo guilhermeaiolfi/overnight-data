@@ -1034,7 +1034,7 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$rollbackStore = new RecordStore();
 
 		try {
-			LoadRuntime::loadByKey($failingQuery->tags, [1], new SelectExecutor($db), $rollbackStore);
+			$rollbackStore->transaction(fn (RecordStore $store) => LoadRuntime::loadByKey($failingQuery->tags, [1], new SelectExecutor($db), $store));
 			self::fail('Expected step 1 failure.');
 		} catch (RuntimeException $error) {
 			self::assertSame('step 1 failed', $error->getMessage());

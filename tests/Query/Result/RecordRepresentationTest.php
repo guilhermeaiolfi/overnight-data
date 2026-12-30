@@ -17,7 +17,6 @@ use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use OutOfBoundsException;
 use PHPUnit\Framework\TestCase;
-use RuntimeException;
 use stdClass;
 use WeakReference;
 
@@ -124,7 +123,7 @@ final class RecordRepresentationTest extends TestCase
 		]));
 	}
 
-	public function testTrackerSavepointRestoresRepresentationAndDropsNestedChildGraphs(): void
+	public function testTrackingARelationReplacesOnlyTheCurrentObservation(): void
 	{
 		$definitions = new Definitions();
 		$items = $definitions->collection('items')->primaryKey('id');
@@ -136,50 +135,19 @@ final class RecordRepresentationTest extends TestCase
 		$store = new RecordStore();
 		$record = $store->ingest($collection, ['id' => 1, 'price' => 10]);
 		$child = $store->ingest($collection, ['id' => 2, 'price' => 20]);
-		$tracker = new RepresentationTracker($store);
+		$tracker = new RepresentationTracker();
 		$dto = new stdClass();
-		$tracked = $tracker->prepare($dto, $schema, ['' => $record], ['id' => 1, 'price' => 10], computed: ['display' => 10]);
+		$tracked = new RecordRepresentation($schema, $record, sources: ['' => $record], values: ['display' => 10]);
 		$tracker->attach($dto, $tracked);
-
-		try {
-			$store->atomic(function () use ($store, $tracker, $dto, $tracked, $child): void {
-				$tracker->syncRepresentation($tracked, values: ['display' => 20]);
-				$tracker->trackRelation($dto, 'items', RelationCoverage::Partial, [$child]);
-
-				try {
-					$store->atomic(static function () use ($tracker, $tracked): void {
-						$tracker->syncRepresentation($tracked, values: ['display' => 30]);
-
-						throw new RuntimeException('inner');
-					});
-				} catch (RuntimeException $error) {
-					self::assertSame('inner', $error->getMessage());
-				}
-
-				self::assertSame(20, $tracked->representation->get('display'));
-				$binding = $tracked->representation->getRelation('items');
-				self::assertNotNull($binding);
-				self::assertSame([$child], $binding->getMembers());
-				// Durable ORM representations never retain nested child RecordRepresentation trees.
-				self::assertSame([], $binding->getChildren());
-
-				$store->atomic(static function () use ($tracker, $tracked): void {
-					$tracker->syncRepresentation($tracked, values: ['display' => 40]);
-				});
-				self::assertSame(40, $tracked->representation->get('display'));
-
-				throw new RuntimeException('outer');
-			});
-		} catch (RuntimeException $error) {
-			self::assertSame('outer', $error->getMessage());
-		}
-
-		self::assertSame(10, $tracked->representation->get('display'));
-		self::assertFalse($tracked->representation->has('items'));
-		self::assertSame($tracked->representation, $tracker->getRepresentation($dto));
+		$tracker->trackRelation($dto, 'items', RelationCoverage::Partial, [$child]);
+		$next = $tracker->getRepresentation($dto);
+		self::assertSame(10, $next->get('display'));
+		self::assertFalse($tracked->has('items'));
+		self::assertSame([$child], $next->getRelation('items')->getMembers());
+		self::assertSame([], $next->getRelation('items')->getChildren());
 
 		$weak = WeakReference::create($dto);
-		unset($dto, $tracked, $error);
+		unset($dto, $tracked);
 		gc_collect_cycles();
 		self::assertNull($weak->get());
 	}

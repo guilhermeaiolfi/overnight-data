@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Result;
 
+use Closure;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
@@ -14,7 +15,12 @@ use WeakMap;
  */
 interface WritableQuerySessionInterface
 {
-	public function getRecordStore(): RecordStore;
+	/**
+	 * @template T
+	 * @param Closure(RecordStore): T $operation
+	 * @return T
+	 */
+	public function read(Closure $operation): mixed;
 
 	/**
 	 * Prepare a query for writable export before rows are fetched.

@@ -8,8 +8,8 @@ use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\Query\Exception\ObjectExportException;
+use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\SelectQuery;
 use OutOfBoundsException;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -86,20 +86,20 @@ final class WritableQueryExportTest extends TestCase
 		self::assertSame('Ada', $row->name);
 		self::assertSame(2, $row->postCount);
 
-		$state = $session->representations->getTracked($row);
-		self::assertInstanceOf(TrackedRepresentation::class, $state);
+		$state = $session->representations->getRepresentation($row);
+		self::assertInstanceOf(RecordRepresentation::class, $state);
 
-		$schema = $state->schema;
+		$schema = $state->getSchema();
 		self::assertTrue($schema->getSource([])?->hasField('id') ?? false);
 		self::assertTrue($schema->getSource([])?->hasField('name') ?? false);
 		self::assertFalse($schema->hasField('postCount'));
 		self::assertFalse($state->getRootRecord()->has('postCount'));
-		self::assertTrue($state->representation->has('postCount'));
-		self::assertSame(2, $state->representation->get('postCount'));
+		self::assertTrue($state->has('postCount'));
+		self::assertSame(2, $state->get('postCount'));
 
 		self::assertTrue($state->getRootRecord()->has('id'));
 		self::assertTrue($state->getRootRecord()->has('name'));
-		self::assertArrayNotHasKey('postCount', $state->fieldBaseline);
+		self::assertArrayNotHasKey('postCount', $state->getFields());
 	}
 
 	public function testWritableFetchAllTracksAllRootObjectsWithEquivalentSchemas(): void
@@ -115,7 +115,7 @@ final class WritableQueryExportTest extends TestCase
 		$states = $this->representationStates($session, $rows[0], $rows[1]);
 
 		self::assertCount(2, $states);
-		self::assertSame(array_keys($states[0]->schema->getNodes(flatten: true, includeImplicit: true)), array_keys($states[1]->schema->getNodes(flatten: true, includeImplicit: true)));
+		self::assertSame(array_keys($states[0]->getSchema()->getNodes(flatten: true, includeImplicit: true)), array_keys($states[1]->getSchema()->getNodes(flatten: true, includeImplicit: true)));
 	}
 
 	public function testEachRootObjectGetsItsOwnRepresentationState(): void
@@ -128,11 +128,11 @@ final class WritableQueryExportTest extends TestCase
 
 		$rows = $query->to(stdClass::class)->writable($session)->fetchAll();
 
-		$first = $session->representations->getTracked($rows[0]);
-		$second = $session->representations->getTracked($rows[1]);
+		$first = $session->representations->getRepresentation($rows[0]);
+		$second = $session->representations->getRepresentation($rows[1]);
 
-		self::assertInstanceOf(TrackedRepresentation::class, $first);
-		self::assertInstanceOf(TrackedRepresentation::class, $second);
+		self::assertInstanceOf(RecordRepresentation::class, $first);
+		self::assertInstanceOf(RecordRepresentation::class, $second);
 		self::assertNotSame($first, $second);
 	}
 
@@ -147,8 +147,8 @@ final class WritableQueryExportTest extends TestCase
 		$rows = $query->to(stdClass::class)->writable($session)->fetchAll();
 
 		self::assertSame($session, $query->getWritableSession());
-		self::assertNotNull($session->representations->getTracked($rows[0]));
-		self::assertNotNull($session->representations->getTracked($rows[1]));
+		self::assertNotNull($session->representations->getRepresentation($rows[0]));
+		self::assertNotNull($session->representations->getRepresentation($rows[1]));
 	}
 
 	public function testWritableFetchOneTracksSingleObject(): void
@@ -163,7 +163,7 @@ final class WritableQueryExportTest extends TestCase
 
 		self::assertInstanceOf(stdClass::class, $row);
 		self::assertSame($session, $query->getWritableSession());
-		self::assertNotNull($session->representations->getTracked($row));
+		self::assertNotNull($session->representations->getRepresentation($row));
 	}
 
 	public function testWritableFetchOneReturningNullDoesNotTrack(): void
@@ -258,15 +258,15 @@ final class WritableQueryExportTest extends TestCase
 	}
 
 	/**
-	 * @return list<TrackedRepresentation>
+	 * @return list<RecordRepresentation>
 	 */
 	private function representationStates(Session $session, object ...$representations): array
 	{
 		$states = [];
 
 		foreach ($representations as $representation) {
-			$state = $session->representations->getTracked($representation);
-			self::assertInstanceOf(TrackedRepresentation::class, $state);
+			$state = $session->representations->getRepresentation($representation);
+			self::assertInstanceOf(RecordRepresentation::class, $state);
 			$states[] = $state;
 		}
 

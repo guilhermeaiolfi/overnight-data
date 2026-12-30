@@ -6,8 +6,6 @@ namespace ON\Data\Record;
 
 use function array_diff;
 use function array_key_last;
-use function array_keys;
-use function array_pop;
 use function array_values;
 use Closure;
 use function count;
@@ -25,7 +23,6 @@ use const SORT_STRING;
 use function spl_object_id;
 use function str_replace;
 use Throwable;
-use WeakMap;
 
 /**
  * Confirmed relational state per session: owns the latest version of each row
@@ -37,8 +34,7 @@ final class RecordStore implements RecordIndexInterface
 	private StoreState $state;
 	private bool $locked = false;
 
-	/** @var list<array<int, array{state: WeakMap<object, array<string, mixed>>, rollback: Closure}>> */
-	private array $savepoints = [];
+	private bool $atomic = false;
 
 	public function __construct()
 	{
@@ -145,7 +141,7 @@ final class RecordStore implements RecordIndexInterface
 
 	public function inAtomic(): bool
 	{
-		return $this->savepoints !== [];
+		return $this->atomic;
 	}
 
 	/**
@@ -191,20 +187,6 @@ final class RecordStore implements RecordIndexInterface
 	}
 
 	/**
-	 * @internal External attachments record their first change in each enclosing read.
-	 * @param Closure(WeakMap<object, array<string, mixed>>): void $rollback
-	 * @return iterable<WeakMap<object, array<string, mixed>>>
-	 */
-	public function getSavepoints(object $participant, Closure $rollback): iterable
-	{
-		$id = spl_object_id($participant);
-		foreach (array_keys($this->savepoints) as $depth) {
-			$this->savepoints[$depth][$id] ??= ['state' => new WeakMap(), 'rollback' => $rollback];
-			yield $this->savepoints[$depth][$id]['state'];
-		}
-	}
-
-	/**
 	 * Batch reads use the same store handle throughout materialization.
 	 * A failed scope restores the previous state in one assignment.
 	 *
@@ -217,19 +199,17 @@ final class RecordStore implements RecordIndexInterface
 		$this->assertUnlocked('Cannot start an atomic operation while RecordStore is locked.');
 		$previous = $this->state;
 		$this->state = clone $previous;
-		$this->savepoints[] = [];
+		$outer = $this->atomic;
+		$this->atomic = true;
 
 		try {
 			return $operation();
 		} catch (Throwable $error) {
 			$this->state = $previous;
-			foreach ($this->savepoints[array_key_last($this->savepoints)] as $entry) {
-				($entry['rollback'])($entry['state']);
-			}
 
 			throw $error;
 		} finally {
-			array_pop($this->savepoints);
+			$this->atomic = $outer;
 		}
 	}
 
@@ -307,18 +287,6 @@ final class RecordStore implements RecordIndexInterface
 	 */
 	public function ingest(CollectionInterface $collection, array $confirmedFields, ?Record $targetRecord = null): Record
 	{
-		$record = $this->prepare($collection, $confirmedFields, $targetRecord);
-		$this->install($record);
-
-		return $record;
-	}
-
-	/**
-	 * @internal Resolve one observation before preparing its attachment.
-	 * @param array<string, mixed> $confirmedFields
-	 */
-	public function prepare(CollectionInterface $collection, array $confirmedFields, ?Record $targetRecord = null): Record
-	{
 		if ($targetRecord !== null && $targetRecord->collection !== $collection) {
 			throw new LogicException('Target record belongs to another collection.');
 		}
@@ -351,21 +319,13 @@ final class RecordStore implements RecordIndexInterface
 			throw new RuntimeException("Identity collision on '{$collection->getName()}': confirmed row matches a different managed Record.");
 		}
 
-		return ($matched ?? $target)?->withValues($confirmedFields) ?? new Record($collection, initialFields: $confirmedFields);
-	}
-
-	/** @internal Install a prepared version after attachment validation. */
-	public function install(Record $record): void
-	{
+		$record = ($matched ?? $target)?->withValues($confirmedFields) ?? new Record($collection, initialFields: $confirmedFields);
 		$key = $record->getKey();
-		if ($key === null || $this->find($key) === $record) {
-			return;
+		if ($key !== null && $this->find($key) !== $record) {
+			$this->index($record);
 		}
-		$this->assertUnlocked();
-		if ($this->isDeleted($record)) {
-			throw new LogicException('Cannot install a deleted Record.');
-		}
-		$this->index($record);
+
+		return $record;
 	}
 
 	/**

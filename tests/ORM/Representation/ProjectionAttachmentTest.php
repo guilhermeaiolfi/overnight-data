@@ -114,7 +114,7 @@ final class ProjectionAttachmentTest extends TestCase
 		$aborted = $this->groupedDto(1, 'Alpha', 'EditedBeforeLoad');
 
 		try {
-			$session->recordStore->atomic(static function () use ($session, $items, $aborted, $schema): void {
+			$session->read(static function () use ($session, $items, $aborted, $schema): void {
 				$session->load($items, ['id' => 1, 'title' => 'Alpha', 'code' => 'EditedBeforeLoad'], $aborted, $schema);
 
 				throw new RuntimeException('abort manual load');
@@ -124,7 +124,7 @@ final class ProjectionAttachmentTest extends TestCase
 			self::assertSame('abort manual load', $error->getMessage());
 		}
 
-		self::assertNull($session->representations->getTracked($aborted));
+		self::assertNull($session->representations->getRepresentation($aborted));
 		self::assertNull($session->representations->getRepresentation($aborted));
 		self::assertSame('EditedBeforeLoad', $session->representations->getRepresentation($dto)->get('details.code'));
 	}
@@ -143,7 +143,7 @@ final class ProjectionAttachmentTest extends TestCase
 		}
 
 		self::assertNull($session->recordStore->find($items->getKey(1)));
-		self::assertNull($session->representations->getTracked($dto));
+		self::assertNull($session->representations->getRepresentation($dto));
 	}
 
 	public function testHiddenKeyQueryCannotBeReassignedByManualLoad(): void
@@ -308,7 +308,7 @@ final class ProjectionAttachmentTest extends TestCase
 		}
 
 		self::assertNull($session->recordStore->find($items->getKey(1)));
-		self::assertNull($session->representations->getTracked($dto));
+		self::assertNull($session->representations->getRepresentation($dto));
 
 		$record = $session->load($items, ['id' => 1, 'title' => 'Alpha'], $dto, $schema);
 		self::assertSame($record, $session->recordStore->find($items->getKey(1)));

@@ -24,7 +24,29 @@ final readonly class RelationBinding
 		private ?RepresentationSchema $schema = null,
 		private array $children = [],
 		private bool $deferred = false,
+		private array $context = [],
 	) {
+	}
+
+	/** @param array<string, mixed> $observation */
+	public static function fromObservation(array $observation): self
+	{
+		return new self(
+			! $observation['singular'],
+			$observation['members'],
+			$observation['coverage'],
+			context: array_diff_key($observation, ['singular' => true, 'members' => true, 'coverage' => true]),
+		);
+	}
+
+	/** @return array<string, mixed> */
+	public function getObservation(): array
+	{
+		return [
+			'coverage' => $this->coverage,
+			'members' => $this->members,
+			'singular' => ! $this->many,
+		] + $this->context;
 	}
 
 	public function isMany(): bool
@@ -77,6 +99,7 @@ final readonly class RelationBinding
 			&& $this->coverage === $other->coverage
 			&& $this->schema === $other->schema
 			&& $this->members === $other->members
-			&& $this->children === $other->children;
+			&& $this->children === $other->children
+			&& $this->context === $other->context;
 	}
 }

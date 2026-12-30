@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Query;
 
+use Closure;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
@@ -192,9 +193,9 @@ final class CountingWritableHandler implements WritableQuerySessionInterface
 
 	public int $attachCalls = 0;
 
-	public function getRecordStore(): RecordStore
+	public function read(Closure $operation): mixed
 	{
-		return new RecordStore();
+		return $operation(new RecordStore());
 	}
 
 	public function prepare(SelectQuery $query): RepresentationSchema

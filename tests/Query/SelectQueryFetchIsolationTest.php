@@ -227,9 +227,9 @@ final class SelectQueryFetchIsolationTest extends TestCase
 			public ?RepresentationSchema $preparation = null;
 			public ?RepresentationSchema $attachedSchema = null;
 
-			public function getRecordStore(): RecordStore
+			public function read(Closure $operation): mixed
 			{
-				return new RecordStore();
+				return $operation(new RecordStore());
 			}
 
 			public function prepare(SelectQuery $query): RepresentationSchema

@@ -68,7 +68,7 @@ final class WritableFlatRelatedFieldExportTest extends TestCase
 		$user = $query->to(stdClass::class)->writable($session)->fetchOne();
 
 		self::assertInstanceOf(stdClass::class, $user);
-		self::assertNotNull($session->representations->getTracked($user));
+		self::assertNotNull($session->representations->getRepresentation($user));
 		self::assertSame(1, $user->id);
 		self::assertSame('Acme', $user->name);
 		$this->assertInternalSelectionsAreNotExported($query, $user);

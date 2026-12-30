@@ -1060,12 +1060,12 @@ final class SelectQuery implements QuerySourceInterface
 	/** @return list<array<string, mixed>>|list<object> */
 	private function fetchRows(self $query, bool $single): array
 	{
-		$store = $query->writableSession?->getRecordStore();
-		if ($store === null) {
+		$session = $query->writableSession;
+		if ($session === null) {
 			return $this->materialize($query, $single);
 		}
 
-		return $store->atomic(fn () => $this->materialize($query, $single, $store));
+		return $session->read(fn (RecordStore $store) => $this->materialize($query, $single, $store));
 	}
 
 	private function materialize(self $query, bool $single, ?RecordStore $store = null): array

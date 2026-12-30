@@ -181,8 +181,8 @@ final class ComposableSelectionTest extends TestCase
 		[$first, $second] = $order->products;
 		$productRecord = $session->representations->getRecord($first);
 		self::assertSame($productRecord, $session->representations->getRecord($second));
-		$firstOccurrence = $session->representations->getTracked($first)->getOccurrence();
-		$secondOccurrence = $session->representations->getTracked($second)->getOccurrence();
+		$firstOccurrence = $session->representations->getRepresentation($first)->getOccurrence();
+		$secondOccurrence = $session->representations->getRepresentation($second)->getOccurrence();
 		self::assertNotSame($firstOccurrence, $secondOccurrence);
 		$firstRep = $session->representations->getRepresentation($first);
 		$secondRep = $session->representations->getRepresentation($second);

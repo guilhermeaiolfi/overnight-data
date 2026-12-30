@@ -89,34 +89,30 @@ final class LoadRuntime
 		}
 		$query = $ref->getQuery();
 
-		$load = static function () use ($ref, $values, $fields, $query, $executor, $store): array {
-			$runtime = new self($query, $executor, $query->getRepresentationSchema(), $store);
-			if ($query !== $runtime->rootQuery) {
-				$ref = SourceMap::of($query, $runtime->rootQuery)->remap($ref);
-				assert($ref instanceof RelationRef);
+		$runtime = new self($query, $executor, $query->getRepresentationSchema(), $store);
+		if ($query !== $runtime->rootQuery) {
+			$ref = SourceMap::of($query, $runtime->rootQuery)->remap($ref);
+			assert($ref instanceof RelationRef);
+		}
+		$branch = new RelationLoadBranch($ref, $runtime->rootBranch, $ref->getLoader(), $runtime->mapping);
+
+		try {
+			$runtime->prepare($branch);
+			if ($runtime->mapping->isJoinedAttachment($branch)) {
+				throw UnsupportedQueryException::forReason('A known owner key requires a separate relation load.');
 			}
-			$branch = new RelationLoadBranch($ref, $runtime->rootBranch, $ref->getLoader(), $runtime->mapping);
+			$owner = $runtime->rootBranch->seed(array_combine($fields, $values));
+			$runtime->run($runtime->rootBranch);
+			$runtime->reconcileCoverage();
 
-			try {
-				$runtime->prepare($branch);
-				if ($runtime->mapping->isJoinedAttachment($branch)) {
-					throw UnsupportedQueryException::forReason('A known owner key requires a separate relation load.');
-				}
-				$owner = $runtime->rootBranch->seed(array_combine($fields, $values));
-				$runtime->run($runtime->rootBranch);
-				$runtime->reconcileCoverage();
-
-				return [
-					'members' => $branch->getResult()->getRecords(),
-					'coverage' => $branch->getCoverage($owner),
-				];
-			} finally {
-				$runtime->clearInputs();
-				$runtime->rootBranch->releaseSelections();
-			}
-		};
-
-		return $store->inAtomic() ? $load() : $store->atomic($load);
+			return [
+				'members' => $branch->getResult()->getRecords(),
+				'coverage' => $branch->getCoverage($owner),
+			];
+		} finally {
+			$runtime->clearInputs();
+			$runtime->rootBranch->releaseSelections();
+		}
 	}
 
 	public function fetchAll(): array

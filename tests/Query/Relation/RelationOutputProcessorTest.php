@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Query\Relation;
 
+use Closure;
 use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -137,9 +138,9 @@ final class RelationOutputProcessorTest extends TestCase
 			{
 			}
 
-			public function getRecordStore(): RecordStore
+			public function read(Closure $operation): mixed
 			{
-				return $this->store;
+				return $this->store->transaction($operation);
 			}
 
 			public function prepare(SelectQuery $query): RepresentationSchema
@@ -375,9 +376,9 @@ final class RelationOutputProcessorTest extends TestCase
 			{
 			}
 
-			public function getRecordStore(): RecordStore
+			public function read(Closure $operation): mixed
 			{
-				return $this->store;
+				return $this->store->transaction($operation);
 			}
 
 			public function prepare(SelectQuery $query): RepresentationSchema
@@ -508,9 +509,9 @@ final class RelationOutputProcessorTest extends TestCase
 			{
 			}
 
-			public function getRecordStore(): RecordStore
+			public function read(Closure $operation): mixed
 			{
-				return $this->store;
+				return $this->store->transaction($operation);
 			}
 
 			public function prepare(SelectQuery $query): RepresentationSchema
