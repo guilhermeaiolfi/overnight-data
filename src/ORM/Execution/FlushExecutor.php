@@ -48,6 +48,7 @@ final class FlushExecutor
 
 	private bool $indeterminate = false;
 	private readonly StorageValues $storage;
+	private readonly ConversionGateway $gateway;
 
 	public function __construct(
 		private readonly Database $database,
@@ -55,7 +56,7 @@ final class FlushExecutor
 		?ConversionGateway $gateway = null,
 		private readonly ?BehaviorResolver $behaviors = null,
 	) {
-		$this->storage = new StorageValues($gateway ?? ConversionGateway::createDefault());
+		$this->storage = new StorageValues($this->gateway = $gateway ?? ConversionGateway::createDefault());
 	}
 
 	public function isIndeterminate(): bool
@@ -287,7 +288,7 @@ final class FlushExecutor
 			if ($cmd->isFrozen()) {
 				throw new LogicException('A planned command cannot be frozen before enrichment.');
 			}
-			$fields = new FieldGenerators($cmd);
+			$fields = new FieldGenerators($cmd, $this->gateway);
 			$cmd->captureAuthorizedValues();
 			$handlers = $hooks?->handlersFor(CommandHook::Enrich, $cmd->getCollection()->getName()) ?? [];
 			Enrichment::dispatch(

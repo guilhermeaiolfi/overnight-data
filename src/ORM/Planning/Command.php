@@ -328,6 +328,9 @@ final class Command
 	public function requireSame(string $field, mixed $value): self
 	{
 		$this->assertMutable();
+		if (! $value instanceof ValueRef) {
+			Record::assertValue($field, $value);
+		}
 		$this->agreements[] = [$field, $value];
 
 		return $this;
@@ -347,6 +350,7 @@ final class Command
 	 */
 	public function captureAuthorizedValues(): void
 	{
+		$this->assertMutable();
 		foreach ($this->values->getAll() as $field => $value) {
 			$origin = $this->values->getOrigin($field);
 			if ($origin !== null && $origin->requiresAuthorization()) {
@@ -362,6 +366,7 @@ final class Command
 	 */
 	public function inheritAuthorizedValuesFrom(ChangeSet $source): void
 	{
+		$this->assertMutable();
 		foreach ($source->values->getAll() as $field => $value) {
 			$origin = $source->values->getOrigin($field) ?? $source->origin;
 			if ($origin->requiresAuthorization()) {

@@ -25,6 +25,7 @@ use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Condition\ConditionInterface;
+use ON\Data\Query\Expression\RecordLiteral;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
@@ -120,8 +121,15 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 			$fields += $reference['fields'];
 		}
 
-		$hooks->on(CommandHook::Enrich, function (Command $command) use ($user, $tenantColumn, $key, $prepared, &$hasWriteToValidate): void {
-			$tenant = $this->tenant($user);
+		$hooks->on(CommandHook::Enrich, function (Command $command) use ($runtime, $collection, $user, $tenantColumn, $key, $prepared, &$hasWriteToValidate): void {
+			$tenant = $runtime->getGateway()->to(
+				PhpRepresentation::class,
+				$this->tenant($user),
+				StorageRepresentation::class,
+				LeafNodeResolution::fromField(
+					$collection->getFields()->get($tenantColumn),
+				)
+			);
 			$incomingValues = $this->tenantValues($command, $tenantColumn);
 			foreach ($incomingValues as $incoming) {
 				if (! $incoming instanceof ValueRef && $incoming !== $tenant) {
@@ -144,7 +152,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 			$prepared[$command] = [];
 		});
 
-		$hooks->on(CommandHook::BeforeExecute, function (Command $command, BeforeExecution $before) use ($user, $tenantColumn, $key, $prepared): void {
+		$hooks->on(CommandHook::BeforeExecute, function (Command $command, BeforeExecution $before) use ($runtime, $collection, $user, $tenantColumn, $key, $prepared): void {
 			if (! isset($prepared[$command]) || ($command->kind !== ChangeOperation::Delete && $key === [])) {
 				throw AccessDeniedException::forUser($user);
 			}
@@ -155,7 +163,14 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 				$prepared[$command] = $before->provisionalKey($record)?->getValues() ?? [];
 			}
 
-			$tenant = $this->tenant($user);
+			$tenant = $runtime->getGateway()->to(
+				PhpRepresentation::class,
+				$this->tenant($user),
+				StorageRepresentation::class,
+				LeafNodeResolution::fromField(
+					$collection->getFields()->get($tenantColumn),
+				)
+			);
 			$submitted = array_intersect_key($command->getAuthorizedValues(), [$tenantColumn => true]);
 			foreach ([...$submitted, ...$this->tenantValues($command, $tenantColumn)] as $incoming) {
 				if ($incoming instanceof ValueRef) {
@@ -189,7 +204,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 				if ($command->kind === ChangeOperation::Update && $command->getRecord() === null) {
 					$readback = WriteReadback::forBulkUpdate($runtime->database());
 				}
-				$rows = $outcome->rows;
+				$rows = $outcome->getRows();
 				if ($command->kind === ChangeOperation::Delete && $outcome->affectedRows === 1 && ! empty($prepared[$command])) {
 					$rows = [($rows[0] ?? []) + $prepared[$command]];
 				}
@@ -242,7 +257,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 						$query = $this->tenantQuery($runtime, $target, $tenant);
 						$query->select($query->field('tenant_id'));
 						foreach ($reference['fields'] as $owner => $referenced) {
-							$query->where(x()->eq($query->field($referenced), $referenceValues[$owner]));
+							$query->where(x()->eq($query->field($referenced), new RecordLiteral($referenceValues[$owner])));
 						}
 						$executor = new SelectExecutor($runtime->database(), $runtime->getGateway());
 						if ($executor->fetchForVerification($query->limit(1), $readback) === []) {
@@ -326,7 +341,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 			}
 
 			$aliases = [];
-			$resolutions = [];
+
 			foreach ($keys as $key) {
 				$field = $query->field($key);
 				$alias = '__tenant_lookup_' . count($aliases);
@@ -334,13 +349,13 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 					$alias .= '_';
 				}
 				$aliases[$key] = $alias;
-				$resolutions[$key] = LeafNodeResolution::fromField($field->getField());
+
 				// Keep the database value for matching. Decoding may collapse distinct storage values.
 				$query->select($field->as($alias));
 			}
 
 			if (count($keys) === 1) {
-				$query->where(x()->in($query->field($keys[0]), array_column($batch, $keys[0])));
+				$query->where(x()->in($query->field($keys[0]), array_map(static fn (mixed $key) => new RecordLiteral($key), array_column($batch, $keys[0]))));
 			} else {
 				$query->where(x()->or(...array_map(fn (array $tuple) => $this->tupleCondition($query, $tuple), $batch)));
 			}
@@ -358,16 +373,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 			}
 
 			foreach ($batch as $tuple) {
-				$stored = [];
-				foreach ($tuple as $key => $value) {
-					$stored[$key] = $runtime->getGateway()->to(
-						PhpRepresentation::class,
-						$value,
-						StorageRepresentation::class,
-						$resolutions[$key],
-					);
-				}
-				$row = $matches[serialize($stored)] ?? null;
+				$row = $matches[serialize($tuple)] ?? null;
 				if ($row === null) {
 					// Collations and driver types can match in SQL without strict PHP equality.
 					$query = $this->tenantQuery($runtime, $collection, $tenant);
@@ -392,7 +398,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 	{
 		$conditions = [];
 		foreach ($tuple as $field => $value) {
-			$conditions[] = x()->eq($query->field($field), $value);
+			$conditions[] = x()->eq($query->field($field), new RecordLiteral($value));
 		}
 
 		return x()->and(...$conditions);

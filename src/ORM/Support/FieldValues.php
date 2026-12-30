@@ -9,7 +9,14 @@ use InvalidArgumentException;
 use function is_array;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Mapper\Representation\StorageRepresentation;
+use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Write\Origin;
+use ON\Data\Record\Record;
+use ON\Data\Record\ValueRef;
+use ON\Data\Schema\FieldNode;
 
 /**
  * Field collection shared by ChangeSet and Command.
@@ -54,6 +61,67 @@ final class FieldValues
 		$this->assign($fieldOrMap, $value, $resolvedOrigin);
 
 		return $this;
+	}
+
+	/**
+	 * Resolve all PHP aliases before allowing a codec to normalize any of them.
+	 * @param iterable<FieldNode, mixed> $assignments
+	 * @return array<string, mixed>
+	 */
+	public static function collect(iterable $assignments): array
+	{
+		$values = [];
+		foreach ($assignments as $field => $value) {
+			$name = $field->getFieldName();
+			if (array_key_exists($name, $values) && $values[$name] !== $value) {
+				throw new InvalidArgumentException("Projection aliases disagree on field '{$name}' of '{$field->getCollectionName()}'.");
+			}
+			$values[$name] = $value;
+		}
+
+		return $values;
+	}
+
+	/**
+	 * @param array<string, mixed> $values
+	 * @param array<string, scalar> $known
+	 * @return array<string, scalar|ValueRef|null>
+	 */
+	public static function fromPhp(CollectionInterface $collection, array $values, ConversionGateway $gateway, array $known = []): array
+	{
+		$result = [];
+		foreach ($values as $name => $value) {
+			$field = $collection->getField($name) ?? throw new InvalidArgumentException("Unknown field '{$collection->getName()}.{$name}'.");
+			if ($value instanceof ValueRef) {
+				$result[$name] = $value;
+
+				continue;
+			}
+			$result[$name] = $known[$name] ?? $gateway->to(
+				PhpRepresentation::class,
+				$value,
+				StorageRepresentation::class,
+				LeafNodeResolution::fromField($field),
+			);
+			Record::assertValue($name, $result[$name]);
+		}
+
+		return $result;
+	}
+
+	/**
+	 * @param array<string, mixed> $values
+	 * @return array<string, mixed>
+	 */
+	public static function toPhp(CollectionInterface $collection, array $values, ConversionGateway $gateway): array
+	{
+		$result = [];
+		foreach ($values as $name => $value) {
+			$field = $collection->getFields()->get($name);
+			$result[$name] = $gateway->to(StorageRepresentation::class, $value, PhpRepresentation::class, LeafNodeResolution::fromField($field));
+		}
+
+		return $result;
 	}
 
 	public function has(string $field): bool
@@ -104,6 +172,9 @@ final class FieldValues
 
 		if ($this->collection !== null && ! $this->collection->hasField($field)) {
 			throw new InvalidArgumentException("Unknown field '{$this->collection->getName()}.{$field}'.");
+		}
+		if (! $value instanceof ValueRef) {
+			Record::assertValue($field, $value);
 		}
 		$this->values[$field] = $value;
 		$this->origins[$field] = $origin;

@@ -17,6 +17,7 @@ use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
+use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\DeferredRelationNode;
@@ -56,7 +57,7 @@ final class RelationLoadBranch extends LoadBranch
 	/** @var WeakMap<Record, array<string, mixed>>|null */
 	private ?WeakMap $expressions = null;
 
-	/** @var WeakMap<Record, array<string, mixed>>|null */
+	/** @var WeakMap<Record, Closure(): array<string, mixed>>|null */
 	private ?WeakMap $projections = null;
 
 	/** @var array<int, RelationCoverage> */
@@ -312,8 +313,8 @@ final class RelationLoadBranch extends LoadBranch
 		return $record;
 	}
 
-	/** A deferred target has already assembled its own read-only projection. */
-	public function putTarget(Record $owner, CollectionInterface $target, array $fields, array $projection): void
+	/** Supply a projection factory for fresh PHP values at each placement. */
+	public function putTarget(Record $owner, CollectionInterface $target, array $fields, Closure $projection): void
 	{
 		if ($this->selection->getRelationPath()->destination !== null || $this->resolve($owner)?->target !== $target) {
 			throw new RelationLoaderException("Invalid destination for {$this->getLabel()}.");
@@ -363,7 +364,7 @@ final class RelationLoadBranch extends LoadBranch
 	/** @return array<string, mixed>|null */
 	public function getDeferredProjection(Record $record): ?array
 	{
-		return $this->projections[$record] ?? null;
+		return isset($this->projections[$record]) ? ($this->projections[$record])() : null;
 	}
 
 	/** Fold the ordered links only when the public projection needs them. */
@@ -405,7 +406,7 @@ final class RelationLoadBranch extends LoadBranch
 		}
 	}
 
-	/** Resolve once per distinct discriminator tuple, retaining canonical PHP types. */
+	/** Resolve once per distinct discriminator tuple, retaining canonical database types. */
 	public function resolve(Record $owner): ?RelationSchema
 	{
 		if (! $this->getParent()->contains($owner)) {
@@ -416,12 +417,12 @@ final class RelationLoadBranch extends LoadBranch
 			return $this->link;
 		}
 		$fields = $role->getResolverFields();
-		$tuple = KeyEncoder::extractTuple($fields, $owner);
+		$tuple = self::extractKeyTuple($fields, $owner);
 		if ($tuple === null) {
 			return null;
 		}
 
-		return $this->resolved[serialize($tuple)] ??= $this->selection->getRelationPath()->resolveStep($this->step, array_combine($fields, $tuple));
+		return $this->resolved[KeyTuple::encode($tuple)] ??= $this->selection->getRelationPath()->resolveStep($this->step, array_combine($fields, $tuple));
 	}
 
 	/** An indexed lookup proves the pairing. Explicit bindings must prove it separately. */
@@ -450,7 +451,7 @@ final class RelationLoadBranch extends LoadBranch
 		}
 
 		$keys = $this->getKeys();
-		$tuple = KeyEncoder::extractTuple($keys->getRightFields(), $target);
+		$tuple = self::extractKeyTuple($keys->getRightFields(), $target);
 		if ($tuple === null) {
 			return;
 		}
@@ -481,10 +482,10 @@ final class RelationLoadBranch extends LoadBranch
 		}
 	}
 
-	private function placeRecord(CollectionInterface $collection, array $fields, ?array $projection = null): ?Record
+	private function placeRecord(CollectionInterface $collection, array $fields, ?Closure $projection = null): ?Record
 	{
 		$record = $this->ingest($collection, $fields);
-		if ($collection->hasPrimaryKey() && KeyEncoder::extractTuple($collection->getPrimaryKey(), $record) === null) {
+		if ($collection->hasPrimaryKey() && self::extractKeyTuple($collection->getPrimaryKey(), $record) === null) {
 			return null;
 		}
 		$this->placements[spl_object_id($record)] = true;
@@ -531,9 +532,9 @@ final class RelationLoadBranch extends LoadBranch
 
 	private function assertMatch(RelationKeyPairing $keys, Record $owner, Record $target): void
 	{
-		$a = KeyEncoder::extractTuple($keys->getLeftFields(), $owner);
-		$b = KeyEncoder::extractTuple($keys->getRightFields(), $target);
-		if ($a === null || $b === null || KeyEncoder::encodeTuple($a) !== KeyEncoder::encodeTuple($b)) {
+		$a = self::extractKeyTuple($keys->getLeftFields(), $owner);
+		$b = self::extractKeyTuple($keys->getRightFields(), $target);
+		if ($a === null || $b === null || KeyTuple::encode($a) !== KeyTuple::encode($b)) {
 			throw new RelationLoaderException("Mismatched link for '{$this->selection->getName()}'.");
 		}
 	}

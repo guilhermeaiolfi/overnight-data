@@ -5,14 +5,14 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Execution;
 
 use InvalidArgumentException;
+use ON\Data\Database\DatabaseRepresentation;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Mapper\ConversionGateway;
-use ON\Data\Mapper\Representation\PhpRepresentation;
-use ON\Data\Mapper\Representation\RepresentationInterface;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
+use ON\Data\Record\Record;
 
-/** @internal Converts values at the database boundary between logical PHP fields and physical storage rows. */
+/** @internal Converts values at the database boundary between logical record fields and physical storage rows. */
 final readonly class StorageValues
 {
 	public function __construct(private ConversionGateway $gateway)
@@ -33,10 +33,26 @@ final readonly class StorageValues
 	{
 		$columns = [];
 		foreach ($values as $name => $value) {
-			$columns[self::column($collection, $name)] = $value;
+			$columns[self::column($collection, $name)] = $this->encodeValue($collection, $name, $value);
 		}
 
-		return $this->convert($collection, $columns, PhpRepresentation::class, StorageRepresentation::class);
+		return $columns;
+	}
+
+	public function encodeValue(CollectionInterface $collection, string $name, mixed $value): mixed
+	{
+		Record::assertValue($name, $value);
+		if ($value === null) {
+			return null;
+		}
+		$leaf = LeafNodeResolution::fromField($collection->getFields()->get($name));
+		$manager = $this->gateway->getMapperManager();
+		$type = $manager->resolveFieldType($leaf);
+		if ($type !== null && $manager->resolveFieldTypeCodec($type, DatabaseRepresentation::class) !== $manager->resolveFieldTypeCodec($type, StorageRepresentation::class)) {
+			return $this->gateway->to(StorageRepresentation::class, $value, DatabaseRepresentation::class, $leaf);
+		}
+
+		return $value;
 	}
 
 	/**
@@ -45,7 +61,19 @@ final readonly class StorageValues
 	 */
 	public function decode(CollectionInterface $collection, array $values): array
 	{
-		return $collection->mapRowFromColumns($this->convert($collection, $values, StorageRepresentation::class, PhpRepresentation::class));
+		$fields = [];
+		foreach ($collection->mapRowFromColumns($values) as $name => $value) {
+			$field = $collection->getFields()->get($name);
+			$fields[$name] = $this->gateway->to(
+				DatabaseRepresentation::class,
+				$value,
+				StorageRepresentation::class,
+				LeafNodeResolution::fromField($field),
+			);
+			Record::assertValue($name, $fields[$name]);
+		}
+
+		return $fields;
 	}
 
 	/**
@@ -67,26 +95,5 @@ final readonly class StorageValues
 			static fn (string $field): string => $field === '*' ? '*' : self::column($collection, $field),
 			$fields,
 		)));
-	}
-
-	/**
-	 * @param array<string, mixed> $values
-	 * @param class-string<RepresentationInterface> $from
-	 * @param class-string<RepresentationInterface> $to
-	 * @return array<string, mixed>
-	 */
-	private function convert(CollectionInterface $collection, array $values, string $from, string $to): array
-	{
-		foreach ($values as $column => $value) {
-			$name = $collection->getFieldNameByColumn($column);
-			if ($name === null) {
-				unset($values[$column]);
-			} else {
-				$field = $collection->getFields()->get($name);
-				$values[$column] = $this->gateway->to($from, $value, $to, LeafNodeResolution::fromField($field));
-			}
-		}
-
-		return $values;
 	}
 }

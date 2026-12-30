@@ -60,8 +60,8 @@ final class ServerStampsV2Test extends TestCase
 		$insert = $runtime->forUser(13)->session();
 		$insert->create([
 			'name' => 'initial',
-			'created_at' => '2000-01-01 00:00:00',
-			'updated_at' => '2000-01-01 00:00:00',
+			'created_at' => new DateTimeImmutable('2000-01-01 00:00:00'),
+			'updated_at' => new DateTimeImmutable('2000-01-01 00:00:00'),
 			'created_by' => 'forged',
 			'updated_by' => 'forged',
 		], $items);
@@ -99,7 +99,7 @@ final class ServerStampsV2Test extends TestCase
 	/** @return iterable<array{string, mixed}> */
 	public static function creationStamps(): iterable
 	{
-		yield ['created_at', '2026-12-24 00:00:00'];
+		yield ['created_at', new DateTimeImmutable('2026-12-24 00:00:00')];
 		yield ['created_by', null];
 	}
 

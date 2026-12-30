@@ -129,7 +129,7 @@ final class BulkWriteConditionsTest extends TestCase
 		$ignored = $session->load($posts, ['id' => 1, 'user_id' => 10, 'title' => 'Draft']);
 		$updated = $session->load($posts, ['id' => 2, 'user_id' => 10, 'title' => 'Draft']);
 		$session->on(ReportHook::Committed, static function (array $outcomes) use ($generated): void {
-			self::assertSame($generated ? [['id' => 2, 'tag' => 'generated']] : [['id' => 2]], $outcomes[0]->rows);
+			self::assertSame($generated ? [['id' => 2, 'tag' => 'generated']] : [['id' => 2]], $outcomes[0]->getRows());
 		});
 		$bulk = $session->bulk($posts);
 		$bulk->where($bulk->field('title')->eq('Draft'))->update(['title' => 'Published']);

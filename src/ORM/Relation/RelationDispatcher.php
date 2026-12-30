@@ -22,7 +22,7 @@ use function sprintf;
 final class RelationDispatcher
 {
 	/**
-	 * @param list<int|string> $ownerKeyValues
+	 * @param list<scalar> $ownerKeyValues
 	 * @return array{members: list<Record>, coverage: RelationCoverage}
 	 */
 	public static function loadInto(

@@ -43,6 +43,9 @@ final class BackedEnumFieldType implements FieldTypeInterface, StorageTypeProvid
 		}
 
 		$enum = self::resolveEnumClass($field);
+		if (is_string($value) && (new ReflectionEnum($enum))->getBackingType()?->getName() === 'int') {
+			$value = IntFieldType::toPhp($value, $field);
+		}
 
 		return $enum::from($value);
 	}

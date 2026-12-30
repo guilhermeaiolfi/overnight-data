@@ -107,7 +107,7 @@ final class BulkUpdateReadbackTest extends TestCase
 		$session->on(ReportHook::BeforeCommit, static function (array $outcomes) use ($byId, $record): void {
 			self::assertSame(0, $outcomes[0]->affectedRows);
 			self::assertNull($outcomes[0]->matchedRows);
-			self::assertSame([], $outcomes[0]->rows);
+			self::assertSame([], $outcomes[0]->getRows());
 			self::assertSame('seed', $byId[1]->label);
 			self::assertSame('seed', $record->get('label'));
 		});
@@ -150,7 +150,7 @@ final class BulkUpdateReadbackTest extends TestCase
 		self::assertCount(2, $byId);
 		$this->pdo->statements = [];
 		$outcome = $this->update('publish', [1, 3]);
-		self::assertSame([['id' => 1]], $outcome->rows);
+		self::assertSame([['id' => 1]], $outcome->getRows());
 		self::assertSame('PUBLISH', $byId[1]->label);
 		self::assertSame('seed', $byId[2]->label);
 		self::assertNotNull($this->session->recordStore->find($this->items->getKey(2)));
@@ -178,8 +178,8 @@ final class BulkUpdateReadbackTest extends TestCase
 		self::assertSame(127, $outcome->affectedRows);
 		self::assertSame(128, $outcome->matchedRows);
 		self::assertSame('same', $dto->label);
-		self::assertCount(128, $outcome->rows);
-		self::assertNotContains(3, array_column($outcome->rows, 'id'));
+		self::assertCount(128, $outcome->getRows());
+		self::assertNotContains(3, array_column($outcome->getRows(), 'id'));
 		self::assertCount(4, $this->pdo->statements);
 	}
 
@@ -214,7 +214,7 @@ final class BulkUpdateReadbackTest extends TestCase
 		$outcome = $this->update('same', [3]);
 		self::assertSame(0, $outcome->affectedRows);
 		self::assertSame(1, $outcome->matchedRows);
-		self::assertSame([['id' => 3]], $outcome->rows);
+		self::assertSame([['id' => 3]], $outcome->getRows());
 	}
 
 	public function testTriggerLeavingScopeRollsBackTheWholeBatch(): void

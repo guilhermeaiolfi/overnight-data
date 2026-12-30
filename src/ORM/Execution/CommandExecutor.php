@@ -11,11 +11,8 @@ use function array_intersect_key;
 use function array_key_exists;
 use function array_keys;
 use function array_replace;
-use DateTimeInterface;
 use function in_array;
 use InvalidArgumentException;
-use function is_int;
-use function is_string;
 use LogicException;
 use ON\Data\Database\WriteReadback;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -252,7 +249,7 @@ final class CommandExecutor
 		$generatedKey = null;
 		if ($missingPk !== null && $affected > 0) {
 			$pkVal = $resolved[$singlePk] ?? null;
-			if (! is_int($pkVal) && ! is_string($pkVal)) {
+			if (! is_scalar($pkVal)) {
 				throw new RuntimeException("Database-generated INSERT on '{$col->getName()}' did not produce a valid primary key.");
 			}
 			$generatedKey = $col->getKey($pkVal);
@@ -485,13 +482,6 @@ final class CommandExecutor
 		$finalValues = [];
 		if ($row !== null) {
 			$finalValues = $this->storage->decode($col, $row);
-			foreach ($values as $column => $value) {
-				$stored = $finalValues[$column] ?? null;
-				// Keep the supplied date object when storage confirms the same value.
-				if ($value instanceof DateTimeInterface && $stored instanceof $value && $stored == $value) {
-					$finalValues[$column] = $value;
-				}
-			}
 			$rows[] = $allColumns ? $finalValues : array_intersect_key($finalValues, array_fill_keys($outcomeColumns, true));
 		}
 
@@ -595,7 +585,7 @@ final class CommandExecutor
 				$column = $ref->getFieldName();
 				$value = $this->publication->readReference($ref);
 
-				return new LiteralExpr(array_values($this->storage->encode($collection, [$column => $value]))[0]);
+				return new LiteralExpr($this->storage->encodeValue($collection, $column, $value));
 			}
 			if ($rawTable !== $qualifier && $expr instanceof ColumnExpr && $expr->qualifier === $rawTable) {
 				return new ColumnExpr($expr->name, $qualifier);
@@ -612,7 +602,7 @@ final class CommandExecutor
 		}
 	}
 
-	/** Relationship guards carry the PHP values of their endpoints. */
+	/** Relation guards carry canonical endpoint values until the driver boundary. */
 	private function encodeRelationCondition(CollectionInterface $collection, ConditionInterface $condition): ConditionInterface
 	{
 		if ($condition instanceof NotCondition) {
@@ -631,7 +621,7 @@ final class CommandExecutor
 			return new ComparisonCondition(
 				$condition->left,
 				$condition->operator,
-				new LiteralExpr(array_values($this->storage->encode($collection, [$column => $value]))[0]),
+				new LiteralExpr($this->storage->encodeValue($collection, $column, $value)),
 			);
 		}
 

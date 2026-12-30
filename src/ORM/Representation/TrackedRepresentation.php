@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Representation;
 
+use BackedEnum;
+use DateTimeInterface;
 use LogicException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\ResolvedMember;
@@ -12,8 +14,6 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Support\Exception\ValueSnapshotException;
-use ON\Data\Support\ValueSnapshot;
 use RuntimeException;
 use function spl_object_id;
 
@@ -29,7 +29,7 @@ final class TrackedRepresentation
 	public RecordRepresentation $representation;
 	/** @var array<string, mixed> */
 	public array $fieldBaseline = [];
-	/** @var array<string, array{snapshot: mixed, decomposed?: array<string, mixed>}> */
+	/** @var array<string, array{value: mixed, decomposed?: array<string, mixed>}> */
 	public array $computedBaseline = [];
 	/** @var array<string, mixed> */
 	public array $unselectedBaseline = [];
@@ -73,7 +73,7 @@ final class TrackedRepresentation
 			if (! array_key_exists($path, $properties)) {
 				continue;
 			}
-			$entry = ['snapshot' => self::snapshotComputed($properties[$path], $path)];
+			$entry = ['value' => $properties[$path]];
 			if ($computed->isWritable()) {
 				$allConfirmed = true;
 				foreach ($computed->getOutputs() as $outputField) {
@@ -85,36 +85,21 @@ final class TrackedRepresentation
 					}
 				}
 				if (! $allConfirmed) {
-					// An adopted value may contain mutable descendants even inside a readonly object.
-					// Capture each unconfirmed logical assignment before application code can edit it.
-					$entry['decomposed'] = array_map(
-						static fn (mixed $value) => self::snapshotComputed($value, $path),
-						$computed->decompose($properties[$path]),
-					);
+					$entry['decomposed'] = $computed->decompose($entry['value']);
 				}
 			}
 			$this->computedBaseline[$path] = $entry;
 		}
 		// Only keep defaults that can become writes. Other properties could retain entire object graphs.
 		foreach ($properties as $path => $value) {
-			if (is_string($path) && self::unselectedWritableField($schema, $path) !== null) {
+			if (is_string($path) && self::unselectedWritableField($schema, $path, $value) !== null) {
 				$this->unselectedBaseline[$path] = $value;
 			}
 		}
 	}
 
-	/** @internal */
-	public static function snapshotComputed(mixed $value, string $path): mixed
-	{
-		try {
-			return ValueSnapshot::capture($value);
-		} catch (ValueSnapshotException $error) {
-			throw new ValueSnapshotException("Cannot snapshot computed '{$path}': {$error->getMessage()}", 0, $error);
-		}
-	}
-
 	/** @internal Resolve a candidate in the same scope at attachment and sync. */
-	public static function unselectedWritableField(RepresentationSchema $schema, string $path): ?FieldInterface
+	public static function unselectedWritableField(RepresentationSchema $schema, string $path, mixed $value): ?FieldInterface
 	{
 		if ($schema->hasPath($path) || str_contains($path, '.')) {
 			return null;
@@ -125,7 +110,14 @@ final class TrackedRepresentation
 			return null;
 		}
 
-		return $resolved->member->isHidden() ? null : $resolved->member;
+		$field = $resolved->member;
+		if ($schema->getCollection()->hasRelation($path)
+			&& ((is_object($value) && ! $value instanceof DateTimeInterface && ! $value instanceof BackedEnum)
+				|| (is_array($value) && $field->getType() !== 'json'))) {
+			return null;
+		}
+
+		return $field->isHidden() ? null : $field;
 	}
 
 	public function getRootRecord(): Record

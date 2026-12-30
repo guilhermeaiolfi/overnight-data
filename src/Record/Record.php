@@ -5,13 +5,8 @@ declare(strict_types=1);
 namespace ON\Data\Record;
 
 use ArgumentCountError;
-use function array_key_exists;
-use function array_replace;
 use function func_num_args;
 use InvalidArgumentException;
-use function is_int;
-use function is_string;
-use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use OutOfBoundsException;
@@ -64,31 +59,39 @@ final class Record
 		return ValueRef::fieldOf($this, $field);
 	}
 
+	/** @internal Validate the resolved value at every low-level write entry point. */
+	public static function assertValue(string $field, mixed $value): void
+	{
+		if (($value !== null && ! is_scalar($value)) || (is_float($value) && ! is_finite($value))) {
+			throw new InvalidArgumentException("Field '{$field}' requires a finite database scalar or null.");
+		}
+	}
+
 	public function has(string $field): bool
 	{
 		if (func_num_args() > 1) {
 			throw new ArgumentCountError('Record::has() expects 1 argument; read contextual values from RecordRepresentation instead.');
 		}
 
-		return array_key_exists($field, $this->state->fields);
+		return $this->state->has($field);
 	}
 
-	public function get(string $field): mixed
+	public function get(string $field): int|float|string|bool|null
 	{
 		if (func_num_args() > 1) {
 			throw new ArgumentCountError('Record::get() expects 1 argument; read contextual values from RecordRepresentation instead.');
 		}
-		if (! array_key_exists($field, $this->state->fields)) {
+		if (! $this->state->has($field)) {
 			throw new OutOfBoundsException("Field '{$this->collection->getName()}.{$field}' is not loaded on Record.");
 		}
 
-		return $this->state->fields[$field];
+		return $this->state->get($field);
 	}
 
-	/** @return array<string, mixed> */
+	/** @return array<string, scalar|null> */
 	public function getFields(): array
 	{
-		return $this->state->fields;
+		return $this->state->getFields();
 	}
 
 	/** @internal */
@@ -100,44 +103,23 @@ final class Record
 	/** @internal Absence on reload invalidates the previous FK without asserting it became null. */
 	public function forgetFields(array $fields): void
 	{
-		$primary = $this->collection->hasPrimaryKey() ? $this->collection->getPrimaryKey() : [];
-		$next = $this->state->fields;
-		$changed = false;
-		foreach ($fields as $field) {
-			if (! in_array($field, $primary, true) && array_key_exists($field, $next)) {
-				unset($next[$field]);
-				$changed = true;
-			}
-		}
-		if ($changed) {
-			$this->state = new SharedState($next, $this->state->key, $this->state->deleted);
-		}
+		$this->state = $this->state->withoutFields($this->collection, $fields);
 	}
 
 	/**
 	 * Returns an ordered list of scalar values for $fields if all fields are present and non-null.
 	 *
 	 * @param list<string> $fields
-	 * @return list<int|string>|null
+	 * @return list<scalar>|null
 	 */
 	public function getScalarTuple(array $fields): ?array
 	{
-		return KeyTuple::extract($fields, $this->state->fields);
+		return $this->state->getScalarTuple($fields);
 	}
 
 	public function isDeleted(): bool
 	{
 		return $this->state->deleted;
-	}
-
-	/** @internal Session identities use the same scalar domain as the unique indexes. */
-	public static function assertSupportedKey(Key $key): void
-	{
-		foreach ($key->getValues() as $field => $value) {
-			if (! is_int($value) && ! is_string($value)) {
-				throw new InvalidArgumentException("Identity field '{$field}' must be an integer or string.");
-			}
-		}
 	}
 
 	/**
@@ -149,14 +131,7 @@ final class Record
 		if ($key->getCollection() !== $this->collection) {
 			throw new InvalidArgumentException('Record key belongs to another collection.');
 		}
-		self::assertSupportedKey($key);
-		$current = $this->state;
-		if ($current->key !== null && ! $current->key->equals($key)) {
-			throw new LogicException("Record already has a different confirmed Key on '{$this->collection->getName()}'.");
-		}
-
-		$merged = array_replace($current->fields, $key->getValues());
-		$this->state = new SharedState($merged, $key, $current->deleted);
+		$this->state = $this->state->withKey($key);
 	}
 
 	/** @param array<string, mixed> $values */
@@ -173,45 +148,7 @@ final class Record
 	 */
 	public function prepareValues(array $values): SharedState
 	{
-		$current = $this->state;
-		if ($values === []) {
-			return $current;
-		}
-		if ($current->key !== null) {
-			foreach ($current->key->getValues() as $field => $expected) {
-				if (array_key_exists($field, $values) && $values[$field] !== $expected) {
-					throw new LogicException("Record already has a different confirmed Key on '{$this->collection->getName()}'.");
-				}
-			}
-		}
-
-		$currentFields = $current->fields;
-		if ($currentFields === []) {
-			$merged = $values;
-		} else {
-			$changed = false;
-			foreach ($values as $field => $value) {
-				if (! array_key_exists($field, $currentFields) || $currentFields[$field] !== $value) {
-					$changed = true;
-
-					break;
-				}
-			}
-			if (! $changed) {
-				return $current;
-			}
-			$merged = array_replace($currentFields, $values);
-		}
-
-		$key = $current->key;
-		if ($key === null && $this->collection->hasPrimaryKey()) {
-			$tuple = KeyTuple::extract($this->collection->getPrimaryKey(), $merged);
-			if ($tuple !== null) {
-				$key = $this->collection->getKey($tuple);
-			}
-		}
-
-		return new SharedState($merged, $key, $current->deleted);
+		return $this->state->withValues($this->collection, $values);
 	}
 
 	/**
@@ -227,8 +164,6 @@ final class Record
 	/** @internal */
 	public function markDeleted(): void
 	{
-		if (! $this->state->deleted) {
-			$this->state = new SharedState($this->state->fields, $this->state->key, deleted: true);
-		}
+		$this->state = $this->state->asDeleted();
 	}
 }

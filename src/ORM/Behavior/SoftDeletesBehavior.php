@@ -6,6 +6,11 @@ namespace ON\Data\ORM\Behavior;
 
 use Closure;
 use DateTimeImmutable;
+use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Mapping;
+use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Mapper\Representation\StorageRepresentation;
+use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
@@ -23,7 +28,7 @@ use WeakMap;
  */
 final readonly class SoftDeletesBehavior implements BehaviorInterface
 {
-	/** @var WeakMap<Command, DateTimeImmutable|string> */
+	/** @var WeakMap<Command, scalar|null> */
 	private WeakMap $softDeletes;
 
 	/** @param (Closure(): DateTimeImmutable)|null $clock */
@@ -32,6 +37,7 @@ final readonly class SoftDeletesBehavior implements BehaviorInterface
 		private string $format = 'Y-m-d H:i:s',
 		private ?Closure $clock = null,
 		private ?UnitEnum $hardDeletePermission = null,
+		private ?ConversionGateway $gateway = null,
 	) {
 		$this->softDeletes = new WeakMap();
 	}
@@ -57,7 +63,16 @@ final readonly class SoftDeletesBehavior implements BehaviorInterface
 
 		$cmd = Command::fromChangeSet($change, ChangeOperation::Update);
 		$deletedCol = $this->deletedAtField;
-		$timestamp = $this->clock !== null ? ($this->clock)() : $scope->getNow()->format($this->format);
+		$timestamp = $this->clock === null
+			? $scope->getNow()->format($this->format)
+			: ($this->gateway ?? Mapping::getDefaultGateway())->to(
+				PhpRepresentation::class,
+				($this->clock)(),
+				StorageRepresentation::class,
+				LeafNodeResolution::fromField(
+					$cmd->getCollection()->getFields()->get($deletedCol),
+				)
+			);
 		$cmd->values->set($deletedCol, $timestamp, Origin::Behavior);
 		$cmd->where($cmd->field($this->deletedAtField)->isNull(), 'policy.soft_delete');
 		$this->softDeletes[$cmd] = $timestamp;

@@ -10,15 +10,20 @@ use InvalidArgumentException;
 use ON\Data\Database\Exception\QueryNotExecutableException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\FieldMap;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\MapBuilder;
 use ON\Data\Mapper\Mapper\ArrayMapperOptions;
 use ON\Data\Mapper\MapperManager;
 use ON\Data\Mapper\Mapping;
 use ON\Data\Mapper\MappingNode;
+use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Mapper\Representation\StorageRepresentation;
+use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\Execution;
 use ON\Data\Operation\ReadOperation;
@@ -35,6 +40,7 @@ use ON\Data\Query\Exception\UnknownQueryMemberException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
+use ON\Data\Query\Expression\RecordLiteral;
 use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\SubqueryExpression;
@@ -60,13 +66,17 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\AbstractRelationNode;
+use ON\Data\Schema\ComputedNode;
+use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SelectionInterface;
 use ON\Data\Schema\ValueNodeInterface;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Query\Tag\TagSet;
+use stdClass;
 use Throwable;
 use UnitEnum;
 use WeakMap;
@@ -214,7 +224,7 @@ final class SelectQuery implements QuerySourceInterface
 	 * Execute a known-key load under the same read operation as fetchOne().
 	 *
 	 * @internal
-	 * @param list<int|string> $tuple
+	 * @param list<scalar> $tuple
 	 * @return array{members: list<Record>, coverage: RelationCoverage}
 	 */
 	public function fetchRelationByKey(
@@ -260,11 +270,11 @@ final class SelectQuery implements QuerySourceInterface
 				}
 				$check = $query->copyForCount();
 				foreach ($primaryKey as $field) {
-					$check->where($check->field($field)->eq($ownerKey->getFieldValue($field)));
+					$check->where($check->field($field)->eq(new RecordLiteral($ownerKey->getFieldValue($field))));
 				}
 				if ($fields !== $primaryKey) {
 					foreach ($fields as $index => $field) {
-						$check->where($check->field($field)->eq($tuple[$index]));
+						$check->where($check->field($field)->eq(new RecordLiteral($tuple[$index])));
 					}
 				}
 				$check->select(x()->literal(1)->as('allowed'));
@@ -276,7 +286,12 @@ final class SelectQuery implements QuerySourceInterface
 			return LoadRuntime::loadByKey($ref, $tuple, $executor, $store);
 		};
 
-		return $query->requiresOperation() ? $query->execute(Action::Get, $ownerKey, $fetch) : $fetch($query);
+		if (! $query->requiresOperation()) {
+			return $fetch($query);
+		}
+		$key = $ownerKey === null ? null : $query->toPhpKey($ownerKey);
+
+		return $query->execute(Action::Get, $key, $fetch);
 	}
 
 	public function withoutScope(BackedEnum|string ...$patterns): self
@@ -983,11 +998,31 @@ final class SelectQuery implements QuerySourceInterface
 	{
 		if ($this->requiresOperation()) {
 			$key = $identity === null ? null : $this->getCollection()->getKey($identity);
+			if ($identity instanceof Key) {
+				$key = $this->toPhpKey($identity);
+			}
 
-			return $this->execute($key === null ? Action::List : Action::Get, $key, fn (self $query) => $this->fetchSingle($query, $key));
+			return $this->execute($key === null ? Action::List : Action::Get, $key, fn (self $query) => $this->fetchSingle($query, $identity));
 		}
 
 		return $this->fetchSingle($this->fetchQuery($identity !== null), $identity);
+	}
+
+	private function toPhpKey(Key $key): Key
+	{
+		$collection = $this->getCollection();
+		$values = [];
+		foreach ($key->getValues() as $name => $value) {
+			$field = $collection->getFields()->get($name);
+			$values[$name] = $this->getGateway()->to(
+				StorageRepresentation::class,
+				$value,
+				PhpRepresentation::class,
+				LeafNodeResolution::fromField($field),
+			);
+		}
+
+		return $collection->getKey($values);
 	}
 
 	private function fetchSingle(self $executionQuery, Key|array|string|int|float|bool|null $identity): array|object|null
@@ -1017,6 +1052,7 @@ final class SelectQuery implements QuerySourceInterface
 		$schema?->assertWritable();
 		$schema ??= $query->detachedSchema();
 		$this->fetchSchema = $query->fetchSchema = $schema;
+		$leafFieldMap = $query->projectionFieldMap($schema);
 		$runtime = $query->createLoadRuntime($store, $schema);
 
 		$roots = $session === null ? null : [];
@@ -1038,8 +1074,8 @@ final class SelectQuery implements QuerySourceInterface
 			}
 			/** @var list<object> $objects */
 			$objects = $single
-				? [$this->mapProjection($rows[0])->to($query->resultClass, $bind)]
-				: $this->mapProjection($rows)->collection()->to($query->resultClass, $bind);
+				? [$this->mapProjection($rows[0], $leafFieldMap)->to($query->resultClass, $bind)]
+				: $this->mapProjection($rows, $leafFieldMap)->collection()->to($query->resultClass, $bind);
 			if ($session !== null) {
 				unset($rows, $bind, $roots);
 				$session->attach($schema, $objects, $bindings);
@@ -1126,7 +1162,7 @@ final class SelectQuery implements QuerySourceInterface
 		$key = $this->source->getKey($identity);
 		$conditions = [];
 		foreach ($key->getValues() as $fieldName => $value) {
-			$conditions[] = x()->eq($this->field($fieldName), $value);
+			$conditions[] = x()->eq($this->field($fieldName), $identity instanceof Key ? new RecordLiteral($value) : $value);
 		}
 
 		$this->conditions->replaceByTag(ConditionTag::IDENTITY, ...$conditions);
@@ -1155,13 +1191,15 @@ final class SelectQuery implements QuerySourceInterface
 		if ($executionQuery->hasSelectedRelations()) {
 			throw RelationSelectionException::iterateNotSupported();
 		}
-		$rows = $executionQuery->createLoadRuntime(schema: $executionQuery->detachedSchema())->iterate();
+		$schema = $executionQuery->detachedSchema();
+		$leafFieldMap = $executionQuery->projectionFieldMap($schema);
+		$rows = $executionQuery->createLoadRuntime(schema: $schema)->iterate();
 
 		if ($executionQuery->resultClass === null) {
 			return $rows;
 		}
 
-		return $executionQuery->mapPublicRows($rows, $executionQuery->resultClass);
+		return $executionQuery->mapPublicRows($rows, $executionQuery->resultClass, $leafFieldMap);
 	}
 
 	/**
@@ -1258,7 +1296,7 @@ final class SelectQuery implements QuerySourceInterface
 	/**
 	 * @internal Keep correlation keys separate from a dynamic target's public projection.
 	 * @param list<string> $fields
-	 * @return iterable<array{array<string, mixed>, array<string, mixed>}>
+	 * @return iterable<array{array<string, mixed>, Closure(): array<string, mixed>}>
 	 */
 	public function fetchTargetRows(array $fields): iterable
 	{
@@ -1373,23 +1411,140 @@ final class SelectQuery implements QuerySourceInterface
 	/**
 	 * @param iterable<array<string, mixed>> $rows
 	 * @param class-string $resultClass
+	 * @param ?FieldMap $fieldMap Value leaves for a generic object result.
 	 *
 	 * @return iterable<object>
 	 */
-	private function mapPublicRows(iterable $rows, string $resultClass): iterable
+	private function mapPublicRows(iterable $rows, string $resultClass, ?FieldMap $fieldMap): iterable
 	{
 		foreach ($rows as $row) {
 			/** @var object $mapped */
-			$mapped = $this->mapProjection($row)->to($resultClass);
+			$mapped = $this->mapProjection($row, $fieldMap)->to($resultClass);
 
 			yield $mapped;
 		}
 	}
 
 	/** Output paths have already been expanded. Keep keys inside field values literal. */
-	private function mapProjection(iterable $rows): MapBuilder
+	private function mapProjection(iterable $rows, ?FieldMap $fieldMap = null): MapBuilder
 	{
-		return map($rows, gateway: $this->gateway)->args(new ArrayMapperOptions(expandDottedKeys: false));
+		$builder = map($rows, gateway: $this->gateway)->args(new ArrayMapperOptions(expandDottedKeys: false));
+
+		return $fieldMap === null ? $builder : $builder->fieldMap($fieldMap);
+	}
+
+	/**
+	 * Rows already hold converted PHP values. A generic object result must keep each declared
+	 * leaf (e.g. a json array) as its value, while groups and relations still become objects.
+	 * Inspects selections without compiling a schema so flat reads stay lazy.
+	 */
+	private function projectionFieldMap(?RepresentationSchema $schema): ?FieldMap
+	{
+		if ($this->resultClass !== stdClass::class) {
+			return null;
+		}
+
+		$fields = [];
+		if ($schema !== null) {
+			self::collectLeafFieldMap($schema, '', $fields);
+		} elseif (! $this->isDerivedSource()) {
+			$collection = $this->getCollection();
+			foreach ($this->selections->getAll() as $item) {
+				$expression = $item->getExpression();
+				if ($expression instanceof StarExpression) {
+					$starSource = $expression->getSource();
+					if ($starSource === $this) {
+						self::addCollectionLeaves($collection, $fields);
+					} elseif ($starSource instanceof RelationRef) {
+						self::addCollectionLeaves($starSource->getCollection(), $fields);
+					}
+				} elseif ($expression instanceof AliasedExpression || $expression instanceof ValueExpressionInterface) {
+					$field = $item->getFieldRef()?->getField();
+					self::addLeaf($fields, $item->getSelectionKey(), $field?->getType() ?? 'passthrough', $field?->isNullable() ?? true);
+				}
+			}
+		}
+
+		return $fields === [] ? null : FieldMap::fromArray($fields);
+	}
+
+	/** @param array<non-empty-string, array{type: non-empty-string, nullable: bool}> $fields */
+	private static function collectLeafFieldMap(RepresentationSchema $schema, string $prefix, array &$fields, bool $includeSelf = true): void
+	{
+		foreach ($schema->getNodes(flatten: true) as $path => $node) {
+			$fullPath = $prefix === '' ? $path : $prefix . '.' . $path;
+			if ($node instanceof RelationNode) {
+				$node->isVisible()
+					? self::collectLeafFieldMap($node->getRelatedSchema(), $fullPath, $fields)
+					: self::collectLeafFieldMap($node->getRelatedSchema(), $prefix, $fields, false);
+			} elseif (! $includeSelf) {
+				continue;
+			} elseif ($node instanceof FieldNode && $node->isPublic()) {
+				$field = $node->getCollection()->getField($node->getFieldName());
+				self::addLeaf($fields, $fullPath, $field?->getType() ?? 'passthrough', $field?->isNullable() ?? true);
+			} elseif (($node instanceof ComputedNode || $node instanceof ExpressionNode) && $node->isPublic()) {
+				self::addLeaf($fields, $fullPath, 'passthrough', true);
+			}
+		}
+	}
+
+	/** @param array<non-empty-string, array{type: non-empty-string, nullable: bool}> $fields */
+	private static function addCollectionLeaves(CollectionInterface $collection, array &$fields): void
+	{
+		foreach ($collection->getVisibleFields() as $name) {
+			$field = $collection->getField($name);
+			self::addLeaf($fields, $name, $field?->getType() ?? 'passthrough', $field?->isNullable() ?? true);
+		}
+	}
+
+	/** @param array<non-empty-string, array{type: non-empty-string, nullable: bool}> $fields */
+	private static function addLeaf(array &$fields, string $path, string $type, bool $nullable): void
+	{
+		// Keys FieldMap cannot address fall back to generic mapping.
+		foreach (explode('.', $path) as $segment) {
+			if ($segment === '' || preg_match('/^\d+$/', $segment) === 1 || strpbrk($segment, '*?[]{}()\\') !== false) {
+				return;
+			}
+		}
+		$fields[$path] = ['type' => $type, 'nullable' => $nullable];
+	}
+
+	/**
+	 * @internal Declared field provenance of a flat SQL result.
+	 * @return array<string, FieldInterface>
+	 */
+	public function getOutputFields(): array
+	{
+		$fields = [];
+		foreach ($this->selections->getAll() as $item) {
+			$selection = $item->getExpression();
+			if ($selection instanceof StarExpression) {
+				$source = $selection->getSource();
+				if ($source instanceof self && ! $source->isDerivedSource()) {
+					$collection = $source->getCollection();
+					foreach ($collection->getVisibleFields() as $name) {
+						$fields[$name] = $collection->getFields()->get($name);
+					}
+				}
+
+				continue;
+			}
+			$expression = $selection instanceof AliasedExpression ? $selection->getExpression() : $selection;
+			if ($expression instanceof FieldRef || $expression instanceof SourceFieldExpression) {
+				$field = $expression->getField();
+				if ($field !== null) {
+					$fields[$selection instanceof SourceFieldExpression ? $selection->getName() : $item->getSelectionKey()] = $field;
+				}
+			}
+		}
+
+		return $fields;
+	}
+
+	/** @internal */
+	public function getGateway(): ConversionGateway
+	{
+		return $this->gateway ?? Mapping::getDefaultGateway();
 	}
 
 	private function getMapperManager(): MapperManager

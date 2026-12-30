@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Record;
 
 use DateTime;
-use DateTimeImmutable;
+use ON\Data\Database\DatabaseRepresentation;
 use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\FieldTypeInterface;
@@ -138,16 +138,16 @@ final class SharedStateRollbackTest extends TestCase
 		$gateway = ConversionGateway::createDefault();
 		$mutableDay = new DateTime('2026-01-10 14:30:00');
 		$mutableAt = new DateTime('2026-01-10 14:30:45');
-		$dayField = LeafNodeResolution::named('day', 'date');
-		$atField = LeafNodeResolution::named('at', 'datetime');
-		$metaField = LeafNodeResolution::named('meta', 'json');
+		$dayField = $events->getField('day');
+		$atField = $events->getField('at');
+		$metaField = $events->getField('meta');
 
-		$canonicalDay = $gateway->to(StorageRepresentation::class, $mutableDay, PhpRepresentation::class, $dayField);
-		$canonicalAt = $gateway->to(StorageRepresentation::class, $mutableAt, PhpRepresentation::class, $atField);
-		$canonicalMeta = $gateway->to(StorageRepresentation::class, '{"tags":["alpha"]}', PhpRepresentation::class, $metaField);
+		$canonicalDay = $gateway->to(PhpRepresentation::class, $mutableDay, StorageRepresentation::class, LeafNodeResolution::fromField($dayField));
+		$canonicalAt = $gateway->to(PhpRepresentation::class, $mutableAt, StorageRepresentation::class, LeafNodeResolution::fromField($atField));
+		$canonicalMeta = $gateway->to(DatabaseRepresentation::class, '{"tags":["alpha"]}', StorageRepresentation::class, LeafNodeResolution::fromField($metaField));
 
-		self::assertInstanceOf(DateTimeImmutable::class, $canonicalDay);
-		self::assertInstanceOf(DateTimeImmutable::class, $canonicalAt);
+		self::assertSame('2026-01-10', $canonicalDay);
+		self::assertSame('2026-01-10 14:30:45', $canonicalAt);
 
 		$store = new RecordStore();
 		$record = $store->ingest($events, [
@@ -160,16 +160,16 @@ final class SharedStateRollbackTest extends TestCase
 		// Mutating caller-owned inputs or local array copies cannot affect confirmed SharedState.
 		$mutableDay->modify('+5 days');
 		$mutableAt->modify('+2 hours');
-		$localMeta = $record->get('meta');
+		$localMeta = $gateway->to(StorageRepresentation::class, $record->get('meta'), PhpRepresentation::class, LeafNodeResolution::fromField($metaField));
 		$localMeta['tags'][] = 'mutated-locally';
 
 		try {
 			$store->atomic(static function () use ($store, $events, $gateway, $dayField, $atField, $metaField): void {
 				$store->ingest($events, [
 					'id' => 1,
-					'day' => $gateway->to(StorageRepresentation::class, '2026-05-01', PhpRepresentation::class, $dayField),
-					'at' => $gateway->to(StorageRepresentation::class, '2026-05-01 09:00:00', PhpRepresentation::class, $atField),
-					'meta' => $gateway->to(StorageRepresentation::class, '{"tags":["beta"]}', PhpRepresentation::class, $metaField),
+					'day' => $gateway->to(DatabaseRepresentation::class, '2026-05-01', StorageRepresentation::class, LeafNodeResolution::fromField($dayField)),
+					'at' => $gateway->to(DatabaseRepresentation::class, '2026-05-01 09:00:00', StorageRepresentation::class, LeafNodeResolution::fromField($atField)),
+					'meta' => $gateway->to(DatabaseRepresentation::class, '{"tags":["beta"]}', StorageRepresentation::class, LeafNodeResolution::fromField($metaField)),
 				]);
 
 				throw new RuntimeException('rollback values');
@@ -178,9 +178,9 @@ final class SharedStateRollbackTest extends TestCase
 			self::assertSame('rollback values', $error->getMessage());
 		}
 
-		self::assertSame('2026-01-10', $record->get('day')->format('Y-m-d'));
-		self::assertSame('2026-01-10 14:30:45', $record->get('at')->format('Y-m-d H:i:s'));
-		self::assertSame(['tags' => ['alpha']], $record->get('meta'));
+		self::assertSame('2026-01-10', $record->get('day'));
+		self::assertSame('2026-01-10 14:30:45', $record->get('at'));
+		self::assertSame('{"tags":["alpha"]}', $record->get('meta'));
 	}
 
 	public function testCustomImmutableValueFieldTypeProtectsHistoricalSnapshotsOnRollback(): void
@@ -193,11 +193,11 @@ final class SharedStateRollbackTest extends TestCase
 
 		$gateway = ConversionGateway::createDefault();
 		$gateway->getMapperManager()->register(ImmutableMoneyFieldType::class);
-		$priceField = LeafNodeResolution::named('price', 'immutable_money');
+		$priceField = $products->getField('price');
 
 		$input = new MutableMoneyInput(1200, 'USD');
-		$canonical = $gateway->to(StorageRepresentation::class, $input, PhpRepresentation::class, $priceField);
-		self::assertInstanceOf(ImmutableMoney::class, $canonical);
+		$canonical = $gateway->to(PhpRepresentation::class, $input, StorageRepresentation::class, LeafNodeResolution::fromField($priceField));
+		self::assertSame('1200:USD', $canonical);
 
 		$store = new RecordStore();
 		$record = $store->ingest($products, ['id' => 1, 'price' => $canonical]);
@@ -208,7 +208,7 @@ final class SharedStateRollbackTest extends TestCase
 
 		try {
 			$store->atomic(static function () use ($store, $products, $gateway, $priceField): void {
-				$next = $gateway->to(StorageRepresentation::class, new MutableMoneyInput(2500, 'BRL'), PhpRepresentation::class, $priceField);
+				$next = $gateway->to(PhpRepresentation::class, new MutableMoneyInput(2500, 'BRL'), StorageRepresentation::class, LeafNodeResolution::fromField($priceField));
 				$store->ingest($products, ['id' => 1, 'price' => $next]);
 
 				throw new RuntimeException('rollback custom value');
@@ -217,7 +217,7 @@ final class SharedStateRollbackTest extends TestCase
 			self::assertSame('rollback custom value', $error->getMessage());
 		}
 
-		$restored = $record->get('price');
+		$restored = $gateway->to(StorageRepresentation::class, $record->get('price'), PhpRepresentation::class, LeafNodeResolution::fromField($priceField));
 		self::assertInstanceOf(ImmutableMoney::class, $restored);
 		self::assertSame(1200, $restored->cents);
 		self::assertSame('USD', $restored->currency);
@@ -265,7 +265,7 @@ final class ImmutableMoneyFieldType implements FieldTypeInterface
 
 	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
-		assert($value instanceof ImmutableMoney);
+		assert($value instanceof ImmutableMoney || $value instanceof MutableMoneyInput);
 
 		return $value->cents . ':' . $value->currency;
 	}

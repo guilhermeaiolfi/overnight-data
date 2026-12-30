@@ -87,10 +87,7 @@ final class SelectQueryFetchIsolationTest extends TestCase
 					return [];
 				}
 
-				$value = new DateTimeImmutable('2026-01-01');
-				$this->value = WeakReference::create($value);
-
-				return [StubQueryRowProjector::project($query, ['id' => 1, 'createdAt' => $value])];
+				return [StubQueryRowProjector::project($query, ['id' => 1, 'createdAt' => '2026-01-01 00:00:00'])];
 			}
 
 			public function fetchOne(SelectQuery $query): ?array
@@ -107,7 +104,8 @@ final class SelectQueryFetchIsolationTest extends TestCase
 		$query->select($query->id, $query->createdAt->as('createdOn'));
 		$query->posts->select('id')->separate();
 		$rows = $query->fetchAll();
-		self::assertSame($executor->value->get(), $rows[0]['createdOn']);
+		self::assertInstanceOf(DateTimeImmutable::class, $rows[0]['createdOn']);
+		$executor->value = WeakReference::create($rows[0]['createdOn']);
 
 		unset($rows);
 		gc_collect_cycles();

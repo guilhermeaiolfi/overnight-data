@@ -16,7 +16,6 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationPath;
 use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Support\ValueComparison;
 use function spl_object_id;
 use function sprintf;
 use function str_contains;
@@ -482,46 +481,17 @@ final class RepresentationSchema implements RepresentationNodeInterface
 		return $this->groupedPathsCache;
 	}
 
-	/** @return array<string, mixed> */
-	public function getRootValues(array $properties): array
-	{
-		return $this->extractValuesForSource(
-			$this->getSource($this->representedPath),
-			$properties,
-			fn (FieldNode $field): bool => $field->getSourcePath() === $this->representedPath,
-		);
-	}
-
 	/**
-	 * @internal
 	 * @param list<string> $selectionPath
-	 * @return array{collection: ?CollectionInterface, values: array<string, mixed>}
+	 * @return iterable<FieldNode, mixed>
 	 */
-	public function getSelectionValues(array $selectionPath, array $properties): array
+	public function getAssignments(array $properties, array $selectionPath = []): iterable
 	{
 		foreach ($this->getSources() as $source) {
 			if ($source->getSelectionPath() === $selectionPath) {
-				return [
-					'collection' => $source->getCollection(),
-					'values' => $this->extractValuesForSource(
-						$source,
-						$properties,
-						static fn (FieldNode $field): bool => $field->getSelectionPath() === $selectionPath,
-					),
-				];
+				yield from $source->getAssignments($properties);
 			}
 		}
-
-		return ['collection' => null, 'values' => []];
-	}
-
-	/**
-	 * @param Closure(FieldNode): bool $matchesOutput
-	 * @return array<string, mixed>
-	 */
-	private function extractValuesForSource(?RepresentationSource $source, array $properties, Closure $matchesOutput): array
-	{
-		$values = $source?->writeValues($properties) ?? [];
 		foreach ($this->getComputedNodes() as $computed) {
 			if (! $computed->isWritable()) {
 				continue;
@@ -533,21 +503,16 @@ final class RepresentationSchema implements RepresentationNodeInterface
 			$assignments = $computed->decompose($properties[$path]);
 			foreach ($assignments as $outputKey => $value) {
 				$outputField = $computed->getOutputs()[$outputKey];
-				if (! $matchesOutput($outputField)) {
+				if ($outputField->getSelectionPath() !== $selectionPath) {
 					continue;
 				}
 				if (! $outputField->isWritable()) {
 					throw new InvalidArgumentException("Computed '{$path}' cannot write read-only field '{$outputField->getCollectionName()}.{$outputField->getFieldName()}'.");
 				}
-				$fieldName = $outputField->getFieldName();
-				if (array_key_exists($fieldName, $values) && ! ValueComparison::equals($values[$fieldName], $value)) {
-					throw new InvalidArgumentException("Projection aliases disagree on field '{$fieldName}' of '{$outputField->getCollectionName()}'.");
-				}
-				$values[$fieldName] = $value;
+				yield $outputField => $value;
 			}
 		}
 
-		return $values;
 	}
 
 	/** @internal A frozen, manually assembled schema and its nested relation schemas become immutable. */

@@ -20,7 +20,7 @@ use Traversable;
  *
  * Unlike mutable SQL query builders, {@see where()} returns a new query instance
  * and never mutates its receiver. Calling {@see where()} builds or extends a canonical
- * {@see RecordSlice} (strict int|string equality, rejects unknown/duplicate fields), which uses
+ * {@see RecordSlice} (strict scalar equality, rejects unknown/duplicate fields), which uses
  * unique or secondary indexes on execution and tracks slice coverage without indexing intermediate
  * {@see where()} steps.
  *

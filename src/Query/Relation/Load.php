@@ -263,8 +263,8 @@ final class Load
 		return $this->branch()->putRow($row, $owner);
 	}
 
-	/** A deferred target has already assembled its own read-only projection. */
-	public function putTarget(Record $owner, CollectionInterface $target, array $fields, array $projection): void
+	/** Supply a projection factory for fresh PHP values at each placement. */
+	public function putTarget(Record $owner, CollectionInterface $target, array $fields, Closure $projection): void
 	{
 		$this->branch()->putTarget($owner, $target, $fields, $projection);
 	}

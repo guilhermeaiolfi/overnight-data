@@ -52,7 +52,7 @@ final class GeneratedIdentityTest extends TestCase
 		self::assertSame(42, $intent->getInternalRecord()->get('noteId'));
 		self::assertInstanceOf(Outcome::class, $outcome);
 		self::assertEquals($notes->getKey(42), $outcome->generatedKey);
-		self::assertSame(['title' => 'draft', 'noteId' => 42], $outcome->rows[0]);
+		self::assertSame(['title' => 'draft', 'noteId' => 42], $outcome->getRows()[0]);
 	}
 
 	public function testSequenceNameReachesTheFallbackForThePhysicalIdentity(): void

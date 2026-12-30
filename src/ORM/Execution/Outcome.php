@@ -9,6 +9,7 @@ use LogicException;
 use ON\Data\Key;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
+use ON\Data\Record\Record;
 use function sprintf;
 use UnexpectedValueException;
 
@@ -25,6 +26,9 @@ use UnexpectedValueException;
  */
 final readonly class Outcome
 {
+	/** @var list<array<string, mixed>> */
+	private array $rows;
+
 	/**
 	 * @param list<array<string, mixed>> $rows Rows returned by returning() or adapter readback.
 	 */
@@ -33,7 +37,7 @@ final readonly class Outcome
 		public int $affectedRows,
 		public ?int $matchedRows = null,
 		public ?Key $generatedKey = null,
-		public array $rows = [],
+		array $rows = [],
 	) {
 		if (! $command->isFrozen()) {
 			throw new LogicException("Outcome requires a frozen Command on '{$command->getCollection()->getName()}'.");
@@ -53,6 +57,22 @@ final readonly class Outcome
 				$effectiveCount,
 			));
 		}
+		$confirmed = [];
+		foreach ($rows as $row) {
+			$fields = [];
+			foreach ($row as $field => $value) {
+				Record::assertValue($field, $value);
+				$fields[$field] = $value;
+			}
+			$confirmed[] = $fields;
+		}
+		$this->rows = $confirmed;
+	}
+
+	/** @return list<array<string, mixed>> */
+	public function getRows(): array
+	{
+		return $this->rows;
 	}
 
 	/**

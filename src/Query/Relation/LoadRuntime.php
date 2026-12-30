@@ -6,14 +6,20 @@ namespace ON\Data\Query\Relation;
 
 use Closure;
 use InvalidArgumentException;
+use ON\Data\Database\Exception\QueryExecutionException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\QueryExecutorInterface;
+use ON\Data\Mapper\Exception\ConversionException;
+use ON\Data\Mapper\Representation\PhpRepresentation;
+use ON\Data\Mapper\Representation\StorageRepresentation;
+use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\Mapper\Support\ArrayPathExpander;
 use ON\Data\Query\DerivedOutputColumns;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\FieldRef;
+use ON\Data\Query\Expression\RecordLiteral;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\ProjectionMode;
 use ON\Data\Query\Result\RecordRepresentation;
@@ -63,7 +69,7 @@ final class LoadRuntime
 	/**
 	 * Run the separate branch from the known left tuple. The owner here is
 	 * only a correlation source, never a confirmed row.
-	 * @param list<int|string> $values
+	 * @param list<scalar> $values
 	 * @return array{members: list<Record>, coverage: RelationCoverage}
 	 */
 	public static function loadByKey(
@@ -77,8 +83,8 @@ final class LoadRuntime
 			throw new InvalidArgumentException('Expected the complete, ordered relation key.');
 		}
 		foreach ($values as $value) {
-			if (! is_int($value) && ! is_string($value)) {
-				throw new InvalidArgumentException('Expected integer or string relation key components.');
+			if (! is_scalar($value)) {
+				throw new InvalidArgumentException('Expected scalar relation key components.');
 			}
 		}
 		$query = $ref->getQuery();
@@ -172,16 +178,16 @@ final class LoadRuntime
 		}
 
 		if ($projector !== null) {
-			return $projector->project($rows);
+			return $projector->project($this->materialize($rows));
 		}
 		if (! $assemble) {
 			if ($roots !== null) {
 				$schema = $this->schema ?? throw LoadRuntimeException::schemaMissing();
 
-				return (new RelationOutputProcessor())->bindFlat($this->rootBranch, $schema, $rows, $roots);
+				return (new RelationOutputProcessor($this->rootQuery->getGateway()))->bindFlat($this->rootBranch, $schema, $rows, $roots);
 			}
 
-			return ArrayPathExpander::expandRows($rows);
+			return ArrayPathExpander::expandRows($this->materialize($rows));
 		}
 
 		if ($this->rootBranch->getChildren() !== []) {
@@ -189,7 +195,7 @@ final class LoadRuntime
 			unset($rows, $row);
 			$this->loadChildren();
 
-			return (new RelationOutputProcessor())->processRoot($this->rootBranch, null, $roots);
+			return (new RelationOutputProcessor($this->rootQuery->getGateway()))->processRoot($this->rootBranch, null, $roots);
 		}
 
 		if ($this->mapping->hasFlatKeys($this->rootBranch)) {
@@ -198,7 +204,7 @@ final class LoadRuntime
 			}
 		}
 
-		return (new RelationOutputProcessor())->processRoot($this->rootBranch, $rows, $roots);
+		return (new RelationOutputProcessor($this->rootQuery->getGateway()))->processRoot($this->rootBranch, $rows, $roots);
 	}
 
 	private function loadChildren(): void
@@ -231,7 +237,7 @@ final class LoadRuntime
 			$query = $this->rootQuery->copy()->limit(null)->offset(null);
 			$columns = $this->mapping->getColumns($this->rootBranch)->getFields();
 			foreach ($this->rootBranch->getCollection()->getPrimaryKey() as $fieldName) {
-				$query->where($query->field($fieldName)->eq($firstRow[$columns[$fieldName]]));
+				$query->where($query->field($fieldName)->eq(new RecordLiteral($firstRow[$columns[$fieldName]])));
 			}
 
 			return $this->executor->fetchAll($query);
@@ -272,9 +278,32 @@ final class LoadRuntime
 		}
 
 		$projector = $this->prepareRowProjection();
-		$rows = $this->executor->iterate($this->rootQuery);
+		$rows = $this->materialize($this->executor->iterate($this->rootQuery));
 
 		return $projector?->project($rows) ?? ArrayPathExpander::expandRows($rows);
+	}
+
+	/**
+	 * @param iterable<int, array<string, mixed>> $rows
+	 * @return iterable<int, array<string, mixed>>
+	 */
+	private function materialize(iterable $rows): iterable
+	{
+		$gateway = $this->rootQuery->getGateway();
+		$fields = $this->rootQuery->getOutputFields();
+		foreach ($rows as $row) {
+			foreach ($fields as $alias => $field) {
+				if (isset($row[$alias])) {
+					try {
+						$row[$alias] = $gateway->to(StorageRepresentation::class, $row[$alias], PhpRepresentation::class, LeafNodeResolution::fromField($field));
+					} catch (ConversionException $error) {
+						throw QueryExecutionException::forQuery($this->rootQuery, $error);
+					}
+				}
+			}
+
+			yield $row;
+		}
 	}
 
 	private function prepareRowProjection(): ?RowProjection
@@ -295,7 +324,7 @@ final class LoadRuntime
 	 * @internal Correlate using the destination record, even when the reference uses
 	 * a hidden alternate key or the entire public selection is nested.
 	 * @param list<string> $fields
-	 * @return iterable<array{array<string, mixed>, array<string, mixed>}>
+	 * @return iterable<array{array<string, mixed>, Closure(): array<string, mixed>}>
 	 */
 	public function targetRows(array $fields): iterable
 	{
@@ -305,7 +334,7 @@ final class LoadRuntime
 			$this->prepare();
 			$this->rootBranch->setRows($this->executor->fetchAll($this->rootQuery));
 			$this->loadChildren();
-			$rows = (new RelationOutputProcessor())->processRoot($this->rootBranch, null);
+			$rows = new DeferredRows($this->rootBranch, new RelationOutputProcessor($this->rootQuery->getGateway()));
 		} catch (Throwable $failure) {
 			$this->clearInputs();
 			$this->rootBranch->releaseSelections();
@@ -315,13 +344,8 @@ final class LoadRuntime
 			$this->clearInputs();
 		}
 
-		try {
-			$records = $this->rootBranch->getRecords();
-			foreach ($rows as $index => $row) {
-				yield [$records[$index]->getFields(), $row];
-			}
-		} finally {
-			$this->rootBranch->releaseSelections();
+		foreach ($this->rootBranch->getRecords() as $record) {
+			yield [$record->getFields(), $rows->projection($record)];
 		}
 	}
 
@@ -431,7 +455,6 @@ final class LoadRuntime
 			$this->mapping->planBranch($branch, $branch->getRepresentationSchema());
 		}
 
-		$this->mapping->finalizeComputedFlags($relationBranches);
 		$this->mapping->planRequiredFields($this->rootBranch);
 
 		foreach ($relationBranches as $branch) {

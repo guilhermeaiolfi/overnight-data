@@ -333,7 +333,7 @@ abstract class AbstractLoader implements SqlLoaderInterface
 		foreach (array_chunk($references, $size) as $chunk) {
 			$query->getConditionList()->replaceByTag(
 				ConditionTag::CORRELATION,
-				x()->inKeys($source, $pairing, $chunk),
+				x()->inKeys($source, $pairing, $chunk, canonical: true),
 			);
 			yield ($statement ?? $query)->fetchAll();
 		}

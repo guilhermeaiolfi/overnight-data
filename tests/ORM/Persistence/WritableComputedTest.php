@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
-use DateTime;
 use DateTimeImmutable;
 use DateTimeZone;
 use InvalidArgumentException;
@@ -21,14 +20,12 @@ use ON\Data\Schema\Computed;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Support\Exception\ValueSnapshotException;
 use ON\Database\Database;
 use PDO;
 use PDOStatement;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
-use SplObjectStorage;
 use stdClass;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -67,48 +64,12 @@ final class WritableComputedTest extends TestCase
 		self::assertSame(['currency' => 'America/Sao_Paulo'], $db->fetchOne('SELECT currency FROM invoices'));
 	}
 
-	public function testUnsupportedManagedValuesFailWithPathAndNoWrite(): void
-	{
-		[$db, $registry, $pdo] = $this->makeInvoicesDatabase();
-		$session = new Session($db, $registry);
-		$schema = new RepresentationSchema($registry->getCollection('invoices'), ['id', new ObjectSelection('card', new Total())]);
-		$cycle = new stdClass();
-		$cycle->self = $cycle;
-		$recursive = [];
-		$recursive[] = &$recursive;
-		$pdo->statements = [];
-		foreach ([new SplObjectStorage(), new class () extends SplObjectStorage {}, $cycle, $recursive] as $invalid) {
-			$dto = (object) ['id' => 1, 'card' => ['total' => $invalid]];
-
-			try {
-				$session->adopt($dto, $schema);
-				self::fail('Expected an unsupported baseline.');
-			} catch (ValueSnapshotException $failure) {
-				self::assertStringContainsString('card.total', $failure->getMessage());
-				self::assertInstanceOf(ValueSnapshotException::class, $failure->getPrevious());
-			}
-			self::assertNull($session->representations->getRecord($dto));
-		}
-		$dto = (object) ['id' => 1, 'card' => ['total' => new Money(1500, 'USD')]];
-		$session->adopt($dto, $schema);
-		$dto->card['total'] = new SplObjectStorage();
-
-		try {
-			$session->flush();
-			self::fail('Expected invalid value to fail before SQL.');
-		} catch (ValueSnapshotException $failure) {
-			self::assertStringContainsString('card.total', $failure->getMessage());
-			self::assertInstanceOf(ValueSnapshotException::class, $failure->getPrevious());
-		}
-		self::assertSame([], $pdo->statements);
-	}
-
-	public function testReadonlyInputWithImmutableDateSucceedsWhileMutableDateFailsWithPath(): void
+	public function testReadonlyInputWithImmutableDateSucceeds(): void
 	{
 		$defs = new Definitions();
 		$events = $defs->collection('events')->table('events')->primaryKey('id');
 		$events->field('id', 'int');
-		$events->field('schedule', 'passthrough');
+		$events->field('schedule', 'datetime');
 		$registry = $defs->build();
 
 		$pdo = new PDO('sqlite::memory:');
@@ -129,48 +90,29 @@ final class WritableComputedTest extends TestCase
 
 			public function get(array $values): string
 			{
-				return $values['schedule']->at->format('Y-m-d');
+				return $values['schedule']->format('Y-m-d');
 			}
 		};
 
 		$session = new Session($db, $registry);
 		$event = $registry->getCollection('events');
 		$schema = new RepresentationSchema($event, ['id', $formatted]);
-		$immutable = new readonly class (new DateTimeImmutable('2026-05-01T00:00:00+00:00')) {
-			public function __construct(public DateTimeImmutable $at)
-			{
-			}
-		};
+		$immutable = new DateTimeImmutable('2026-05-01');
 		$dto = (object) ['id' => 1];
 		$session->load($event, ['id' => 1, 'schedule' => $immutable], $dto, $schema);
 		$rep = $session->representations->getRepresentation($dto);
 		self::assertSame('2026-05-01', $rep->get('formatted'));
 		self::assertSame('2026-05-01', $rep->get('formatted'));
-
-		$mutable = new readonly class (new DateTime('2026-05-01T00:00:00+00:00')) {
-			public function __construct(public DateTime $at)
-			{
-			}
-		};
-		$other = (object) ['id' => 2];
-
-		try {
-			$session->load($event, ['id' => 2, 'schedule' => $mutable], $other, $schema);
-			self::fail('Expected mutable DateTime inside readonly input to fail.');
-		} catch (ValueSnapshotException $failure) {
-			self::assertStringContainsString('formatted', $failure->getMessage());
-			self::assertInstanceOf(ValueSnapshotException::class, $failure->getPrevious());
-		}
 	}
 
-	public function testAdoptionKeepsIndependentBaselineForNestedMutableValues(): void
+	public function testAdoptionTracksReassignmentOfNestedReadonlyValues(): void
 	{
 		[$db, $registry, $pdo] = $this->makeInvoicesDatabase();
 		$session = new Session($db, $registry);
 		$schema = new RepresentationSchema($registry->getCollection('invoices'), ['id', new BoxedTotal()]);
-		$dto = (object) ['id' => 1, 'total' => new MoneyBox(new MutableMoney(1500, 'USD'))];
+		$dto = (object) ['id' => 1, 'total' => new MoneyBox(new Money(1500, 'USD'))];
 		$session->adopt($dto, $schema);
-		$dto->total->money->amount = 3100;
+		$dto->total = new MoneyBox(new Money(3100, 'USD'));
 		$pdo->statements = [];
 		self::assertTrue($session->flush());
 		$updates = array_values(array_filter($pdo->statements, static fn (string $sql): bool => str_contains($sql, 'UPDATE')));
@@ -179,7 +121,7 @@ final class WritableComputedTest extends TestCase
 		self::assertSame(['amount' => 3100], $db->fetchOne('SELECT amount FROM invoices WHERE id = 1'));
 	}
 
-	public function testWritableQuerySupportsEqualReplacementInPlaceMutationAndChangedOnlyAssignments(): void
+	public function testWritableQuerySupportsEqualReplacementAndChangedOnlyAssignments(): void
 	{
 		[$db, $registry, $pdo] = $this->makeInvoicesDatabase();
 		$invoicesCol = $registry->getCollection('invoices');
@@ -193,11 +135,15 @@ final class WritableComputedTest extends TestCase
 		self::assertInstanceOf(InvoiceDto::class, $invoice);
 		self::assertEquals(new Money(1500, 'USD'), $invoice->total);
 
-		// Equal replacement -> no setter call, no SQL
 		$pdo->statements = [];
-		$invoice->total = new Money(1500, 'USD');
 		self::assertTrue($session->flush());
 		self::assertSame(0, $setCalls->count);
+		$invoice->total = new Money(1500, 'USD');
+		self::assertTrue($session->flush());
+		self::assertSame(1, $setCalls->count);
+		self::assertTrue($session->flush());
+		self::assertSame(1, $setCalls->count);
+		$setCalls->count = 0;
 		self::assertSame([], $pdo->statements);
 
 		// Changing only amount -> UPDATE touches only amount (not currency)
@@ -221,59 +167,34 @@ final class WritableComputedTest extends TestCase
 		self::assertSame(1, $setCalls->count);
 		self::assertSame([], $pdo->statements);
 
-		// In-place mutation of mutable value object detected via structural baseline
-		$session2 = $runtime->session();
-		$mutableQuery = $runtime->query($invoicesCol)->select('id', new MutableTotal());
-		$mutableInvoice = $mutableQuery->to(MutableInvoiceDto::class)->writable($session2)->fetchOne(1);
-		self::assertSame(2500, $mutableInvoice->total->amount);
-
-		// Mutate and revert before flush -> no SQL
-		$confirmed = $session2->representations->getRepresentation($mutableInvoice);
-		$mutableInvoice->total->amount = 9999;
-		self::assertSame(2500, $confirmed->get('total')->amount);
-		$confirmed->get('total')->amount = 8888;
-		self::assertSame(2500, $confirmed->get('total')->amount);
-		$mutableInvoice->total->amount = 2500;
-		$pdo->statements = [];
-		self::assertTrue($session2->flush());
+		// Reverting an edit before flush keeps the confirmed computation unchanged.
+		$invoice->total = new Money(9999, 'USD');
+		self::assertSame(2500, $rep->get('total')->amount);
+		$invoice->total = new Money(2500, 'USD');
+		self::assertTrue($session->flush());
 		self::assertSame([], $pdo->statements);
-
-		// Mutate in-place -> detected and persisted changed-only
-		$mutableInvoice->total->amount = 4000;
-		$pdo->statements = [];
-		self::assertTrue($session2->flush());
-		$updates = array_values(array_filter($pdo->statements, static fn (string $sql): bool => str_contains($sql, 'UPDATE')));
-		self::assertCount(1, $updates);
-		self::assertStringContainsString('amount', $updates[0]);
-		self::assertStringNotContainsString('currency', $updates[0]);
-		$confirmed = $session2->representations->getRepresentation($mutableInvoice);
-		$confirmed->get('total')->amount = 7777;
-		self::assertSame(4000, $mutableInvoice->total->amount);
-		self::assertSame(4000, $confirmed->get('total')->amount);
-		self::assertSame(['amount' => 4000, 'currency' => 'USD'], $db->fetchOne('SELECT amount, currency FROM invoices WHERE id = 1'));
-		self::assertTrue($session2->flush());
 	}
 
 	public function testAdoptionAttachmentPathSupportsStructuralBaselinesAndChangedOnlyWrites(): void
 	{
 		[$db, $registry, $pdo] = $this->makeInvoicesDatabase();
 		$invoicesCol = $registry->getCollection('invoices');
-		$schema = new RepresentationSchema($invoicesCol, ['id', new MutableTotal()]);
+		$schema = new RepresentationSchema($invoicesCol, ['id', new Total()]);
 		$session = new Session($db, $registry);
 
-		$dto = new MutableInvoiceDto();
+		$dto = new InvoiceDto();
 		$dto->id = 1;
-		$dto->total = new MutableMoney(1500, 'USD');
+		$dto->total = new Money(1500, 'USD');
 		$session->adopt($dto, $schema);
 
 		// Equal replacement on adopted DTO -> no SQL
-		$dto->total = new MutableMoney(1500, 'USD');
+		$dto->total = new Money(1500, 'USD');
 		$pdo->statements = [];
 		self::assertTrue($session->flush());
 		self::assertSame([], $pdo->statements);
 
-		// In-place mutation on adopted DTO -> only amount updated
-		$dto->total->amount = 3100;
+		// Reassignment on adopted DTO -> only amount updated
+		$dto->total = new Money(3100, 'USD');
 		$pdo->statements = [];
 		self::assertTrue($session->flush());
 		$updates = array_values(array_filter($pdo->statements, static fn (string $sql): bool => str_contains($sql, 'UPDATE')));
@@ -288,7 +209,7 @@ final class WritableComputedTest extends TestCase
 		self::assertSame([], $pdo->statements);
 
 		// Subsequent currency change updates only currency
-		$dto->total->currency = 'EUR';
+		$dto->total = new Money(3100, 'EUR');
 		$pdo->statements = [];
 		self::assertTrue($session->flush());
 		$updates = array_values(array_filter($pdo->statements, static fn (string $sql): bool => str_contains($sql, 'UPDATE')));
@@ -678,18 +599,9 @@ final readonly class Money
 	}
 }
 
-final class MutableMoney
-{
-	public function __construct(
-		public int $amount,
-		public string $currency,
-	) {
-	}
-}
-
 final readonly class MoneyBox
 {
-	public function __construct(public MutableMoney $money)
+	public function __construct(public Money $money)
 	{
 	}
 }
@@ -708,7 +620,7 @@ final readonly class BoxedTotal extends Computed
 
 	public function get(array $values): MoneyBox
 	{
-		return new MoneyBox(new MutableMoney($values['amount'], $values['currency']));
+		return new MoneyBox(new Money($values['amount'], $values['currency']));
 	}
 
 	/** @return array<string, mixed> */
@@ -722,12 +634,6 @@ final class InvoiceDto
 {
 	public int $id;
 	public Money $total;
-}
-
-final class MutableInvoiceDto
-{
-	public int $id;
-	public MutableMoney $total;
 }
 
 final class FullInvoiceDto
@@ -766,33 +672,6 @@ final readonly class Total extends Computed
 			++$this->setCalls->count;
 		}
 
-		return [
-			'amount' => $money->amount,
-			'currency' => $money->currency,
-		];
-	}
-}
-
-final readonly class MutableTotal extends Computed
-{
-	public function name(): string
-	{
-		return 'total';
-	}
-
-	public function inputs(): array
-	{
-		return ['amount', 'currency'];
-	}
-
-	public function get(array $values): MutableMoney
-	{
-		return new MutableMoney($values['amount'], $values['currency']);
-	}
-
-	/** @return array<string, mixed> */
-	public function set(MutableMoney $money): array
-	{
 		return [
 			'amount' => $money->amount,
 			'currency' => $money->currency,

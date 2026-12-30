@@ -6,6 +6,7 @@ namespace ON\Data\Query\Relation\Loader;
 
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Query\DerivedSelectQuery;
+use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
@@ -40,7 +41,13 @@ final class PartitionedRelationQuery
 		$query = $source->getQuery();
 		$query->getSelections()->clearDefault();
 		foreach ($query->getSelections()->getAll() as $selection) {
-			$this->columns[$selection->getSelectionKey()] = $selection->getFieldRef()?->getField();
+			$expression = $selection->getExpression();
+			if ($expression instanceof AliasedExpression) {
+				$expression = $expression->getExpression();
+			}
+			$this->columns[$selection->getSelectionKey()] = $expression instanceof FieldRef || $expression instanceof SourceFieldExpression
+				? $expression->getField()
+				: null;
 		}
 		foreach ($ownerFields as $name) {
 			$field = $source->field($name);

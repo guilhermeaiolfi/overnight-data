@@ -72,7 +72,6 @@ final class RecordStore implements RecordIndexInterface
 
 	public function find(Key $key): ?Record
 	{
-		Record::assertSupportedKey($key);
 		$collection = $key->getCollection();
 		if (! $collection->hasPrimaryKey()) {
 			return null;
@@ -286,7 +285,6 @@ final class RecordStore implements RecordIndexInterface
 	/** Return or create the canonical Record for a confirmed Key. */
 	public function identify(Key $key): Record
 	{
-		Record::assertSupportedKey($key);
 		if ($this->locked) {
 			$record = $this->find($key);
 			if ($record !== null) {
@@ -370,8 +368,8 @@ final class RecordStore implements RecordIndexInterface
 		$needsIndex = $stateChanged || ! $this->contains($record);
 
 		// The initial lookup checked every supplied tuple. Only a merge can complete another one.
-		if ($needsIndex && $previousState->fields !== []) {
-			$keys = self::uniqueEntries($collection, $candidate->fields);
+		if ($needsIndex && ! $previousState->isEmpty()) {
+			$keys = self::uniqueEntries($collection, $candidate->getFields());
 			$this->validateUniqueEntries($record, $keys);
 		}
 

@@ -15,8 +15,6 @@ use function array_replace;
 use function count;
 use function intdiv;
 use function is_array;
-use function is_int;
-use function is_string;
 use LogicException;
 use function max;
 use function min;
@@ -122,7 +120,7 @@ final class RecordPublication
 		$this->effects[] = ['type' => 'ingest', 'record' => $record, 'values' => $values];
 	}
 
-	/** @param list<string> $key @param list<int|string> $tuple */
+	/** @param list<string> $key @param list<scalar> $tuple */
 	private function stillOccupies(Record $record, array $key, array $tuple): bool
 	{
 		$working = $this->workingValues[spl_object_id($record)] ?? null;
@@ -387,8 +385,8 @@ final class RecordPublication
 			$resolvedVals = [];
 			foreach ($mark['values'] as $v) {
 				$val = $v instanceof ValueRef ? $this->readReference($v) : $v;
-				if (! is_int($val) && ! is_string($val)) {
-					throw new RuntimeException('Coverage slice value must resolve to int|string.');
+				if (! is_scalar($val)) {
+					throw new RuntimeException('Coverage slice value must resolve to a scalar.');
 				}
 				$resolvedVals[] = $val;
 			}
@@ -479,7 +477,7 @@ final class RecordPublication
 	}
 
 	/**
-	 * @return array<string, int|string>|null
+	 * @return array<string, scalar>|null
 	 */
 	public function getResolvedIdentity(Record $record): ?array
 	{
@@ -502,7 +500,7 @@ final class RecordPublication
 		$map = [];
 		foreach ($pkCols as $pkCol) {
 			$val = $this->workingValues[$oid][$pkCol] ?? null;
-			if (! is_int($val) && ! is_string($val)) {
+			if (! is_scalar($val)) {
 				return null;
 			}
 			$map[$pkCol] = $val;
@@ -558,7 +556,7 @@ final class RecordPublication
 				return null;
 			}
 			$val = $this->storage->decode($col, [$column => $cond->right->value])[$field];
-			if (! is_int($val) && ! is_string($val)) {
+			if (! is_scalar($val)) {
 				return null;
 			}
 			$cols[] = $field;
@@ -660,7 +658,7 @@ final class RecordPublication
 	 * @param array<int, Record> $candidates
 	 * @param list<string> $updatedFields
 	 * @param list<string> $requiredKey
-	 * @return array{array<string, array{cols: list<string>, items: list<array{record: Record, tuple: list<int|string>, encoded: string}>}>, list<Record>}
+	 * @return array{array<string, array{cols: list<string>, items: list<array{record: Record, tuple: list<scalar>, encoded: string}>}>, list<Record>}
 	 */
 	private function groupTrackedByKey(
 		CollectionInterface $col,
@@ -700,7 +698,7 @@ final class RecordPublication
 
 	/**
 	 * @param list<string> $keyCols
-	 * @param list<array{record: Record, tuple: list<int|string>, encoded: string}> $items
+	 * @param list<array{record: Record, tuple: list<scalar>, encoded: string}> $items
 	 * @param list<string> $fields
 	 * @return array<string, array<string, mixed>>
 	 */

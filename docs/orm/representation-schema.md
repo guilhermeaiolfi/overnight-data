@@ -46,13 +46,15 @@ For PHP computed values, extend `abstract readonly class ON\Data\Schema\Computed
 
 When calling `Session::load()` with a DTO that already contains a writable computed value, supply every input in that confirmed row. An incomplete row fails atomically, even if the session has seen the missing field before. Use `adopt()` to establish a baseline from the DTO itself. A grouped writable computation can supply an update identity just like a top-level one.
 
-To make a computed value writable, define a public `set(mixed $value): array` method on the concrete `Computed` subclass returning logical field assignments (and optionally override `outputs()`, which defaults to `array_values($this->inputs())`). `set()` presence and signature are validated once at compilation time. During `Session::flush()`, ORM compares values using structural baselines (detecting both equal object replacements and in-place mutations), invokes `set()` for changed computed properties so stale values never clobber sibling field edits, emits changed-only logical assignments, validates declared outputs, writability, write permissions, and conflicts before storage conversion, and publishes confirmed values after commit while preserving late local edits.
+To make a computed value writable, define a public `set(mixed $value): array` method on the concrete `Computed` subclass returning logical field assignments (and optionally override `outputs()`, which defaults to `array_values($this->inputs())`). `set()` presence and signature are validated once at compilation time. The schema exposes bound PHP assignments. ORM checks for conflicting aliases before converting them and validates declared outputs, writability and permissions.
+
+During `Session::flush()`, an untouched computed property skips `set()`. Replacing an object with a distinct instance calls the pure setter once, even if both objects describe the same value. Only outputs whose canonical storage values differ from their confirmed fields produce SQL. This also lets a setter observe a timezone change at the same instant. After commit the session preserves edits made while a write was in progress.
 
 On attachment with unconfirmed output fields (for example, adoption), the ORM calls `set()` once to remember the initial assignments. With confirmed outputs, an untouched value needs no setter call.
 
-Managed computed values use structural equality for scalars, enums, arrays, ordinary objects whose state lives in properties, and native dates including their timezone. A shared child is compared by value. Resources, opaque internal objects, cycles and trees beyond depth 32 or 4,096 values fail with the computed path. Detached reads need no baseline.
+Prefer immutable computed values and inputs (scalars, `null`, `UnitEnum`, arrays, `DateTimeImmutable`, or `readonly` value objects); in-place mutation of mutable objects is not tracked. Detached reads need no baseline.
 
-Keep `get()` pure and return fresh mutable results. Each `RecordRepresentation::get()` evaluates the getter using that occurrence's confirmed inputs, without querying the database. Managed inputs can include scalars, enums, arrays, native dates, `stdClass` and deeply immutable readonly objects. Mutable application objects as inputs require conversion to one of these forms first.
+Keep `get()` pure and return immutable values. Each occurrence materializes its selected PHP fields and evaluates the getter once during construction. Repeated `RecordRepresentation::get()` calls read that materialized value. Independent occurrences can share a record while keeping separate PHP objects.
 
 ```php
 final readonly class Total extends Computed
@@ -79,7 +81,7 @@ final readonly class Total extends Computed
 }
 ```
 
-Keep `get()` and `set()` pure. When attaching an object without confirmed output values, such as during adoption, the session calls `set()` once to snapshot the original logical assignments. That snapshot lets the session detect edits inside nested mutable objects without treating adopted values as database facts.
+Keep `get()` and `set()` pure. When attaching an object without confirmed output values, such as during adoption, the session calls `set()` once to isolate the original logical assignments without treating adopted values as database facts.
 
 A managed query retains the identity of flat sources used by a computation even when it selects no public field on that source. For example, a setter for `['author.name']` can update the matched author through that path. A missing author provides no identity for a write.
 

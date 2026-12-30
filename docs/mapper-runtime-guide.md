@@ -9,7 +9,8 @@ The mapper runtime supports arrays, `stdClass`, and public-property DTOs. It als
 Representations are class-based markers implementing `ON\Data\Mapper\Representation\RepresentationInterface`.
 
 - `PhpRepresentation` is the canonical hub.
-- `StorageRepresentation` is the storage-facing marker.
+- `StorageRepresentation` describes canonical record values.
+- `ON\Data\Database\DatabaseRepresentation` extends `StorageRepresentation` for raw driver values.
 - `WireRepresentation` is the external-input and JSON-facing marker and extends `StorageRepresentation`.
 
 Field types own:
@@ -20,6 +21,23 @@ Field types own:
 - optional dialect-agnostic column storage hints via `StorageTypeProviderInterface`
 
 Codecs own one specific `FieldType + Representation` pair.
+
+## Database and record values
+
+The shared `ConversionGateway::to()` handles one value at a time. Callers supply the source, value, destination and `LeafNodeResolution::fromField($field)`. The field type and representation codecs define the conversion. A column storage hint alone cannot describe an enum, custom identifier or JSON-backed object.
+
+| Direction | Contract |
+| --- | --- |
+| Database to storage | Normalize raw values through the PHP hub. For example, a driver string `'42'` becomes the integer `42` for an integer field. |
+| Storage to database | Bind the canonical scalar directly unless a distinct database codec is registered. |
+| Storage to PHP | Materialize selected fields for each result occurrence, including any private inputs to computations. |
+| PHP to storage | Encode public inputs and DTO edits before they enter persistence. |
+
+A managed field must encode to a finite scalar or SQL `null`. Give a custom PHP object a field type or codec with a scalar encoding. Detached mapping still supports unrestricted passthrough. Direct SQL through `ON\Database` returns the driver's values.
+
+For a `json` field, pass PHP arrays, objects or scalars. A PHP string always represents a JSON string, even when it looks like a document. Use `new ON\Data\Mapper\JsonDocument('{"b":1,"a":2}')` for pre-encoded input. The record stores `{"a":2,"b":1}`. Object keys sort recursively, arrays retain their order and `1.0` retains its fractional marker. PHP `null` means SQL NULL. Use `new JsonDocument('null')` for JSON null.
+
+Ordinary objects materialize as associative arrays. Empty objects and objects such as `{"0":1}` use `stdClass` to keep them distinct from lists. JSON null and documents whose numbers cannot round-trip through PHP retain a `JsonDocument` with the encoded text in `$json`.
 
 ## Canonical conversion flow
 

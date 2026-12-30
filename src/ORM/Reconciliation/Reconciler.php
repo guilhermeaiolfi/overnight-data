@@ -25,7 +25,7 @@ use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Sync\DiscoveredRelation;
 use ON\Data\ORM\Sync\SyncObservationInterface;
-use ON\Data\Query\Result\ConfirmedComputation;
+use ON\Data\Query\Result\MaterializedFields;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
@@ -76,7 +76,13 @@ final class Reconciler
 			if ($rec->isDeleted()) {
 				continue;
 			}
-			$tracked = $this->attacher->attachRecord($dto, $created->schema, $rec, reader: $reader);
+			$tracked = $this->attacher->attachRecord(
+				$dto,
+				$created->schema,
+				$rec,
+				reader: $reader,
+				properties: $evidence->getScalars($dto),
+			);
 			[$boundFields, $boundValues] = $this->reconcileScalars($dto, $tracked, $reader, null, $evidence, $issues);
 			$representations->syncRepresentation($tracked, $boundFields, $boundValues);
 			$createdDtoIds[spl_object_id($dto)] = true;
@@ -172,6 +178,7 @@ final class Reconciler
 		$boundFields = [];
 		$boundValues = [];
 		$updates = [];
+		$values = new MaterializedFields($this->gateway);
 		foreach ($tracked->schema->getSources() as $source) {
 			$sourceKey = $source->getPathKey();
 			$record = $tracked->getRecordForSourceKey($sourceKey);
@@ -196,14 +203,10 @@ final class Reconciler
 					continue;
 				}
 				if (! $record->has($column)) {
-					if ($created && $present) {
-						$tracked->fieldBaseline[$path] = $props[$path];
-					}
-
 					continue;
 				}
 
-				$confirmed = $record->get($column);
+				$confirmed = $values->get($field, $record->get($column));
 				$current = $props[$path] ?? null;
 				if (! $present || $current !== $confirmed) {
 					if ($evidence->hasScalar($dto, $path)) {
@@ -212,8 +215,9 @@ final class Reconciler
 						// Field was absent during sync capture and assigned afterwards.
 						$lateEdit = $present;
 					} else {
-						$observed = array_key_exists($path, $tracked->fieldBaseline) ? $tracked->fieldBaseline[$path] : $current;
-						$lateEdit = $present && $current !== $observed;
+						$lateEdit = $present
+							&& array_key_exists($path, $tracked->fieldBaseline)
+							&& $current !== $tracked->fieldBaseline[$path];
 					}
 					if ($lateEdit) {
 						$issues[] = new ReconciliationIssue(
@@ -230,6 +234,7 @@ final class Reconciler
 				$tracked->fieldBaseline[$path] = $confirmed;
 				if ($field->isPublic()) {
 					$boundFields[$path] = $field;
+					$boundValues[$path] = $confirmed;
 				}
 			}
 		}
@@ -259,7 +264,7 @@ final class Reconciler
 
 					break;
 				}
-				$inputs[$inputName] = $inputRecord->get($fieldName);
+				$inputs[$inputName] = $values->get($inputField, $inputRecord->get($fieldName));
 			}
 			if (! $anyPublished && $computed->isWritable()) {
 				foreach ($computed->getOutputs() as $outputField) {
@@ -281,7 +286,7 @@ final class Reconciler
 					$observed = $evidence->scalar($dto, $path);
 					$present = array_key_exists($path, $props);
 					$current = $props[$path] ?? null;
-					if ($present && TrackedRepresentation::snapshotComputed($current, $path) !== $observed) {
+					if ($present && $current !== $observed) {
 						$issues[] = new ReconciliationIssue(
 							$dto,
 							$path,
@@ -295,11 +300,11 @@ final class Reconciler
 					foreach ($computed->getOutputs() as $outputKey => $outputField) {
 						$outputRecord = $tracked->getRecordForSourceKey($outputField->getSourcePathKey());
 						if ($outputRecord !== null && $outputRecord->has($outputField->getFieldName())) {
-							$nextDecomposed[$outputKey] = TrackedRepresentation::snapshotComputed($outputRecord->get($outputField->getFieldName()), $path);
+							$nextDecomposed[$outputKey] = $values->get($outputField, $outputRecord->get($outputField->getFieldName()));
 						}
 					}
 					$tracked->computedBaseline[$path] = [
-						'snapshot' => $observed,
+						'value' => $observed,
 						'decomposed' => $nextDecomposed,
 					];
 				}
@@ -307,27 +312,24 @@ final class Reconciler
 				continue;
 			}
 
-			$boundValues[$path] = new ConfirmedComputation($computed, $inputs);
-			$confirmed = $boundValues[$path]->value();
-			$confirmedSnapshot = TrackedRepresentation::snapshotComputed($confirmed, $path);
+			$confirmed = $boundValues[$path] = $computed->evaluate($inputs);
 
 			$present = array_key_exists($path, $props);
 			if (! $present && ! $reader->isUninitialized($dto, $path)) {
-				$tracked->computedBaseline[$path] = ['snapshot' => $confirmedSnapshot];
+				$tracked->computedBaseline[$path] = ['value' => $confirmed];
 
 				continue;
 			}
 
 			$current = $props[$path] ?? null;
-			$currentSnapshot = $present ? TrackedRepresentation::snapshotComputed($current, $path) : null;
-			if (! $present || $currentSnapshot !== $confirmedSnapshot) {
+			if (! $present || $current !== $confirmed) {
 				if ($evidence->hasScalar($dto, $path)) {
-					$lateEdit = $present && $currentSnapshot !== $evidence->scalar($dto, $path);
+					$lateEdit = $present && $current !== $evidence->scalar($dto, $path);
 				} elseif ($evidence->observedScalars($dto)) {
 					$lateEdit = $present;
 				} else {
-					$baselineSnapshot = $tracked->computedBaseline[$path]['snapshot'] ?? null;
-					$lateEdit = $present && isset($tracked->computedBaseline[$path]) && $currentSnapshot !== $baselineSnapshot;
+					$baseline = $tracked->computedBaseline[$path]['value'] ?? null;
+					$lateEdit = $present && isset($tracked->computedBaseline[$path]) && $current !== $baseline;
 				}
 				if ($lateEdit) {
 					$issues[] = new ReconciliationIssue(
@@ -341,7 +343,7 @@ final class Reconciler
 					$updates[$path] = $confirmed;
 				}
 			}
-			$tracked->computedBaseline[$path] = ['snapshot' => $confirmedSnapshot];
+			$tracked->computedBaseline[$path] = ['value' => $confirmed];
 		}
 
 		if ($updates !== []) {
@@ -354,7 +356,7 @@ final class Reconciler
 					throw new MappingException("Mapped output '{$path}' is missing after updating " . $dto::class . '.');
 				}
 				if ($tracked->schema->find($path) instanceof ComputedNode) {
-					$tracked->computedBaseline[$path] = ['snapshot' => TrackedRepresentation::snapshotComputed($values[$path], $path)];
+					$tracked->computedBaseline[$path] = ['value' => $values[$path]];
 				} else {
 					$tracked->fieldBaseline[$path] = $values[$path];
 				}

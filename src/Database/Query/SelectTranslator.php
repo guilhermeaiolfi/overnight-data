@@ -8,6 +8,7 @@ use function array_unique;
 use Closure;
 use InvalidArgumentException;
 use function min;
+use ON\Data\Database\DatabaseRepresentation;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
@@ -33,6 +34,7 @@ use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\FunctionCallExpression;
 use ON\Data\Query\Expression\LiteralExpression;
 use ON\Data\Query\Expression\RawSqlExpression;
+use ON\Data\Query\Expression\RecordLiteral;
 use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\SubqueryExpression;
@@ -52,6 +54,7 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Tag\QueryTags;
+use ON\Data\Record\Record;
 use ON\Database\Database;
 use ON\Database\Query\Condition\ComparisonCondition as DbComparisonCondition;
 use ON\Database\Query\Condition\ComparisonOperator as DbComparisonOperator;
@@ -594,12 +597,11 @@ final class SelectTranslator
 		if ($expression instanceof LiteralExpression) {
 			$value = $expression->getValue();
 			if ($value !== null && $conversionField !== null) {
-				$value = $this->gateway->to(
-					PhpRepresentation::class,
-					$value,
-					StorageRepresentation::class,
-					LeafNodeResolution::fromField($conversionField),
-				);
+				$leaf = LeafNodeResolution::fromField($conversionField);
+				if (! $expression instanceof RecordLiteral) {
+					$value = $this->gateway->to(PhpRepresentation::class, $value, StorageRepresentation::class, $leaf);
+				}
+				$value = $this->toDatabaseValue($leaf, $value);
 			}
 
 			return DbExpr::literal($value);
@@ -609,6 +611,21 @@ final class SelectTranslator
 			'SelectExecutor does not support expression node "%s".',
 			$expression::class,
 		));
+	}
+
+	private function toDatabaseValue(LeafNodeResolution $field, mixed $value): mixed
+	{
+		Record::assertValue($field->getName(), $value);
+		if ($value === null) {
+			return null;
+		}
+		$manager = $this->gateway->getMapperManager();
+		$type = $manager->resolveFieldType($field);
+		if ($type !== null && $manager->resolveFieldTypeCodec($type, DatabaseRepresentation::class) !== $manager->resolveFieldTypeCodec($type, StorageRepresentation::class)) {
+			return $this->gateway->to(StorageRepresentation::class, $value, DatabaseRepresentation::class, $field);
+		}
+
+		return $value;
 	}
 
 	/**

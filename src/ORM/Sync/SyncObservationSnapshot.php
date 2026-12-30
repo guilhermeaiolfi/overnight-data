@@ -62,13 +62,6 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 		return isset($this->explicitUpdates[$dto]);
 	}
 
-	public function recordScalar(object $dto, string $path, mixed $value): void
-	{
-		$this->assertOpen();
-		$this->scalars[$dto] ??= [];
-		$this->scalars[$dto][$path] = $value;
-	}
-
 	/** @param array<string, mixed> $values */
 	public function recordScalars(object $dto, array $values): void
 	{
@@ -112,6 +105,11 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 	public function scalar(object $dto, string $path): mixed
 	{
 		return $this->scalars[$dto][$path] ?? null;
+	}
+
+	public function getScalars(object $dto): array
+	{
+		return $this->scalars[$dto] ?? [];
 	}
 
 	public function hasRelation(object $dto, string $relationPath): bool

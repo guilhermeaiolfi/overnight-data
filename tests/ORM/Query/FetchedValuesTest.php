@@ -25,13 +25,20 @@ final class FetchedValuesTest extends TestCase
 		[$query, $session, $db] = $this->fixture();
 		$db->exec('UPDATE orders SET customer_id = 10 WHERE id = 2');
 		$query->select('id')->orderBy($query->id->asc());
-		$query->customer->select('code');
+		$query->customer->select('code', 'details');
 		[$first, $second, $third] = $query->to(stdClass::class)->writable($session)->fetchAll();
 
 		self::assertNull($third->customer);
 		self::assertNotSame($first->customer, $second->customer);
 		$record = $session->representations->getRecord($first->customer);
 		self::assertSame($record, $session->representations->getRecord($second->customer));
+		self::assertSame('{"info":{}}', $record->get('details'));
+		$firstView = $session->representations->getRepresentation($first->customer);
+		$secondView = $session->representations->getRepresentation($second->customer);
+		$info = $firstView->get('details')['info'];
+		self::assertInstanceOf(stdClass::class, $info);
+		self::assertSame($info, $firstView->get('details')['info']);
+		self::assertNotSame($info, $secondView->get('details')['info']);
 		self::assertSame('009', $session->representations->getRepresentation($first->customer)->get('code'));
 		self::assertSame('009', $session->representations->getRepresentation($second->customer)->get('code'));
 
@@ -183,15 +190,16 @@ final class FetchedValuesTest extends TestCase
 		$customers = $definitions->collection('customers')->primaryKey('id');
 		$customers->field('id', 'int');
 		$customers->field('code', 'string');
+		$customers->field('details', 'json');
 		$registry = $definitions->build();
 
 		$db = SqliteMemoryHarness::create();
 		$db->exec('CREATE TABLE orders (id INTEGER PRIMARY KEY, external_code TEXT, customer_id INTEGER)');
-		$db->exec('CREATE TABLE customers (id INTEGER PRIMARY KEY, code TEXT)');
+		$db->exec('CREATE TABLE customers (id INTEGER PRIMARY KEY, code TEXT, details TEXT)');
 		$db->exec('CREATE TABLE updates (id INTEGER, code TEXT)');
 		$db->exec('CREATE TRIGGER audit AFTER UPDATE ON orders BEGIN INSERT INTO updates VALUES (NEW.id, NEW.external_code); END');
 		$db->exec("INSERT INTO orders VALUES (1, '007', 10), (2, '008', 11), (3, '009', NULL)");
-		$db->exec("INSERT INTO customers VALUES (10, '009'), (11, NULL)");
+		$db->exec("INSERT INTO customers VALUES (10, '009', '{\"info\":{}}'), (11, NULL, '{}')");
 		$session = $db->database->session($registry);
 
 		return [$session->query($registry->getCollection('orders')), $session, $db];

@@ -21,6 +21,7 @@ use ON\Data\Query\Expression\AggregateFunction;
 use ON\Data\Query\Expression\ExpressionOperandNormalizer;
 use ON\Data\Query\Expression\LiteralExpression;
 use ON\Data\Query\Expression\RawSqlExpression;
+use ON\Data\Query\Expression\RecordLiteral;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\SubqueryExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
@@ -304,6 +305,7 @@ final class ExpressionFactory
 		QuerySourceInterface $source,
 		array|RelationKeyPairing $fields,
 		array $tuples,
+		bool $canonical = false,
 	): ConditionInterface {
 		if ($tuples === []) {
 			throw new InvalidArgumentException('ExpressionFactory::inKeys() requires a non-empty tuple list.');
@@ -328,7 +330,8 @@ final class ExpressionFactory
 		if ($arity === 1) {
 			$values = [];
 			foreach ($tuples as $tuple) {
-				$values[] = $this->extractSingleKeyValue($tupleFields[0], $tuple);
+				$value = $this->extractSingleKeyValue($tupleFields[0], $tuple);
+				$values[] = $canonical ? new RecordLiteral($value) : $value;
 			}
 
 			return $this->in($source->field($targetFields[0]), $values);
@@ -359,7 +362,7 @@ final class ExpressionFactory
 							$tupleFields[$i],
 						));
 					}
-					$comparisons[] = $this->eq($source->field($targetFields[$i]), $tuple[$i]);
+					$comparisons[] = $this->eq($source->field($targetFields[$i]), $canonical ? new RecordLiteral($tuple[$i]) : $tuple[$i]);
 				}
 			} else {
 				for ($i = 0; $i < $arity; ++$i) {
@@ -376,7 +379,7 @@ final class ExpressionFactory
 							$name,
 						));
 					}
-					$comparisons[] = $this->eq($source->field($targetFields[$i]), $tuple[$name]);
+					$comparisons[] = $this->eq($source->field($targetFields[$i]), $canonical ? new RecordLiteral($tuple[$name]) : $tuple[$name]);
 				}
 			}
 

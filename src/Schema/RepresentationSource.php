@@ -4,11 +4,9 @@ declare(strict_types=1);
 
 namespace ON\Data\Schema;
 
-use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Schema\Exception\InvalidSchemaException;
-use ON\Data\Support\ValueComparison;
 
 /**
  * Schema fields grouped by originating record (one collection + source path).
@@ -117,13 +115,12 @@ final class RepresentationSource
 	 * Read-only paths can identify the record, but cannot supply a write.
 	 *
 	 * @param array<array-key, mixed> $properties
-	 * @return array<string, mixed>
+	 * @return iterable<FieldNode, mixed>
 	 */
-	public function writeValues(array $properties): array
+	public function getAssignments(array $properties): iterable
 	{
 		$collection = $this->getCollection();
 		$identity = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
-		$values = [];
 		foreach ($this->getFields() as $field) {
 			$path = $field->getPath();
 			$name = $field->getFieldName();
@@ -132,14 +129,9 @@ final class RepresentationSource
 				continue;
 			}
 
-			$value = $properties[$path];
-			if (array_key_exists($name, $values) && ! ValueComparison::equals($values[$name], $value)) {
-				throw new InvalidArgumentException("Projection aliases disagree on field '{$name}' of '{$collection->getName()}'.");
-			}
-			$values[$name] = $value;
+			yield $field => $properties[$path];
 		}
 
-		return $values;
 	}
 
 	public function hasField(string $fieldName): bool
