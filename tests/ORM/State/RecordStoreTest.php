@@ -45,7 +45,7 @@ final class RecordStoreTest extends TestCase
 		self::assertSame([$record], $store->query($users)->getAll());
 		self::assertSame(['email' => 'ada@example.test', 'nickname' => null, 'id' => 1, 'name' => 'Ada'], $record->getFields());
 
-		$store->remove($record);
+		$store->remove($record, rememberDeletion: true);
 		self::assertSame($record, $store->getCurrent($record));
 		self::assertTrue($store->isDeleted($record));
 		self::assertNull($store->find($key));

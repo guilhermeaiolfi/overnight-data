@@ -63,7 +63,7 @@ final class AtomicRecordStoreTest extends TestCase
 			self::assertSame([$next, $second], $working->query($slice)->getAll());
 			self::assertSame($next, $working->findUnique($items, ['code' => 'c']));
 			self::assertNull($working->findUnique($items, ['code' => 'a']));
-			$working->remove($second);
+			$working->remove($second, rememberDeletion: true);
 			$working->markCoverage($slice, Coverage::Partial);
 			self::assertTrue($working->isDeleted($second));
 			self::assertFalse($store->isDeleted($second));
@@ -130,7 +130,7 @@ final class AtomicRecordStoreTest extends TestCase
 		}
 		self::assertSame([$first, $second], $members());
 
-		$store->evict($first);
+		$store->remove($first);
 		$store->ingest($items, ['id' => 2], $first);
 		self::assertSame([$second, $first], $members());
 	}
@@ -213,8 +213,8 @@ final class AtomicRecordStoreTest extends TestCase
 			$store->atomic(function () use ($store, $items, $first, $second, $external, $error): void {
 				$store->ingest($items, ['id' => 1, 'owner' => 8], $first);
 				$store->atomic(function () use ($store, $items, $first, $second, $external): void {
-					$store->remove($first);
-					$store->evict($second);
+					$store->remove($first, rememberDeletion: true);
+					$store->remove($second);
 					$store->ingest($items, ['code' => 'a', 'id' => 3], $external);
 					$store->invalidateCollection($items);
 					$store->query(new RecordSlice($items, ['owner', 'id'], [8, 1]))->getAll();
@@ -251,7 +251,7 @@ final class AtomicRecordStoreTest extends TestCase
 
 			try {
 				$store->atomic(function () use ($store, $row): void {
-					$store->remove($row);
+					$store->remove($row, rememberDeletion: true);
 
 					throw new RuntimeException('inner');
 				});
@@ -285,7 +285,7 @@ final class AtomicRecordStoreTest extends TestCase
 
 				try {
 					$store->atomic(function () use ($row, $store, $items): void {
-						$store->evict($row);
+						$store->remove($row);
 						self::assertSame(Coverage::Unknown, $store->query(new RecordSlice($items, ['owner'], [7]))->getCoverage());
 
 						throw new RuntimeException('inner');
@@ -349,7 +349,7 @@ final class AtomicRecordStoreTest extends TestCase
 
 				$store->atomic($retry);
 				self::assertSame(9, $store->getCurrent($row)->get('owner'));
-				$store->remove($row);
+				$store->remove($row, rememberDeletion: true);
 
 				throw new RuntimeException('outer');
 			});
@@ -520,7 +520,7 @@ final class AtomicRecordStoreTest extends TestCase
 			// Sibling 4 aborts: 40 -> 50 must rewind to 40
 			try {
 				$store->atomic(static function () use ($store, $row): void {
-					$store->remove($row);
+					$store->remove($row, rememberDeletion: true);
 
 					throw new RuntimeException('sibling-4');
 				});
@@ -568,10 +568,10 @@ final class AtomicRecordStoreTest extends TestCase
 
 		try {
 			$store->atomic(static function () use ($store, $alpha, $beta, $existingAlpha): void {
-				// Establish order undo for alpha, then append and evict an ephemeral record in alpha.
-				$store->remove($existingAlpha);
+				// Remove the original row, then add and forget a temporary row in the same collection.
+				$store->remove($existingAlpha, rememberDeletion: true);
 				$ephemeral = $store->ingest($alpha, ['id' => 2]);
-				$store->evict($ephemeral);
+				$store->remove($ephemeral);
 				unset($ephemeral);
 
 				// Append in a nested scope on beta; its object id may match the freed record from alpha.

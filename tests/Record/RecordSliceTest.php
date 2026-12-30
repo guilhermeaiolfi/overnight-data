@@ -11,6 +11,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
+use ON\Data\Record\RelationCoverage;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -135,12 +136,38 @@ final class RecordSliceTest extends TestCase
 		self::assertSame([['code'], ['owner']], $store->getIndexedFields($items));
 	}
 
+	public function testOnlyRememberedDeletionsPreserveCompleteSlices(): void
+	{
+		$items = $this->makeItems();
+		$store = new RecordStore();
+		$first = $store->ingest($items, ['tenant' => 1, 'id' => 1, 'owner' => 7, 'code' => 'a']);
+		$second = $store->ingest($items, ['tenant' => 1, 'id' => 2, 'owner' => 8, 'code' => 'b']);
+		$left = new RecordSlice($items, ['owner'], [7]);
+		$right = new RecordSlice($items, ['owner'], [8]);
+		$store->markCoverage($left, RelationCoverage::Full);
+		$store->markCoverage($right, RelationCoverage::Full);
+
+		$store->remove($first);
+		self::assertFalse($store->isDeleted($first));
+		self::assertNull($store->findUnique($items, ['code' => 'a']));
+		self::assertTrue($store->query($left)->isEmpty());
+		self::assertSame(RelationCoverage::Unknown, $store->query($left)->getCoverage());
+		self::assertSame(RelationCoverage::Full, $store->query($right)->getCoverage());
+
+		$store->remove($second, rememberDeletion: true);
+		self::assertTrue($store->isDeleted($second));
+		self::assertNull($store->findUnique($items, ['code' => 'b']));
+		self::assertTrue($store->query($right)->isEmpty());
+		self::assertSame(RelationCoverage::Full, $store->query($right)->getCoverage());
+		self::assertTrue($store->query($items)->isEmpty());
+	}
+
 	public function testIngestRejectsDeletedTargetRecord(): void
 	{
 		$items = $this->makeItems();
 		$store = new RecordStore();
 		$record = $store->ingest($items, ['tenant' => 1, 'id' => 1, 'owner' => 7, 'code' => 'a']);
-		$store->remove($record);
+		$store->remove($record, rememberDeletion: true);
 
 		$this->expectException(LogicException::class);
 		$store->ingest($items, ['tenant' => 1, 'id' => 1, 'owner' => 8, 'code' => 'a'], $record);

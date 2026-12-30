@@ -48,7 +48,7 @@ final class RecordVersionRollbackTest extends TestCase
 				self::assertTrue($newlyCreated->hasKey());
 				self::assertSame(2, $newlyCreated->get('id'));
 
-				$store->remove($existing);
+				$store->remove($existing, rememberDeletion: true);
 				self::assertTrue($store->isDeleted($existing));
 
 				throw new RuntimeException('abort');
@@ -160,7 +160,7 @@ final class RecordVersionRollbackTest extends TestCase
 		self::assertTrue($first->ref('id')->equals($latest->ref('id')));
 		self::assertFalse($first->ref('id')->equals($latest->ref('owner')));
 
-		$store->remove($first);
+		$store->remove($first, rememberDeletion: true);
 		$replacement = $store->ingest($items, ['id' => 1, 'code' => 'c']);
 		self::assertTrue($store->isDeleted($latest));
 		self::assertTrue($store->isDeleted($first));
@@ -170,6 +170,8 @@ final class RecordVersionRollbackTest extends TestCase
 		$reference = $first->ref('code');
 		self::assertSame($reference, $reference->resolve(store: $store));
 		self::assertSame('c', $replacement->ref('code')->resolve(store: $store));
+		$store->remove($first);
+		self::assertTrue($store->isDeleted($first));
 		self::assertSame($replacement, $store->find($first->getKey()));
 		$this->expectException(LogicException::class);
 		$store->ingest($items, ['owner' => 1], $first);

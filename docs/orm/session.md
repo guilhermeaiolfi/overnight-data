@@ -46,7 +46,14 @@ Use `getValue()` for a single field. The stored identity is the ordered field ma
 
 A `Record` is an immutable observation. Later reads and writes can replace the version in the store. To read the latest managed version, call `$store->find($key)`. Compare `$first->getIdentity() === $second->getIdentity()` for row identity and `$first === $second` for the exact version. Identity is local to the collection instance. Keyless rows and pending inserts match only themselves. Use `getKey()` for a database key.
 
-Use `$store->isDeleted($record)` to check whether this store has confirmed a deletion. A transaction can see the deletion while the session still sees the original row. Rollback discards that change. Eviction only removes the row from the indexes and leaves deletion unknown.
+Use `$store->isDeleted($record)` to check whether this store has confirmed a deletion. A transaction can see the deletion while the session still sees the original row. Rollback discards that change. Both calls below affect only the in-memory store.
+
+~~~php
+$store->remove($record);                         // Forget the row. It may still exist in the database.
+$store->remove($record, rememberDeletion: true); // Record a confirmed deletion.
+~~~
+
+Both forms remove the row from all indexes. The default invalidates complete coverage for affected slices. Remembering a confirmed deletion preserves that coverage, even when the slice becomes empty.
 
 After deletion, `$record->get('name')` still reads the observed value if it was loaded. If a new row reuses the primary key, `$store->find($key)` returns the new row. The old observation stays deleted in that store, and its field references cannot resolve against the replacement.
 
@@ -250,7 +257,7 @@ Use the [relation metadata keys](../definition-extension-guide.md#relation-loade
 
 ## Atomic record operations
 
-`RecordStore::query($collection)->where('field', $value)->getAll()` returns matches in the same order as `RecordStore::query($collection)->getAll()`. `where()` uses exact canonical scalar equality, hits unique or secondary indexes, and tracks slice coverage; `filter()` runs a PHP predicate in memory (slower scan) and always reports `RelationCoverage::Unknown`. Updating an existing record preserves its place, even when it leaves a matching slice and later returns. Evicting and reattaching it puts it at the end. Rollback restores the original order. Query selections retain their own ordering and pagination.
+`RecordStore::query($collection)->where('field', $value)->getAll()` returns matches in the same order as `RecordStore::query($collection)->getAll()`. `where()` uses exact canonical scalar equality, hits unique or secondary indexes, and tracks slice coverage; `filter()` runs a PHP predicate in memory (slower scan) and always reports `RelationCoverage::Unknown`. Updating an existing record preserves its place, even when it leaves a matching slice and later returns. Forgetting and reattaching it puts it at the end. Rollback restores the original order. Query selections retain their own ordering and pagination.
 
 `RecordStore::atomic($operation)` returns the callback result. If the callback throws, the store restores membership, key and secondary indexes, coverage and the previous versions in the store. Versions retained by a caller keep the values they observed, even if the operation rolled back. An inner failure can be caught and retried. A successful inner operation remains subject to outer rollback.
 

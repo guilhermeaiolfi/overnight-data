@@ -51,7 +51,7 @@ final class RecordPublication
 	/**
 	 * @var list<
 	 *     array{type: 'ingest', record: Record, values: array<string, mixed>}
-	 *     |array{type: 'remove'|'evict', record: Record}
+	 *     |array{type: 'remove', record: Record, rememberDeletion: bool}
 	 *     |array{type: 'invalidate_collection', col: CollectionInterface}
 	 *     |array{type: 'invalidate_slice', slice: RecordSlice}
 	 * >
@@ -130,7 +130,7 @@ final class RecordPublication
 		for ($i = count($this->effects) - 1; $i >= 0; $i--) {
 			$effect = $this->effects[$i];
 			if ($record->getIdentity() === ($effect['record'] ?? null)?->getIdentity()) {
-				return $effect['type'] !== 'remove';
+				return ! ($effect['rememberDeletion'] ?? false);
 			}
 		}
 
@@ -195,7 +195,7 @@ final class RecordPublication
 			foreach ($group['items'] as $item) {
 				$row = $rows[$item['encoded']] ?? null;
 				if ($row === null) {
-					$this->stageRemoval($item['record'], 'evict');
+					$this->stageRemoval($item['record']);
 
 					continue;
 				}
@@ -203,7 +203,7 @@ final class RecordPublication
 			}
 		}
 		foreach ([...$unidentifiable, ...$unstable] as $record) {
-			$this->stageRemoval($record, 'evict');
+			$this->stageRemoval($record);
 		}
 	}
 
@@ -236,7 +236,7 @@ final class RecordPublication
 		foreach ($candidates as $record) {
 			$tuple = KeyTuple::extract($key, $this->workingValues[$record->getIdentity()] ?? $record->getFields());
 			if ($tuple === null) {
-				$this->stageRemoval($record, 'evict');
+				$this->stageRemoval($record);
 
 				continue;
 			}
@@ -251,7 +251,7 @@ final class RecordPublication
 			$encoded = KeyTuple::encode($tuple);
 			foreach ($byKey[$encoded] ?? [] as $record) {
 				if ($removal) {
-					$this->stageRemoval($record, 'remove');
+					$this->stageRemoval($record, rememberDeletion: true);
 				} else {
 					$this->stageUpdate($record, array_intersect_key($row, $fields));
 				}
@@ -261,7 +261,7 @@ final class RecordPublication
 		if ($preselected) {
 			foreach ($byKey as $records) {
 				foreach ($records as $record) {
-					$this->stageRemoval($record, 'evict');
+					$this->stageRemoval($record);
 				}
 			}
 		}
@@ -288,10 +288,10 @@ final class RecordPublication
 	public function stageBulkRemoval(array $matched, array $unidentifiable): void
 	{
 		foreach ($matched as $record) {
-			$this->stageRemoval($record, 'remove');
+			$this->stageRemoval($record, rememberDeletion: true);
 		}
 		foreach ($unidentifiable as $record) {
-			$this->stageRemoval($record, 'evict');
+			$this->stageRemoval($record);
 		}
 	}
 
@@ -303,7 +303,7 @@ final class RecordPublication
 	{
 		$record = $command->getRecord();
 		if ($record !== null) {
-			$this->stageRemoval($record, 'remove');
+			$this->stageRemoval($record, rememberDeletion: true);
 
 			return;
 		}
@@ -341,12 +341,11 @@ final class RecordPublication
 		$this->reconfirmTracked($collection, $this->collectCandidates($this->recordStore, $collection, $slice));
 	}
 
-	/** @param 'remove'|'evict' $type */
-	private function stageRemoval(Record $record, string $type): void
+	private function stageRemoval(Record $record, bool $rememberDeletion = false): void
 	{
 		// Keep removal distinct from a row untouched by this attempt.
 		$this->workingValues[$record->getIdentity()] = null;
-		$this->effects[] = ['type' => $type, 'record' => $record];
+		$this->effects[] = ['type' => 'remove', 'record' => $record, 'rememberDeletion' => $rememberDeletion];
 	}
 
 	/** @return array<array-key, array<string, true>> Published fields by local record identity. */
@@ -374,8 +373,7 @@ final class RecordPublication
 				continue;
 			}
 			match ($item['type']) {
-				'remove' => $recordStore->remove($this->attempt->getResult($item['record'])),
-				'evict' => $recordStore->evict($this->attempt->getResult($item['record'])),
+				'remove' => $recordStore->remove($this->attempt->getResult($item['record']), rememberDeletion: $item['rememberDeletion']),
 				'invalidate_slice' => $recordStore->markCoverage($item['slice'], RelationCoverage::Unknown),
 				'invalidate_collection' => $recordStore->invalidateCollection($item['col']),
 			};
@@ -630,14 +628,14 @@ final class RecordPublication
 			$survivingKeys = $this->selectTrackedRows($col, $group['cols'], $group['items']);
 			foreach ($group['items'] as $item) {
 				if (! isset($survivingKeys[$item['encoded']])) {
-					$this->stageRemoval($item['record'], 'remove');
+					$this->stageRemoval($item['record'], rememberDeletion: true);
 				}
 			}
 			unset($survivingKeys);
 		}
 
 		foreach ($unidentifiable as $rec) {
-			$this->stageRemoval($rec, 'evict');
+			$this->stageRemoval($rec);
 		}
 	}
 

@@ -273,7 +273,7 @@ final class RecordStore implements RecordIndexInterface
 					}
 					// The old tuple left this slice. Do not infer DELETE.
 					if ($collection->hasPrimaryKey() && array_diff($fields, $collection->getPrimaryKey()) === []) {
-						$this->evict($record);
+						$this->remove($record);
 					} else {
 						$this->index($record->withoutFields($fields));
 					}
@@ -369,37 +369,28 @@ final class RecordStore implements RecordIndexInterface
 	}
 
 	/**
-	 * Remove a Record from memory and all indexes WITHOUT marking it deleted
-	 * (unknown state: downgrades Full coverage of affected slices while preserving others).
+	 * Forget a row and downgrade affected Full slices. When deletion is confirmed,
+	 * remember it for retained versions and keep complete slices Full.
 	 */
-	public function evict(Record $record): void
+	public function remove(Record $record, bool $rememberDeletion = false): void
 	{
 		$this->assertUnlocked();
-		if ($this->contains($record)) {
-			$this->detach($this->getCurrent($record), downgradeFullSlices: true);
-		}
-	}
-
-	/**
-	 * Remove a confirmed deletion from the indexes. Retained observations stay unchanged.
-	 * Because deletion was confirmed in storage, Full slices remain Full (even if empty).
-	 */
-	public function remove(Record $record): void
-	{
-		$this->assertUnlocked();
-		$record = $this->getCurrent($record);
 		$key = $record->getKey();
-		if ($key !== null && ! $this->isDeleted($record)) {
-			$this->state->deleted[$key] = true;
-			$this->detach($record, downgradeFullSlices: false);
+		if ($key === null || $this->isDeleted($record)) {
+			return;
 		}
-	}
 
-	private function detach(Record $record, bool $downgradeFullSlices): void
-	{
-		$row = $record->getKey()->getHash();
+		$current = $this->find($key);
+		if ($rememberDeletion) {
+			$this->state->deleted[$current?->getKey() ?? $key] = true;
+		}
+		if ($current === null) {
+			return;
+		}
+
+		$row = $key->getHash();
 		$collectionId = $this->collectionId($record->collection);
-		if ($downgradeFullSlices) {
+		if (! $rememberDeletion) {
 			foreach ($this->state->secondaryKeysByRow[$collectionId][$row] ?? [] as $spec => $encoded) {
 				if (($this->state->sliceCoverage[$collectionId][$spec][$encoded] ?? null) === RelationCoverage::Full) {
 					$this->setCoverage($collectionId, $spec, $encoded, RelationCoverage::Unknown);
@@ -407,7 +398,7 @@ final class RecordStore implements RecordIndexInterface
 			}
 		}
 
-		$this->deindex($record, $row);
+		$this->deindex($current, $row);
 		unset($this->state->records[$collectionId][$row]);
 	}
 
