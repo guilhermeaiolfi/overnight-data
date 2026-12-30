@@ -147,6 +147,10 @@ final readonly class RecordRepresentation
 		return $this->sources[$key] ?? null;
 	}
 
+	/**
+	 * A flat field binds to the row that supplied its value. Edits target that
+	 * identity even if the relation path later leads to a different row.
+	 */
 	public function getSourceFor(string $path): ?Record
 	{
 		if (isset($this->fields[$path])) {

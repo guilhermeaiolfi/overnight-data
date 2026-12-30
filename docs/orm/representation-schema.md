@@ -26,6 +26,16 @@ RepresentationSchema
 
 A schema level describes the object being presented. Its sources start at the record that identifies one item. In a direct relation these are the same record. For `orders.products`, the first link reaches `order_items` and the next reaches the product. The output still contains only `products[]`. See [order item fields](../query/relation-loading.md#order-item-fields).
 
+### Which row a flat edit updates
+
+Suppose a writable product query selects `manufacturer.city.country.name` as `origin`. The query follows the full path to find the country. `RepresentationSchema` describes that path, and `RecordRepresentation::getSourceFor('origin')` identifies the country that supplied the value for this product.
+
+If the query matched country 30, editing `origin` targets country 30, even if another writer redirects the city to country 31 before `flush()`. The edit changes the shared country's name. The session does not repeat the join to choose a new target or verify that the original path still exists. Normal write permissions and scopes still apply. If the join matched no country, there is no row to update. Finding both endpoints independently in the store cannot establish a link.
+
+A flat selection does not guarantee that every intermediate record is available for in-memory navigation or that a relation was loaded completely. Load the relation explicitly when you need its members. Keep intermediate records when they supply selected fields or computation inputs, identify distinct occurrences such as two order items for one product, or establish membership for a relation operation.
+
+Revisit full path retention if a feature needs to reconstruct the exact links seen at fetch time. Retaining those links cannot prove that they still exist at write time. A write that requires current membership must enforce that condition in the database.
+
 ### Composable selections and computed values
 
 `getNodes()` exposes the ordered children. Queries and DTOs compile and lock each level, including relations that use default fields. When a newly added child supplies extra declared fields, tracking extends a separate copy and preserves its groups and computations. Reopening the schema preserves the nodes. Passing children to the constructor locks the entire tree. The one-argument constructor stays mutable for incremental assembly until locked.

@@ -68,6 +68,7 @@ A `Record` holds logical field names and canonical storage values. Each present 
 - Supply PHP values to queries, session identities, manual loads and writes. Pass an existing `Key` in storage form. Direct record-store calls, resolved change sets, command hooks and `Outcome::getRows()` use storage values. Policy and field-generator contexts receive PHP values.
 - A `RecordRepresentation` holds the PHP values observed for one occurrence. Each DTO keeps its own observation even when several DTOs share a row. Manual loads use the supplied confirmed row so pre-existing edits remain visible.
 - Replace a DTO property to edit it. An unchanged property passes a strict `===` comparison without conversion. The ORM converts a replacement and writes only fields that differ strictly from their confirmed storage values. Prefer immutable objects because in-place mutation is invisible to this comparison. Database readback determines the new confirmed values.
+- Editing a [flat field from a related row](representation-schema.md#which-row-a-flat-edit-updates) targets the row that supplied the field at fetch time. The session does not follow the path again to select a different row during flush.
 
 When adopting a DTO with an explicit key, every supplied non-null key component must agree with that key, including values supplied through projection aliases. Missing components can come from the explicit key. A conflict leaves the DTO untracked and does not populate the record store.
 
