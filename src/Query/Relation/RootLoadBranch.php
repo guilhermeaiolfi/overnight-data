@@ -29,7 +29,7 @@ final class RootLoadBranch extends LoadBranch
 	{
 		$collection = $this->getCollection();
 		$record = $this->ingest($collection, $fields);
-		if ($collection->hasPrimaryKey() && KeyEncoder::extractTuple($collection->getPrimaryKey(), $record) === null) {
+		if ($collection->hasPrimaryKey() && self::extractKeyTuple($collection->getPrimaryKey(), $record) === null) {
 			return null;
 		}
 		if ($extras !== []) {

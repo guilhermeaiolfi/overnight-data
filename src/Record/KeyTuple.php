@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace ON\Data\Record;
 
 use function implode;
+use function is_bool;
+use function is_float;
 use function is_int;
 use function is_string;
+use function serialize;
 use function strlen;
 
-/** Extraction and strict deterministic encoding for canonical int|string key tuples. */
+/** Extraction and strict deterministic encoding for scalar key tuples. */
 final class KeyTuple
 {
 	private function __construct()
@@ -41,12 +44,17 @@ final class KeyTuple
 		return implode("\0", $fields);
 	}
 
-	public static function encodeValue(int|string $value): string
+	public static function encodeValue(int|string|float|bool $value): string
 	{
-		return is_int($value) ? 'i:' . $value : 's:' . strlen($value) . ':' . $value;
+		return match (true) {
+			is_int($value) => 'i:' . $value,
+			is_string($value) => 's:' . strlen($value) . ':' . $value,
+			is_float($value) => 'f:' . serialize($value),
+			is_bool($value) => 'b:' . ($value ? '1' : '0'),
+		};
 	}
 
-	/** @param list<int|string> $values */
+	/** @param list<scalar> $values */
 	public static function encode(array $values): string
 	{
 		$parts = [];

@@ -7,11 +7,9 @@ namespace Tests\ON\Data\Support;
 use DateTime;
 use DateTimeImmutable;
 use DateTimeZone;
-use ON\Data\Support\Exception\ImmutableValueException;
-use ON\Data\Support\ImmutableValue;
 use ON\Data\Support\ValueComparison;
 use PHPUnit\Framework\TestCase;
-use ReflectionClass;
+use SplObjectStorage;
 
 final class ValueComparisonTest extends TestCase
 {
@@ -29,28 +27,23 @@ final class ValueComparisonTest extends TestCase
 		self::assertFalse(ValueComparison::equals(ComparisonStatus::Active, 'active'));
 	}
 
-	public function testEqualsComparesDateTimeImmutableByExactInstantAndTimezone(): void
+	public function testEqualsComparesDatesByExactInstantTimezoneAndClass(): void
 	{
 		$a = new DateTimeImmutable('2026-01-01T12:00:00.123456', new DateTimeZone('UTC'));
 		$b = new DateTimeImmutable('2026-01-01T12:00:00.123456', new DateTimeZone('UTC'));
 		$diffMicro = new DateTimeImmutable('2026-01-01T12:00:00.123457', new DateTimeZone('UTC'));
 		$sameInstantOtherTz = $a->setTimezone(new DateTimeZone('America/Sao_Paulo'));
 		$diffInstant = new DateTimeImmutable('2026-01-01T13:00:00.123456', new DateTimeZone('UTC'));
+		$mutA = new DateTime('2026-01-01T12:00:00.123456', new DateTimeZone('UTC'));
+		$mutB = new DateTime('2026-01-01T12:00:00.123456', new DateTimeZone('UTC'));
 
 		self::assertTrue(ValueComparison::equals($a, $a));
 		self::assertTrue(ValueComparison::equals($a, $b));
 		self::assertFalse(ValueComparison::equals($a, $diffMicro));
 		self::assertFalse(ValueComparison::equals($a, $sameInstantOtherTz));
 		self::assertFalse(ValueComparison::equals($a, $diffInstant));
-	}
-
-	public function testEqualsRejectsMalformedOrSubclassedDateTimeImmutable(): void
-	{
-		$uninitialized = (new ReflectionClass(DateTimeImmutable::class))->newInstanceWithoutConstructor();
-		$valid = new DateTimeImmutable('2026-01-01T12:00:00Z');
-
-		$this->expectException(ImmutableValueException::class);
-		ValueComparison::equals($uninitialized, $valid);
+		self::assertTrue(ValueComparison::equals($mutA, $mutB));
+		self::assertFalse(ValueComparison::equals($a, $mutA));
 	}
 
 	public function testEqualsComparesArraysRecursivelyAndStrictly(): void
@@ -65,7 +58,7 @@ final class ValueComparisonTest extends TestCase
 		self::assertTrue(ValueComparison::equals(['at' => $d1], ['at' => $d2]));
 	}
 
-	public function testEqualsComparesReadonlyValueObjectsRecursivelyAndStrictly(): void
+	public function testEqualsComparesSameClassUserlandValueObjectsStrictly(): void
 	{
 		$a = new ComparisonMoney(100, 'BRL', new DateTimeImmutable('2026-01-01T00:00:00Z'), ['tag' => 1]);
 		$b = new ComparisonMoney(100, 'BRL', new DateTimeImmutable('2026-01-01T00:00:00Z'), ['tag' => 1]);
@@ -81,56 +74,27 @@ final class ValueComparisonTest extends TestCase
 		self::assertFalse(ValueComparison::equals($childA, $childC));
 	}
 
-	public function testEqualsReturnsFalseForDistinctMutableObjects(): void
+	public function testEqualsComparesInternalObjectsByIdentityOnly(): void
 	{
-		$stdA = (object) ['x' => 1];
-		$stdB = (object) ['x' => 1];
-		$stdC = (object) ['x' => '1'];
+		$s1 = new SplObjectStorage();
+		$s2 = new SplObjectStorage();
+		$c1 = static fn (): int => 1;
+		$c2 = static fn (): int => 1;
 
-		self::assertTrue(ValueComparison::equals($stdA, $stdA));
-		self::assertFalse(ValueComparison::equals($stdA, $stdB));
-		self::assertFalse(ValueComparison::equals($stdA, $stdC));
-
-		$dateA = new DateTime('2026-01-01T12:00:00Z');
-		$dateB = new DateTime('2026-01-01T12:00:00Z');
-		self::assertTrue(ValueComparison::equals($dateA, $dateA));
-		self::assertFalse(ValueComparison::equals($dateA, $dateB));
-
-		$mutA = new ComparisonMutableBox(1);
-		$mutB = new ComparisonMutableBox(1);
-		self::assertTrue(ValueComparison::equals($mutA, $mutA));
-		self::assertFalse(ValueComparison::equals($mutA, $mutB));
+		self::assertTrue(ValueComparison::equals($s1, $s1));
+		self::assertFalse(ValueComparison::equals($s1, $s2));
+		self::assertTrue(ValueComparison::equals($c1, $c1));
+		self::assertFalse(ValueComparison::equals($c1, $c2));
 	}
 
-	public function testEqualsThrowsWhenDepthLimitIsExceeded(): void
-	{
-		$left = [];
-		$right = [];
-		$l = &$left;
-		$r = &$right;
-		for ($i = 0; $i <= ImmutableValue::MAX_DEPTH + 1; ++$i) {
-			$l['next'] = [];
-			$r['next'] = [];
-			$l = &$l['next'];
-			$r = &$r['next'];
-		}
-		unset($l, $r);
-
-		$this->expectException(ImmutableValueException::class);
-		$this->expectExceptionMessage('depth limit');
-		ValueComparison::equals($left, $right);
-	}
-
-	public function testEqualsThrowsOnSeparateCyclicArrays(): void
+	public function testEqualsReturnsFalseForCyclicArraysWithoutThrowing(): void
 	{
 		$left = [];
 		$left['self'] = &$left;
 		$right = [];
 		$right['self'] = &$right;
 
-		$this->expectException(ImmutableValueException::class);
-		$this->expectExceptionMessage('depth limit');
-		ValueComparison::equals($left, $right);
+		self::assertFalse(ValueComparison::equals($left, $right));
 	}
 }
 
@@ -178,12 +142,5 @@ final readonly class ComparisonTaggedMoney extends ComparisonMoney
 	public function getLabel(): string
 	{
 		return $this->label;
-	}
-}
-
-final class ComparisonMutableBox
-{
-	public function __construct(public int $value)
-	{
 	}
 }

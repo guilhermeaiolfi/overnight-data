@@ -8,10 +8,11 @@ use Closure;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
-use ON\Data\Query\Relation\KeyEncoder;
 use ON\Data\Query\Relation\Load;
+use ON\Data\Query\Relation\LoadBranch;
 use ON\Data\Query\Relation\LoadStrategy;
 use function ON\Data\Query\x;
+use ON\Data\Record\KeyTuple;
 use ON\Data\Record\RelationCoverage;
 
 final class MorphToLoader extends AbstractLoader
@@ -48,7 +49,7 @@ final class MorphToLoader extends AbstractLoader
 		$groups = [];
 		$fields = $branch->getSelection()->getDefinition()->getInnerKeys();
 		foreach ($branch->getOwners() as $owner) {
-			$reference = KeyEncoder::extractTuple($fields, $owner);
+			$reference = LoadBranch::extractKeyTuple($fields, $owner);
 			if ($reference === null || ($link = $branch->resolve($owner)) === null) {
 				continue;
 			}
@@ -57,7 +58,7 @@ final class MorphToLoader extends AbstractLoader
 			}
 			$id = serialize([spl_object_id($link->target), $link->keys->getPairs()]);
 			$groups[$id]['link'] = $link;
-			$key = KeyEncoder::encodeTuple($reference);
+			$key = KeyTuple::encode($reference);
 			$groups[$id]['references'][$key] = array_combine($fields, $reference);
 			$groups[$id]['owners'][$key][] = $owner;
 		}
@@ -73,11 +74,11 @@ final class MorphToLoader extends AbstractLoader
 				);
 				$rows = [];
 				foreach ($query->fetchTargetRows($right) as [$values, $row]) {
-					$tuple = KeyEncoder::extractTuple($right, $values);
+					$tuple = LoadBranch::extractKeyTuple($right, $values);
 					if ($tuple === null) {
 						throw new RelationLoaderException('Missing dynamic destination identity.');
 					}
-					$rows[] = [$link->target, $owners[KeyEncoder::encodeTuple($tuple)] ?? [], $values, $row];
+					$rows[] = [$link->target, $owners[KeyTuple::encode($tuple)] ?? [], $values, $row];
 				}
 				yield $rows;
 			}

@@ -344,23 +344,21 @@ final readonly class RepresentationAttacher
 		$collectionName = $source->getCollection()->getName();
 		if ($explicitRootKey !== null) {
 			// Check each alias independently so a missing or matching alias cannot hide a conflict.
+			$expected = $explicitRootKey->getValues();
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
-				if (! isset($visible[$path])) {
-					continue;
-				}
-				$conflict = $explicitRootKey->conflictingIdentityField([$field->getFieldName() => $visible[$path]]);
-				if ($conflict !== null) {
+				$fieldName = $field->getFieldName();
+				if (isset($visible[$path]) && array_key_exists($fieldName, $expected) && $visible[$path] !== $expected[$fieldName]) {
 					throw new InvalidArgumentException(sprintf(
 						"Conflicting identity on adopt('%s'): DTO path '%s' disagrees with explicit key field '%s'.",
 						$collectionName,
 						$path,
-						$conflict,
+						$fieldName,
 					));
 				}
 			}
 
-			return $explicitRootKey->getValues();
+			return $expected;
 		}
 
 		return $this->adoptedKey($source, $visible) ?? throw new RuntimeException(sprintf(

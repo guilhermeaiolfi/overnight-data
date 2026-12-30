@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Planning;
 
 use function array_key_exists;
+use function array_values;
 use function in_array;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\ORM\Support\ConditionValues;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Support\ReturningFields;
 use ON\Data\ORM\Support\WhereArguments;
@@ -22,7 +22,6 @@ use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
-use ON\Data\Support\ImmutableValue;
 use ON\Database\Query\Condition\ConditionInterface;
 use ON\Database\Query\Condition\ConditionList;
 use ON\Database\Query\Expression\ColumnExpr;
@@ -164,16 +163,12 @@ final class Command
 
 		if ($ownerConditions !== []) {
 			$cmd->assertWritableWhere($ownerConditions);
-			$isolated = [];
 			foreach ($ownerConditions as $condition) {
 				FieldRef::assertConditionBelongsTo($condition, $cmd->getCollection());
-				$isolated[] = ConditionValues::isolate($condition);
-			}
-			foreach ($isolated as $condition) {
 				$cmd->structuralAnchorConditions[] = $condition;
 				$cmd->mandatoryConditions[] = $condition;
 			}
-			$cmd->conditions->addAll($isolated, ConditionTag::CORRELATION);
+			$cmd->conditions->addAll(array_values($ownerConditions), ConditionTag::CORRELATION);
 		}
 
 		return $cmd;
@@ -215,19 +210,17 @@ final class Command
 		$tagSet = $parsed['tags'] ?? TagSet::of(ConditionTag::SCOPE);
 		$isPolicy = $tagSet->hasPrefix(ConditionTag::POLICY);
 
-		$isolated = [];
 		foreach ($conditions as $condition) {
 			FieldRef::assertConditionBelongsTo($condition, $this->getCollection());
-			$isolated[] = ConditionValues::isolate($condition);
 		}
 
 		if ($isPolicy) {
-			foreach ($isolated as $condition) {
+			foreach ($conditions as $condition) {
 				$this->mandatoryConditions[] = $condition;
 			}
 		}
 
-		$this->conditions->addAll($isolated, $tagSet);
+		$this->conditions->addAll($conditions, $tagSet);
 
 		return $this;
 	}
@@ -335,7 +328,7 @@ final class Command
 	public function requireSame(string $field, mixed $value): self
 	{
 		$this->assertMutable();
-		$this->agreements[] = [$field, $value instanceof ValueRef ? $value : ImmutableValue::isolate($value)];
+		$this->agreements[] = [$field, $value];
 
 		return $this;
 	}
@@ -476,7 +469,7 @@ final class Command
 		}
 
 		$this->captureAuthorizedValues();
-		[$this->frozenConditions] = ConditionValues::freezeList($this->conditions);
+		$this->frozenConditions = $this->conditions->cloneList();
 		$this->frozen = true;
 		$this->values->freeze();
 		$this->returning->freeze();

@@ -7,8 +7,6 @@ namespace ON\Data\Record;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
-use ON\Data\Support\Exception\ImmutableValueException;
-use ON\Data\Support\ImmutableValue;
 use ON\Data\Support\ValueComparison;
 
 /**
@@ -75,11 +73,6 @@ final readonly class SharedState
 		$changed = false;
 		$identity = $this->key?->getValues() ?? [];
 		foreach ($values as $field => $value) {
-			try {
-				$value = ImmutableValue::isolate($value);
-			} catch (ImmutableValueException $error) {
-				throw new ImmutableValueException("Cannot isolate field '{$collection->getName()}.{$field}': {$error->getMessage()}", 0, $error);
-			}
 			if (isset($identity[$field]) && $identity[$field] !== $value) {
 				throw new LogicException("Record already has a different confirmed Key on '{$collection->getName()}'.");
 			}

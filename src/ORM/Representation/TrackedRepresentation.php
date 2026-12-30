@@ -14,8 +14,6 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Support\Exception\ImmutableValueException;
-use ON\Data\Support\ImmutableValue;
 use RuntimeException;
 use function spl_object_id;
 
@@ -67,7 +65,7 @@ final class TrackedRepresentation
 
 		foreach ($schema->getFields(public: true) as $path => $field) {
 			if (isset($recordsBySourceKey[$field->getSourcePathKey()]) && array_key_exists($path, $properties)) {
-				$this->fieldBaseline[$path] = self::isolateField($properties[$path], $path);
+				$this->fieldBaseline[$path] = $properties[$path];
 			}
 		}
 		foreach ($schema->getComputedNodes() as $computed) {
@@ -75,7 +73,7 @@ final class TrackedRepresentation
 			if (! array_key_exists($path, $properties)) {
 				continue;
 			}
-			$entry = ['value' => self::isolateComputed($properties[$path], $path)];
+			$entry = ['value' => $properties[$path]];
 			if ($computed->isWritable()) {
 				$allConfirmed = true;
 				foreach ($computed->getOutputs() as $outputField) {
@@ -87,11 +85,7 @@ final class TrackedRepresentation
 					}
 				}
 				if (! $allConfirmed) {
-					// Capture each unconfirmed logical assignment before application code can edit it.
-					$entry['decomposed'] = array_map(
-						static fn (mixed $value) => self::isolateComputed($value, $path),
-						$computed->decompose($entry['value']),
-					);
+					$entry['decomposed'] = $computed->decompose($entry['value']);
 				}
 			}
 			$this->computedBaseline[$path] = $entry;
@@ -99,28 +93,8 @@ final class TrackedRepresentation
 		// Only keep defaults that can become writes. Other properties could retain entire object graphs.
 		foreach ($properties as $path => $value) {
 			if (is_string($path) && self::unselectedWritableField($schema, $path, $value) !== null) {
-				$this->unselectedBaseline[$path] = self::isolateField($value, $path);
+				$this->unselectedBaseline[$path] = $value;
 			}
-		}
-	}
-
-	/** @internal */
-	public static function isolateField(mixed $value, string $path): mixed
-	{
-		try {
-			return ImmutableValue::isolate($value);
-		} catch (ImmutableValueException $error) {
-			throw new ImmutableValueException("Cannot isolate field '{$path}': {$error->getMessage()}", 0, $error);
-		}
-	}
-
-	/** @internal */
-	public static function isolateComputed(mixed $value, string $path): mixed
-	{
-		try {
-			return ImmutableValue::isolate($value);
-		} catch (ImmutableValueException $error) {
-			throw new ImmutableValueException("Cannot isolate computed '{$path}': {$error->getMessage()}", 0, $error);
 		}
 	}
 

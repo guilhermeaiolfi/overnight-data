@@ -44,15 +44,13 @@ Records use definition fields, including renamed keys. With `field('itemId', 'in
 
 Use `getValue()` for a single field. The stored identity is the ordered field map. The physical column map is derived from the definition. Serialization, equality and hashing still use the collection name and typed field values. Sessions reject keys from another registry. The record store partitions all indexes and slice coverage by collection instance, even for collections with equal names. Record identities and SQL relation correlation share the same strict logical key normalization after driver value conversion, requiring integers or strings and distinguishing `16` from `'16'`.
 
-### Value ownership and immutability
+### Value comparison and immutability
 
-Managed records, projection baselines, frozen writes (`ChangeSet`, `Command`, `PendingBulkWrite`) and command outcomes require strictly immutable field values: scalars, `null`, `UnitEnum`, detached PHP arrays, exact `DateTimeImmutable` instances, or fully initialized `readonly` userland value objects whose descendants follow the same rule.
+Use immutable values (`DateTimeImmutable`, `readonly` value objects, scalars, enums, arrays) on managed records, projection baselines, and computed values.
 
-- Reassign properties to edit a field or value object; in-place object mutation is not tracked.
-- Mutable objects such as `DateTime`, `stdClass` (as a field value), closures, resources, internal stateful objects, and `readonly` objects holding PHP `&` references or uninitialized properties are rejected with `ImmutableValueException`.
-- Array PHP `&` references are detached at ingress so external mutations cannot corrupt records, indexes, frozen commands, or outcomes.
-- Value equality (`ValueComparison::equals()`) compares scalars strictly, `DateTimeImmutable` by exact instant and timezone, and arrays or `readonly` value objects recursively with strict types.
-- `Outcome::getRows()` returns isolated logical outcome rows (detached snapshots).
+- Reassign properties to edit a field or value object; in-place mutation of mutable objects is not tracked.
+- Value equality (`ValueComparison::equals()`) compares scalars strictly, `DateTimeInterface` by exact instant, timezone, and class, arrays and same-class userland objects recursively with strict types, and internal objects by identity.
+- `Outcome::getRows()` returns logical outcome rows.
 
 When adopting a DTO with an explicit key, every supplied non-null key component must agree with that key, including values supplied through projection aliases. Missing components can come from the explicit key. A conflict leaves the DTO untracked and does not populate the record store.
 

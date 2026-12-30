@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
-use DateTime;
 use DateTimeImmutable;
 use DateTimeZone;
 use InvalidArgumentException;
@@ -21,14 +20,12 @@ use ON\Data\Schema\Computed;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Support\Exception\ImmutableValueException;
 use ON\Database\Database;
 use PDO;
 use PDOStatement;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
-use SplObjectStorage;
 use stdClass;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -67,49 +64,7 @@ final class WritableComputedTest extends TestCase
 		self::assertSame(['currency' => 'America/Sao_Paulo'], $db->fetchOne('SELECT currency FROM invoices'));
 	}
 
-	public function testUnsupportedManagedValuesFailWithPathAndNoWrite(): void
-	{
-		[$db, $registry, $pdo] = $this->makeInvoicesDatabase();
-		$session = new Session($db, $registry);
-		$schema = new RepresentationSchema($registry->getCollection('invoices'), ['id', new ObjectSelection('card', new Total())]);
-		$cycle = new stdClass();
-		$cycle->self = $cycle;
-		$recursive = [];
-		$recursive[] = &$recursive;
-		$pdo->statements = [];
-		$number = 1;
-		$referenced = new readonly class (['number' => &$number]) {
-			public function __construct(public array $data)
-			{
-			}
-		};
-		foreach ([new DateTime(), new stdClass(), new InvoiceDto(), $referenced, new SplObjectStorage(), new class () extends SplObjectStorage {}, $cycle, $recursive] as $invalid) {
-			$dto = (object) ['id' => 1, 'card' => ['total' => $invalid]];
-
-			try {
-				$session->adopt($dto, $schema);
-				self::fail('Expected an unsupported baseline.');
-			} catch (ImmutableValueException $failure) {
-				self::assertStringContainsString('card.total', $failure->getMessage());
-				self::assertInstanceOf(ImmutableValueException::class, $failure->getPrevious());
-			}
-			self::assertNull($session->representations->getRecord($dto));
-		}
-		$dto = (object) ['id' => 1, 'card' => ['total' => new Money(1500, 'USD')]];
-		$session->adopt($dto, $schema);
-		$dto->card['total'] = new SplObjectStorage();
-
-		try {
-			$session->flush();
-			self::fail('Expected invalid value to fail before SQL.');
-		} catch (ImmutableValueException $failure) {
-			self::assertStringContainsString('card.total', $failure->getMessage());
-			self::assertInstanceOf(ImmutableValueException::class, $failure->getPrevious());
-		}
-		self::assertSame([], $pdo->statements);
-	}
-
-	public function testReadonlyInputWithImmutableDateSucceedsWhileMutableDateFailsWithPath(): void
+	public function testReadonlyInputWithImmutableDateSucceeds(): void
 	{
 		$defs = new Definitions();
 		$events = $defs->collection('events')->table('events')->primaryKey('id');
@@ -152,21 +107,6 @@ final class WritableComputedTest extends TestCase
 		$rep = $session->representations->getRepresentation($dto);
 		self::assertSame('2026-05-01', $rep->get('formatted'));
 		self::assertSame('2026-05-01', $rep->get('formatted'));
-
-		$mutable = new readonly class (new DateTime('2026-05-01T00:00:00+00:00')) {
-			public function __construct(public DateTime $at)
-			{
-			}
-		};
-		$other = (object) ['id' => 2];
-
-		try {
-			$session->load($event, ['id' => 2, 'schedule' => $mutable], $other, $schema);
-			self::fail('Expected mutable DateTime inside readonly input to fail.');
-		} catch (ImmutableValueException $failure) {
-			self::assertStringContainsString('events.schedule', $failure->getMessage());
-			self::assertInstanceOf(ImmutableValueException::class, $failure->getPrevious());
-		}
 	}
 
 	public function testAdoptionTracksReassignmentOfNestedReadonlyValues(): void

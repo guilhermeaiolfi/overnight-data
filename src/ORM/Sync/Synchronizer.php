@@ -412,7 +412,7 @@ final class Synchronizer
 				if (! array_key_exists($path, $props)) {
 					continue;
 				}
-				$currentValue = TrackedRepresentation::isolateField($props[$path], $path);
+				$currentValue = $props[$path];
 				if ($indexRoot) {
 					$column = $field->getFieldName();
 					if (! array_key_exists($column, $observedRoot) || ! ValueComparison::equals($observedRoot[$column], $currentValue)) {
@@ -446,7 +446,7 @@ final class Synchronizer
 				continue;
 			}
 			$observedComputed[$path] = true;
-			$captured[$path] = TrackedRepresentation::isolateComputed($props[$path], $path);
+			$captured[$path] = $props[$path];
 			++$observedCount;
 
 			if (! $computed->isWritable()) {
@@ -460,7 +460,6 @@ final class Synchronizer
 			$assignments = $computed->decompose($captured[$path]);
 			$baselineDecomposed = $baselineEntry['decomposed'] ?? null;
 			foreach ($assignments as $outputKey => $assignedValue) {
-				$assignedValue = TrackedRepresentation::isolateComputed($assignedValue, $path);
 				$outputField = $computed->getOutputs()[$outputKey];
 				$targetRec = $tracked->getRecordForSourceKey($outputField->getSourcePathKey());
 				if ($targetRec === null) {
@@ -515,7 +514,6 @@ final class Synchronizer
 			if (! is_string($path) || TrackedRepresentation::unselectedWritableField($tracked->schema, $path, $currentValue) === null) {
 				continue;
 			}
-			$currentValue = TrackedRepresentation::isolateField($currentValue, $path);
 			if (array_key_exists($path, $tracked->unselectedBaseline)
 				&& ValueComparison::equals($currentValue, $tracked->unselectedBaseline[$path])) {
 				continue;
@@ -1379,19 +1377,19 @@ final class Synchronizer
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
 				if (array_key_exists($path, $props)) {
-					$observed[$path] = TrackedRepresentation::isolateField($props[$path], $path);
+					$observed[$path] = $props[$path];
 				}
 			}
 		}
 		foreach ($schema->getComputedNodes() as $computed) {
 			$path = $computed->getPath();
 			if (array_key_exists($path, $props)) {
-				$observed[$path] = TrackedRepresentation::isolateComputed($props[$path], $path);
+				$observed[$path] = $props[$path];
 			}
 		}
 		foreach ($props as $path => $value) {
 			if (is_string($path) && ! array_key_exists($path, $observed) && TrackedRepresentation::unselectedWritableField($schema, $path, $value) !== null) {
-				$observed[$path] = TrackedRepresentation::isolateField($value, $path);
+				$observed[$path] = $value;
 			}
 		}
 		$this->activeObservations->recordScalars($dto, $observed);

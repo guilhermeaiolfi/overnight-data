@@ -9,7 +9,6 @@ use LogicException;
 use ON\Data\Key;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use ON\Data\Support\ImmutableValue;
 use function sprintf;
 use UnexpectedValueException;
 
@@ -57,7 +56,7 @@ final readonly class Outcome
 				$effectiveCount,
 			));
 		}
-		$this->rows = array_map(ImmutableValue::isolateArray(...), $rows);
+		$this->rows = $rows;
 	}
 
 	/** @return list<array<string, mixed>> */

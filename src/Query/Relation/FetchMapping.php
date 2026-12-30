@@ -539,7 +539,7 @@ final class FetchMapping
 				}
 				$row[$name] = $sqlRow[$alias];
 			}
-			if (KeyEncoder::extractTuple($collection->getPrimaryKey(), $row) !== null) {
+			if (LoadBranch::extractKeyTuple($collection->getPrimaryKey(), $row) !== null) {
 				$branch->ingest($collection, $row);
 			}
 		}

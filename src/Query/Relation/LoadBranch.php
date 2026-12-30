@@ -11,6 +11,7 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\SelectQuery;
+use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
@@ -317,6 +318,48 @@ abstract class LoadBranch
 	}
 
 	/**
+	 * Extract ordered scalar values for $fields from $source. Returns null if any key field is null.
+	 *
+	 * @internal
+	 * @param list<string> $fields
+	 * @param Record|array<string, mixed> $source
+	 * @return list<scalar>|null
+	 */
+	public static function extractKeyTuple(array $fields, Record|array $source): ?array
+	{
+		$values = [];
+		$hasNull = false;
+
+		foreach ($fields as $field) {
+			if ($source instanceof Record) {
+				if (! $source->has($field)) {
+					throw LoadRuntimeException::missingRecordField($field);
+				}
+				$value = $source->get($field);
+			} else {
+				if (! array_key_exists($field, $source)) {
+					throw LoadRuntimeException::missingRecordField($field);
+				}
+				$value = $source[$field];
+			}
+
+			if ($value === null) {
+				$hasNull = true;
+
+				continue;
+			}
+
+			if (! is_scalar($value)) {
+				throw LoadRuntimeException::nonScalarKeyValue($field, $value);
+			}
+
+			$values[] = $value;
+		}
+
+		return $hasNull ? null : $values;
+	}
+
+	/**
 	 * Distinct non-null key tuples across all records currently loaded on this branch.
 	 *
 	 * @param list<string> $fields
@@ -331,13 +374,13 @@ abstract class LoadBranch
 		$distinct = [];
 
 		foreach ($this->records as $record) {
-			$tuple = KeyEncoder::extractTuple($fields, $record);
+			$tuple = self::extractKeyTuple($fields, $record);
 
 			if ($tuple === null) {
 				continue;
 			}
 
-			$distinct[KeyEncoder::encodeTuple($tuple)] = array_combine($fields, $tuple);
+			$distinct[KeyTuple::encode($tuple)] = array_combine($fields, $tuple);
 		}
 
 		return array_values($distinct);
@@ -352,26 +395,26 @@ abstract class LoadBranch
 	 */
 	public function findRecordsByKey(array $fields, array $values): array
 	{
-		$indexKey = implode("\0", $fields);
+		$indexKey = KeyTuple::encodeSpec($fields);
 		$indexedCount = $this->recordIndexCounts[$indexKey] ?? 0;
 		$total = count($this->records);
 
 		if ($indexedCount < $total) {
 			for ($i = $indexedCount; $i < $total; ++$i) {
 				$record = $this->records[$i];
-				$tuple = KeyEncoder::extractTuple($fields, $record);
+				$tuple = self::extractKeyTuple($fields, $record);
 
 				if ($tuple === null) {
 					continue;
 				}
 
-				$this->recordIndexes[$indexKey][KeyEncoder::encodeTuple($tuple)][] = $record;
+				$this->recordIndexes[$indexKey][KeyTuple::encode($tuple)][] = $record;
 			}
 
 			$this->recordIndexCounts[$indexKey] = $total;
 		}
 
-		return $this->recordIndexes[$indexKey][KeyEncoder::encodeTuple($values)] ?? [];
+		return $this->recordIndexes[$indexKey][KeyTuple::encode($values)] ?? [];
 	}
 
 	public function getChild(string $name): RelationLoadBranch

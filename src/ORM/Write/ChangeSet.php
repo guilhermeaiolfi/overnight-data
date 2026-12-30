@@ -4,24 +4,20 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Write;
 
-use function array_map;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use ON\Data\ORM\Support\ConditionValues;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Support\ReturningFields;
 use ON\Data\ORM\Support\WhereArguments;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Record\Record;
-use ON\Data\Support\ImmutableValue;
 use ON\Database\Query\Condition\ConditionInterface;
 use ON\Database\Query\Condition\ConditionList;
 use ON\Database\Query\Expression\ColumnExpr;
 use ON\Database\Query\Tag\TagSet;
-use function spl_object_id;
 use UnitEnum;
 
 /**
@@ -158,26 +154,19 @@ final class ChangeSet
 		return $this->addExplicitConditions($parsed['conditions'], $parsed['tags'] ?? TagSet::of(ConditionTag::USER));
 	}
 
-	/**
-	 * @internal Preserve metadata from a captured filter while validating the write target.
-	 * @param list<ConditionInterface> $conditions
-	 * @param array<string, mixed> $meta
-	 */
+	/** @internal Preserve metadata from a captured filter while validating the write target. */
 	public function addExplicitConditions(array $conditions, TagSet $tags, array $meta = []): self
 	{
 		$this->assertMutable();
 		if ($this->operation === ChangeOperation::Create) {
 			throw new InvalidArgumentException('ChangeSet::create() cannot carry WHERE conditions.');
 		}
-		$isolated = [];
 		foreach ($conditions as $condition) {
 			FieldRef::assertConditionBelongsTo($condition, $this->getCollection());
-			$isolated[] = ConditionValues::isolate($condition);
 		}
-		$isolatedMeta = ImmutableValue::isolateArray($meta);
-		foreach ($isolated as $condition) {
+		foreach ($conditions as $condition) {
 			$this->explicitUserConditions[] = $condition;
-			$this->conditions->add($condition, $tags, $isolatedMeta);
+			$this->conditions->add($condition, $tags, $meta);
 		}
 
 		return $this;
@@ -290,11 +279,7 @@ final class ChangeSet
 			FieldRef::assertConditionBelongsTo($condition, $this->getCollection());
 		}
 
-		[$this->frozenConditions, $remapped] = ConditionValues::freezeList($this->conditions);
-		$this->explicitUserConditions = array_map(
-			static fn (ConditionInterface $condition): ConditionInterface => $remapped[spl_object_id($condition)] ?? $condition,
-			$this->explicitUserConditions,
-		);
+		$this->frozenConditions = $this->conditions->cloneList();
 		$this->frozen = true;
 		$this->values->freeze();
 		$this->returning->freeze();

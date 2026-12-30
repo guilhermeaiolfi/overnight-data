@@ -29,7 +29,14 @@ final class KeyTupleTest extends TestCase
 	public function testEncodeDistinguishesIntFromStringAndDelimiters(): void
 	{
 		self::assertNotSame(KeyTuple::encode([1]), KeyTuple::encode(['1']));
+		self::assertNotSame(KeyTuple::encode([16]), KeyTuple::encode(['16']));
+		self::assertNotSame(KeyTuple::encodeValue('42'), KeyTuple::encodeValue('042'));
+		self::assertNotSame(KeyTuple::encodeValue(true), KeyTuple::encodeValue(1));
+		self::assertNotSame(KeyTuple::encodeValue(false), KeyTuple::encodeValue(0));
+		self::assertNotSame(KeyTuple::encodeValue(1.5), KeyTuple::encodeValue('1.5'));
 		self::assertNotSame(KeyTuple::encode(['a|b', 'c']), KeyTuple::encode(['a', 'b|c']));
+		self::assertNotSame(KeyTuple::encode(['a;b', 'c']), KeyTuple::encode(['a', 'b;c']));
 		self::assertSame(KeyTuple::encode([10, 'abc']), KeyTuple::encode([10, 'abc']));
+		self::assertSame(KeyTuple::encode([true, 1.5, 10, 'abc']), KeyTuple::encode([true, 1.5, 10, 'abc']));
 	}
 }

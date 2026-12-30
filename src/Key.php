@@ -10,7 +10,6 @@ use JsonSerializable;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Exception\CompositeKeyException;
 use ON\Data\Definition\Exception\InvalidPrimaryKeyException;
-use ON\Data\Support\ValueComparison;
 use ON\Database\Query\Condition\ConditionList;
 use ON\Database\Query\Expr;
 use Stringable;
@@ -109,24 +108,6 @@ final readonly class Key implements Stringable, JsonSerializable
 	{
 		return $this->collection->getName() === $other->collection->getName()
 			&& $this->values === $other->values;
-	}
-
-	/**
-	 * Returns the first primary-key field whose readable value disagrees with this key.
-	 *
-	 * Missing or null readable values are ignored (identity may be supplied separately).
-	 *
-	 * @param array<string, mixed> $readableValues
-	 */
-	public function conflictingIdentityField(array $readableValues): ?string
-	{
-		foreach ($this->values as $fieldName => $identityValue) {
-			if (isset($readableValues[$fieldName]) && ! ValueComparison::equals($readableValues[$fieldName], $identityValue)) {
-				return $fieldName;
-			}
-		}
-
-		return null;
 	}
 
 	/**

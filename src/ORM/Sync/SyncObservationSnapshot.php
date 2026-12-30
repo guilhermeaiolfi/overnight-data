@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Sync;
 
 use function array_key_exists;
+use function array_values;
 use function is_array;
 use LogicException;
 use ON\Data\Record\Record;
@@ -71,15 +72,8 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 	public function recordRelation(object $dto, string $relationPath, mixed $value): void
 	{
 		$this->assertOpen();
-		if (is_array($value)) {
-			$detached = [];
-			foreach ($value as $item) {
-				$detached[] = $item;
-			}
-			$value = $detached;
-		}
 		$this->relations[$dto] ??= [];
-		$this->relations[$dto][$relationPath] = $value;
+		$this->relations[$dto][$relationPath] = is_array($value) ? array_values($value) : $value;
 	}
 
 	/** @var array<int, array<string, list<Record>>> */
@@ -89,11 +83,7 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 	public function recordReplacement(Record $owner, string $relation, array $targets): void
 	{
 		$this->assertOpen();
-		$detached = [];
-		foreach ($targets as $target) {
-			$detached[] = $target;
-		}
-		$this->replacements[spl_object_id($owner)][$relation] = $detached;
+		$this->replacements[spl_object_id($owner)][$relation] = $targets;
 	}
 
 	/** @return list<Record>|null */

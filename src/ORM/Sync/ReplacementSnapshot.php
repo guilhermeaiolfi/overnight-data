@@ -60,12 +60,8 @@ final class ReplacementSnapshot
 		foreach ($paths ?: [$relation] as $path) {
 			$items = $props[$path] ?? [];
 			if (is_array($items)) {
-				$detached = [];
-				foreach ($items as $item) {
-					$detached[] = $item;
-				}
 				$this->members[$dto] ??= [];
-				$this->members[$dto][$path] = $detached;
+				$this->members[$dto][$path] = array_values($items);
 			}
 		}
 	}

@@ -17,6 +17,7 @@ use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
+use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\DeferredRelationNode;
@@ -416,12 +417,12 @@ final class RelationLoadBranch extends LoadBranch
 			return $this->link;
 		}
 		$fields = $role->getResolverFields();
-		$tuple = KeyEncoder::extractTuple($fields, $owner);
+		$tuple = self::extractKeyTuple($fields, $owner);
 		if ($tuple === null) {
 			return null;
 		}
 
-		return $this->resolved[serialize($tuple)] ??= $this->selection->getRelationPath()->resolveStep($this->step, array_combine($fields, $tuple));
+		return $this->resolved[KeyTuple::encode($tuple)] ??= $this->selection->getRelationPath()->resolveStep($this->step, array_combine($fields, $tuple));
 	}
 
 	/** An indexed lookup proves the pairing. Explicit bindings must prove it separately. */
@@ -450,7 +451,7 @@ final class RelationLoadBranch extends LoadBranch
 		}
 
 		$keys = $this->getKeys();
-		$tuple = KeyEncoder::extractTuple($keys->getRightFields(), $target);
+		$tuple = self::extractKeyTuple($keys->getRightFields(), $target);
 		if ($tuple === null) {
 			return;
 		}
@@ -484,7 +485,7 @@ final class RelationLoadBranch extends LoadBranch
 	private function placeRecord(CollectionInterface $collection, array $fields, ?array $projection = null): ?Record
 	{
 		$record = $this->ingest($collection, $fields);
-		if ($collection->hasPrimaryKey() && KeyEncoder::extractTuple($collection->getPrimaryKey(), $record) === null) {
+		if ($collection->hasPrimaryKey() && self::extractKeyTuple($collection->getPrimaryKey(), $record) === null) {
 			return null;
 		}
 		$this->placements[spl_object_id($record)] = true;
@@ -531,9 +532,9 @@ final class RelationLoadBranch extends LoadBranch
 
 	private function assertMatch(RelationKeyPairing $keys, Record $owner, Record $target): void
 	{
-		$a = KeyEncoder::extractTuple($keys->getLeftFields(), $owner);
-		$b = KeyEncoder::extractTuple($keys->getRightFields(), $target);
-		if ($a === null || $b === null || KeyEncoder::encodeTuple($a) !== KeyEncoder::encodeTuple($b)) {
+		$a = self::extractKeyTuple($keys->getLeftFields(), $owner);
+		$b = self::extractKeyTuple($keys->getRightFields(), $target);
+		if ($a === null || $b === null || KeyTuple::encode($a) !== KeyTuple::encode($b)) {
 			throw new RelationLoaderException("Mismatched link for '{$this->selection->getName()}'.");
 		}
 	}
