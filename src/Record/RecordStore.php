@@ -6,6 +6,8 @@ namespace ON\Data\Record;
 
 use function array_diff;
 use function array_key_last;
+use function array_keys;
+use function array_pop;
 use function array_values;
 use Closure;
 use function count;
@@ -32,56 +34,20 @@ use WeakMap;
  */
 final class RecordStore implements RecordIndexInterface
 {
-	/** @var array<int, CollectionInterface> Keep indexed collections alive even for empty slices. */
-	private array $collections = [];
-
-	/** @var array<int, array<string, Record>> collectionId => hash => Record */
-	private array $records = [];
-
-	/** @var array<int, array<string, array<string, Key>>> collectionId => uniqueSpec => encodedTuple => Key */
-	private array $uniqueIndexes = [];
-
-	/** @var array<int, array<string, list<string>>> collectionId => indexSpec => fields (maintained and complete) */
-	private array $declaredIndexes = [];
-
-	/** @var array<int, true> Collections whose declared metadata indexes have been seeded. */
-	private array $seededIndexes = [];
-
-	/** @var array<int, array<string, array<string, array<int, Key>>>> collectionId => indexSpec => encodedTuple => position => Key */
-	private array $secondaryIndexes = [];
-
-	/** @var array<int, array<string, array<string, true>>> Slices with out-of-order insertions. */
-	private array $unorderedSlices = [];
-
-	private int $nextPosition = 0;
-
-	/** @var array<int, array<string, array<string, RelationCoverage>>> collectionId => indexSpec => encodedTuple => coverage */
-	private array $sliceCoverage = [];
-
-	/** @var array<string, int> Positions survive changes to indexed tuples. */
-	private array $positions = [];
-
-	/** @var array<string, array<string, string>> Reverse indexes for removing a record's previous tuples. */
-	private array $uniqueKeysByRow = [];
-
-	/** @var array<string, array<string, string>> */
-	private array $secondaryKeysByRow = [];
-
-	private ?RecordStoreJournal $journal = null;
-
+	private StoreState $state;
 	private bool $locked = false;
 
-	/** @var WeakMap<Key, true> Confirmed deletion follows retained versions, without retaining rows. */
-	private WeakMap $deleted;
+	/** @var list<array<int, array{state: WeakMap<object, array<string, mixed>>, rollback: Closure}>> */
+	private array $savepoints = [];
 
 	public function __construct()
 	{
-		$this->deleted = new WeakMap();
+		$this->state = new StoreState();
 	}
 
 	public function find(Key $key): ?Record
 	{
-		return $this->records[spl_object_id($key->getCollection())][$key->getHash()] ?? null;
+		return $this->state->records[spl_object_id($key->getCollection())][$key->getHash()] ?? null;
 	}
 
 	/** Resolve retained observations for live operations. Eviction is not deletion. */
@@ -91,7 +57,7 @@ final class RecordStore implements RecordIndexInterface
 		if ($key === null || $record->isDeleted()) {
 			return $record;
 		}
-		if (isset($this->deleted[$key])) {
+		if (isset($this->state->deleted[$key])) {
 			return $record->asDeleted();
 		}
 
@@ -120,25 +86,25 @@ final class RecordStore implements RecordIndexInterface
 	public function readRecords(CollectionInterface $collection, ?RecordSlice $slice, bool $ordered): array
 	{
 		if ($slice === null) {
-			return $this->records[spl_object_id($collection)] ?? [];
+			return $this->state->records[spl_object_id($collection)] ?? [];
 		}
 
 		$spec = $slice->getSpec();
 		$encoded = $slice->getEncodedValues();
 		if (self::isDeclaredUniqueKey($collection, $spec)) {
-			$hit = $this->uniqueIndexes[spl_object_id($collection)][$spec][$encoded] ?? null;
+			$hit = $this->state->uniqueIndexes[spl_object_id($collection)][$spec][$encoded] ?? null;
 
 			return $hit === null ? [] : [$this->find($hit)];
 		}
 
 		$this->ensureIndex($collection, $slice->getFields());
 		$id = $this->collectionId($collection);
-		if ($ordered && isset($this->unorderedSlices[$id][$spec][$encoded])) {
-			ksort($this->secondaryIndexes[$id][$spec][$encoded], SORT_NUMERIC);
-			unset($this->unorderedSlices[$id][$spec][$encoded]);
+		if ($ordered && isset($this->state->unorderedSlices[$id][$spec][$encoded])) {
+			ksort($this->state->secondaryIndexes[$id][$spec][$encoded], SORT_NUMERIC);
+			unset($this->state->unorderedSlices[$id][$spec][$encoded]);
 		}
 
-		return array_map($this->find(...), $this->secondaryIndexes[$id][$spec][$encoded] ?? []);
+		return array_map($this->find(...), $this->state->secondaryIndexes[$id][$spec][$encoded] ?? []);
 	}
 
 	/**
@@ -149,7 +115,7 @@ final class RecordStore implements RecordIndexInterface
 		if ($this->locked) {
 			throw new LogicException('RecordStore is already locked.');
 		}
-		if ($this->journal !== null) {
+		if ($this->inAtomic()) {
 			throw new LogicException('Cannot lock RecordStore during an atomic operation.');
 		}
 		$this->locked = true;
@@ -174,25 +140,68 @@ final class RecordStore implements RecordIndexInterface
 
 	public function inAtomic(): bool
 	{
-		return $this->journal !== null;
+		return $this->savepoints !== [];
 	}
 
 	/**
-	 * @internal Access the active atomic savepoint participant, or null outside atomic().
+	 * @internal Execute against an isolated store. Return only after the database
+	 * confirms commit. An exception discards the fork, including its indexes.
 	 *
-	 * @template T of object
-	 * @param Closure(): T $create
-	 * @param Closure(T, T): void $absorb
-	 * @param Closure(T): void $rollback
-	 * @return T|null
+	 * @template T
+	 * @param Closure(self): T $operation
+	 * @return T
 	 */
-	public function savepoint(string $key, Closure $create, Closure $absorb, Closure $rollback): ?object
+	public function transaction(Closure $operation): mixed
 	{
-		return $this->journal?->participant($key, $create, $absorb, $rollback);
+		$this->lock();
+
+		try {
+			$working = $this->fork();
+			$result = $operation($working);
+			$this->commit($working);
+
+			return $result;
+		} finally {
+			$this->unlock();
+		}
+	}
+
+	private function __clone()
+	{
+		$this->state = clone $this->state;
+	}
+
+	private function fork(): self
+	{
+		$working = clone $this;
+		$working->locked = false;
+
+		return $working;
+	}
+
+	private function commit(self $working): void
+	{
+		// Transfer ownership without leaving a second mutable handle to the committed state.
+		[$this->state, $working->state] = [$working->state, $this->state];
 	}
 
 	/**
-	 * Roll back store mutations in place, including changes made by successful nested scopes.
+	 * @internal External attachments record their first change in each enclosing read.
+	 * @param Closure(WeakMap<object, array<string, mixed>>): void $rollback
+	 * @return iterable<WeakMap<object, array<string, mixed>>>
+	 */
+	public function getSavepoints(object $participant, Closure $rollback): iterable
+	{
+		$id = spl_object_id($participant);
+		foreach (array_keys($this->savepoints) as $depth) {
+			$this->savepoints[$depth][$id] ??= ['state' => new WeakMap(), 'rollback' => $rollback];
+			yield $this->savepoints[$depth][$id]['state'];
+		}
+	}
+
+	/**
+	 * Batch reads use the same store handle throughout materialization.
+	 * A failed scope restores the previous state in one assignment.
 	 *
 	 * @template T
 	 * @param Closure(): T $operation
@@ -201,49 +210,28 @@ final class RecordStore implements RecordIndexInterface
 	public function atomic(Closure $operation): mixed
 	{
 		$this->assertUnlocked('Cannot start an atomic operation while RecordStore is locked.');
-		$parent = $this->journal;
-		$collections = $this->collections;
-		$indexes = $this->declaredIndexes;
-		$seeded = $this->seededIndexes;
-		$scope = $this->journal = new RecordStoreJournal();
+		$previous = $this->state;
+		$this->state = clone $previous;
+		$this->savepoints[] = [];
 
 		try {
-			$result = $operation();
-			$parent?->absorb($scope);
-
-			return $result;
+			return $operation();
 		} catch (Throwable $error) {
-			$scope->rollback();
-			$this->collections = $collections;
-			$this->declaredIndexes = $indexes;
-			$this->seededIndexes = $seeded;
-			$this->rebuildIndexes();
+			$this->state = $previous;
+			foreach ($this->savepoints[array_key_last($this->savepoints)] as $entry) {
+				($entry['rollback'])($entry['state']);
+			}
 
 			throw $error;
 		} finally {
-			$this->journal = $parent;
-		}
-	}
-
-	/** Rebuild only on rollback so successful reads never copy the full index maps. */
-	private function rebuildIndexes(): void
-	{
-		$this->uniqueIndexes = [];
-		$this->secondaryIndexes = [];
-		$this->unorderedSlices = [];
-		$this->positions = $this->uniqueKeysByRow = $this->secondaryKeysByRow = [];
-		$this->nextPosition = 0;
-		foreach ($this->records as $rows) {
-			foreach ($rows as $record) {
-				$this->index($record);
-			}
+			array_pop($this->savepoints);
 		}
 	}
 
 	private function collectionId(CollectionInterface $collection): int
 	{
 		$id = spl_object_id($collection);
-		$this->collections[$id] ??= $collection;
+		$this->state->collections[$id] ??= $collection;
 
 		return $id;
 	}
@@ -251,7 +239,7 @@ final class RecordStore implements RecordIndexInterface
 	/** @internal */
 	public function contains(Record $record): bool
 	{
-		return ($key = $record->getKey()) !== null && $this->find($key) !== null && ! $record->isDeleted() && ! isset($this->deleted[$key]);
+		return ($key = $record->getKey()) !== null && $this->find($key) !== null && ! $record->isDeleted() && ! isset($this->state->deleted[$key]);
 	}
 
 	/**
@@ -264,7 +252,7 @@ final class RecordStore implements RecordIndexInterface
 		$this->assertUnlocked();
 		$seen = [];
 		foreach ($members as $member) {
-			$seen[$member->getIdentityHash()] = true;
+			$seen[$member->getIdentity()] = true;
 		}
 		foreach ($slices as $entry) {
 			$slice = $entry['slice'];
@@ -275,7 +263,7 @@ final class RecordStore implements RecordIndexInterface
 			$fields = $slice->getFields();
 			if ($coverage === RelationCoverage::Full) {
 				foreach ($this->query($slice) as $record) {
-					if (isset($seen[$record->getIdentityHash()])) {
+					if (isset($seen[$record->getIdentity()])) {
 						continue;
 					}
 					// The old tuple left this slice. Do not infer DELETE.
@@ -306,30 +294,25 @@ final class RecordStore implements RecordIndexInterface
 	}
 
 	/**
-	 * @internal During flush, ingest permits only an existing, unchanged row.
-	 * @param array<string, mixed> $fields
-	 * @param Closure(Record): mixed $attach
-	 */
-	public function ingestAndAttach(CollectionInterface $collection, array $fields, Closure $attach): Record
-	{
-		$operation = function () use ($collection, $fields, $attach): Record {
-			$record = $this->ingest($collection, $fields);
-			$attach($record);
-
-			return $record;
-		};
-
-		return $this->locked ? $operation() : $this->atomic($operation);
-	}
-
-	/**
-	 * Ingest a confirmed row (from a read or post-commit publication).
+	 * Ingest a confirmed row (from a read or write result).
 	 * Resolve an existing row by any complete unique tuple. A new row enters the store only with a primary key.
 	 * Preserves omitted fields (absent !== null).
 	 *
 	 * @param array<string, mixed> $confirmedFields
 	 */
 	public function ingest(CollectionInterface $collection, array $confirmedFields, ?Record $targetRecord = null): Record
+	{
+		$record = $this->prepare($collection, $confirmedFields, $targetRecord);
+		$this->install($record);
+
+		return $record;
+	}
+
+	/**
+	 * @internal Resolve one observation before preparing its attachment.
+	 * @param array<string, mixed> $confirmedFields
+	 */
+	public function prepare(CollectionInterface $collection, array $confirmedFields, ?Record $targetRecord = null): Record
 	{
 		if ($targetRecord !== null && $targetRecord->collection !== $collection) {
 			throw new LogicException('Target record belongs to another collection.');
@@ -359,17 +342,25 @@ final class RecordStore implements RecordIndexInterface
 			return $record;
 		}
 
-		if ($target !== null && $matched !== null && ! $target->sameRow($matched)) {
+		if ($target !== null && $matched !== null && $target->getIdentity() !== $matched->getIdentity()) {
 			throw new RuntimeException("Identity collision on '{$collection->getName()}': confirmed row matches a different managed Record.");
 		}
 
-		$previous = $matched ?? $target;
-		$record = $previous?->withValues($confirmedFields) ?? new Record($collection, initialFields: $confirmedFields);
-		if ($record->hasKey() && ($previous !== $record || ! $this->contains($record))) {
-			$this->index($record);
-		}
+		return ($matched ?? $target)?->withValues($confirmedFields) ?? new Record($collection, initialFields: $confirmedFields);
+	}
 
-		return $record;
+	/** @internal Install a prepared version after attachment validation. */
+	public function install(Record $record): void
+	{
+		$key = $record->getKey();
+		if ($key === null || $this->find($key) === $record) {
+			return;
+		}
+		$this->assertUnlocked();
+		if ($record->isDeleted() || isset($this->state->deleted[$key])) {
+			throw new LogicException('Cannot install a deleted Record.');
+		}
+		$this->index($record);
 	}
 
 	/**
@@ -394,34 +385,25 @@ final class RecordStore implements RecordIndexInterface
 		$record = $this->getCurrent($record);
 		$key = $record->getKey();
 		if ($key !== null && ! $record->isDeleted()) {
-			$this->journal?->remember('delete:' . spl_object_id($key), function () use ($key): void {
-				unset($this->deleted[$key]);
-			});
-			$this->deleted[$key] = true;
+			$this->state->deleted[$key] = true;
 			$this->detach($record, downgradeFullSlices: false);
 		}
 	}
 
 	private function detach(Record $record, bool $downgradeFullSlices): void
 	{
-		$row = $record->getIdentityHash();
+		$row = $record->getKey()->getHash();
 		$collectionId = $this->collectionId($record->collection);
 		if ($downgradeFullSlices) {
-			foreach ($this->secondaryKeysByRow[$row] ?? [] as $spec => $encoded) {
-				if (($this->sliceCoverage[$collectionId][$spec][$encoded] ?? null) === RelationCoverage::Full) {
+			foreach ($this->state->secondaryKeysByRow[$collectionId][$row] ?? [] as $spec => $encoded) {
+				if (($this->state->sliceCoverage[$collectionId][$spec][$encoded] ?? null) === RelationCoverage::Full) {
 					$this->setCoverage($collectionId, $spec, $encoded, RelationCoverage::Unknown);
 				}
 			}
 		}
 
-		if ($this->journal !== null) {
-			$rows = $this->records[$collectionId] ?? [];
-			$this->journal->remember("order:$collectionId", function () use ($rows, $collectionId): void {
-				$this->records[$collectionId] = $rows;
-			});
-		}
-		$this->deindex($record);
-		unset($this->records[$collectionId][$record->getKey()->getHash()]);
+		$this->deindex($record, $row);
+		unset($this->state->records[$collectionId][$row]);
 	}
 
 	public function followPath(Record $owner, array $links): array
@@ -439,7 +421,7 @@ final class RecordStore implements RecordIndexInterface
 					$result['coverage'] = RelationCoverage::Partial;
 				}
 				foreach ($next['members'] as $member) {
-					$members[$member->getIdentityHash()] = $member;
+					$members[$member->getIdentity()] = $member;
 				}
 			}
 			$result['members'] = array_values($members);
@@ -477,7 +459,7 @@ final class RecordStore implements RecordIndexInterface
 
 		$slice = new RecordSlice($link->target, $right, $tuple);
 		if ($link->referenceSide === ReferenceSide::SOURCE && $link->cardinality->isSingle() && self::isDeclaredUniqueKey($link->target, $slice->getSpec())) {
-			$target = $this->uniqueIndexes[$this->collectionId($link->target)][$slice->getSpec()][$slice->getEncodedValues()] ?? null;
+			$target = $this->state->uniqueIndexes[$this->collectionId($link->target)][$slice->getSpec()][$slice->getEncodedValues()] ?? null;
 
 			return $target === null
 				? ['members' => [], 'coverage' => RelationCoverage::Partial]
@@ -506,22 +488,14 @@ final class RecordStore implements RecordIndexInterface
 
 	private function setCoverage(int $id, string $spec, string $tuple, RelationCoverage $coverage): void
 	{
-		$previous = $this->sliceCoverage[$id][$spec][$tuple] ?? RelationCoverage::Unknown;
+		$previous = $this->state->sliceCoverage[$id][$spec][$tuple] ?? RelationCoverage::Unknown;
 		if ($previous === $coverage) {
 			return;
 		}
-		$this->journal?->remember("slice:$id:" . strlen($spec) . ":$spec$tuple", function () use ($id, $spec, $tuple, $previous): void {
-			$this->writeCoverage($id, $spec, $tuple, $previous);
-		});
-		$this->writeCoverage($id, $spec, $tuple, $coverage);
-	}
-
-	private function writeCoverage(int $id, string $spec, string $tuple, RelationCoverage $coverage): void
-	{
 		if ($coverage === RelationCoverage::Unknown) {
-			unset($this->sliceCoverage[$id][$spec][$tuple]);
+			unset($this->state->sliceCoverage[$id][$spec][$tuple]);
 		} else {
-			$this->sliceCoverage[$id][$spec][$tuple] = $coverage;
+			$this->state->sliceCoverage[$id][$spec][$tuple] = $coverage;
 		}
 	}
 
@@ -533,12 +507,12 @@ final class RecordStore implements RecordIndexInterface
 		$encoded = $slice->getEncodedValues();
 		$collectionId = $this->collectionId($collection);
 
-		$explicit = $this->sliceCoverage[$collectionId][$spec][$encoded] ?? null;
+		$explicit = $this->state->sliceCoverage[$collectionId][$spec][$encoded] ?? null;
 		if ($explicit === RelationCoverage::Full || $explicit === RelationCoverage::Partial) {
 			return $explicit;
 		}
 
-		if (($this->secondaryIndexes[$collectionId][$spec][$encoded] ?? []) !== []) {
+		if (($this->state->secondaryIndexes[$collectionId][$spec][$encoded] ?? []) !== []) {
 			return RelationCoverage::Partial;
 		}
 
@@ -550,7 +524,7 @@ final class RecordStore implements RecordIndexInterface
 	 */
 	public function getIndexedFields(CollectionInterface $collection): array
 	{
-		return array_values($this->declaredIndexes[$this->collectionId($collection)] ?? []);
+		return array_values($this->state->declaredIndexes[$this->collectionId($collection)] ?? []);
 	}
 
 	/** Invalidate slice coverage for a collection after an arbitrary collective write. */
@@ -558,13 +532,7 @@ final class RecordStore implements RecordIndexInterface
 	{
 		$this->assertUnlocked();
 		$id = $this->collectionId($collection);
-		if ($this->journal !== null && isset($this->sliceCoverage[$id])) {
-			$previous = $this->sliceCoverage[$id];
-			$this->journal->remember("coverage:$id", function () use ($id, $previous): void {
-				$this->sliceCoverage[$id] = $previous;
-			});
-		}
-		unset($this->sliceCoverage[$id]);
+		unset($this->state->sliceCoverage[$id]);
 	}
 
 	/**
@@ -578,23 +546,23 @@ final class RecordStore implements RecordIndexInterface
 		$collectionId = $this->collectionId($collection);
 		$fields = self::canonicalFields($fields);
 		$spec = KeyTuple::encodeSpec($fields);
-		if (isset($this->declaredIndexes[$collectionId][$spec])) {
+		if (isset($this->state->declaredIndexes[$collectionId][$spec])) {
 			return $spec;
 		}
 
-		$this->declaredIndexes[$collectionId][$spec] = $fields;
+		$this->state->declaredIndexes[$collectionId][$spec] = $fields;
 
 		// Backfill every record already hydrated in this collection so the index is complete.
-		foreach ($this->records[$collectionId] ?? [] as $record) {
-			$row = $record->getIdentityHash();
+		foreach ($this->state->records[$collectionId] ?? [] as $record) {
+			$row = $record->getKey()->getHash();
 			$tuple = $record->getScalarTuple($fields);
 			if ($tuple === null) {
 				continue;
 			}
 			$encoded = KeyTuple::encode($tuple);
-			$position = $this->positions[$row];
-			$this->secondaryIndexes[$collectionId][$spec][$encoded][$position] = $record->getKey();
-			$this->secondaryKeysByRow[$row][$spec] = $encoded;
+			$position = $this->state->positions[$collectionId][$row];
+			$this->state->secondaryIndexes[$collectionId][$spec][$encoded][$position] = $record->getKey();
+			$this->state->secondaryKeysByRow[$collectionId][$row][$spec] = $encoded;
 		}
 
 		return $spec;
@@ -603,14 +571,14 @@ final class RecordStore implements RecordIndexInterface
 	private function seedDeclaredIndexes(CollectionInterface $collection): void
 	{
 		$collectionId = $this->collectionId($collection);
-		if (isset($this->seededIndexes[$collectionId])) {
+		if (isset($this->state->seededIndexes[$collectionId])) {
 			return;
 		}
-		$this->seededIndexes[$collectionId] = true;
-		$this->declaredIndexes[$collectionId] ??= [];
+		$this->state->seededIndexes[$collectionId] = true;
+		$this->state->declaredIndexes[$collectionId] ??= [];
 		foreach ($collection->getIndexes() as $idx) {
 			$fields = self::canonicalFields($idx['fields']);
-			$this->declaredIndexes[$collectionId][KeyTuple::encodeSpec($fields)] = $fields;
+			$this->state->declaredIndexes[$collectionId][KeyTuple::encodeSpec($fields)] = $fields;
 		}
 	}
 
@@ -656,7 +624,7 @@ final class RecordStore implements RecordIndexInterface
 	{
 		$id = spl_object_id($record->collection);
 		foreach ($entries as $spec => $encoded) {
-			$existing = $this->uniqueIndexes[$id][$spec][$encoded] ?? null;
+			$existing = $this->state->uniqueIndexes[$id][$spec][$encoded] ?? null;
 			if ($existing !== null && ! $existing->equals($record->getKey())) {
 				$fields = str_replace("\0", ', ', $spec);
 
@@ -670,7 +638,7 @@ final class RecordStore implements RecordIndexInterface
 		$found = null;
 		$id = spl_object_id($collection);
 		foreach ($entries as $spec => $encoded) {
-			$candidate = $this->uniqueIndexes[$id][$spec][$encoded] ?? null;
+			$candidate = $this->state->uniqueIndexes[$id][$spec][$encoded] ?? null;
 			if ($candidate !== null) {
 				if ($found !== null && ! $found->equals($candidate)) {
 					throw new RuntimeException("Ambiguous unique key match on '{$collection->getName()}'.");
@@ -687,74 +655,62 @@ final class RecordStore implements RecordIndexInterface
 		$col = $record->collection;
 		$collectionId = $this->collectionId($col);
 		$key = $record->getKey() ?? throw new LogicException('Only identified rows can enter RecordStore.');
-		$hash = $key->getHash();
-		$row = $record->getIdentityHash();
+		$row = $key->getHash();
 		$uniqueEntries = self::uniqueEntries($col, $record->getFields());
 		$this->validateUniqueEntries($record, $uniqueEntries);
-		if ($this->journal !== null) {
-			$previous = $this->records[$collectionId][$hash] ?? null;
-			$this->journal->remember("row:$row", function () use ($collectionId, $hash, $previous): void {
-				if ($previous === null) {
-					unset($this->records[$collectionId][$hash]);
-				} else {
-					$this->records[$collectionId][$hash] = $previous;
-				}
-			});
-		}
-		// A changed tuple keeps its place in the collection. Rebuilds visit records in that same order.
-		$position = $this->positions[$row] ?? $this->nextPosition++;
-		$this->deindex($record);
-		$this->records[$collectionId][$hash] = $record;
+		// A changed tuple keeps its place in the collection.
+		$position = $this->state->positions[$collectionId][$row] ?? $this->state->nextPosition++;
+		$this->deindex($record, $row);
+		$this->state->records[$collectionId][$row] = $record;
 		$this->seedDeclaredIndexes($col);
 
 		foreach ($uniqueEntries as $spec => $encoded) {
-			$this->uniqueIndexes[$collectionId][$spec][$encoded] = $key;
+			$this->state->uniqueIndexes[$collectionId][$spec][$encoded] = $key;
 		}
 
 		$secondaryEntries = [];
-		foreach ($this->declaredIndexes[$collectionId] as $spec => $idxCols) {
+		foreach ($this->state->declaredIndexes[$collectionId] as $spec => $idxCols) {
 			$tuple = $record->getScalarTuple($idxCols);
 			if ($tuple === null) {
 				continue;
 			}
 			$encoded = KeyTuple::encode($tuple);
-			$last = array_key_last($this->secondaryIndexes[$collectionId][$spec][$encoded] ?? []);
+			$last = array_key_last($this->state->secondaryIndexes[$collectionId][$spec][$encoded] ?? []);
 			if ($last !== null && $last > $position) {
-				$this->unorderedSlices[$collectionId][$spec][$encoded] = true;
+				$this->state->unorderedSlices[$collectionId][$spec][$encoded] = true;
 			}
-			$this->secondaryIndexes[$collectionId][$spec][$encoded][$position] = $record->getKey();
+			$this->state->secondaryIndexes[$collectionId][$spec][$encoded][$position] = $record->getKey();
 			$secondaryEntries[$spec] = $encoded;
 		}
 
-		$this->positions[$row] = $position;
-		$this->uniqueKeysByRow[$row] = $uniqueEntries;
+		$this->state->positions[$collectionId][$row] = $position;
+		$this->state->uniqueKeysByRow[$collectionId][$row] = $uniqueEntries;
 		if ($secondaryEntries !== []) {
-			$this->secondaryKeysByRow[$row] = $secondaryEntries;
+			$this->state->secondaryKeysByRow[$collectionId][$row] = $secondaryEntries;
 		}
 	}
 
-	private function deindex(Record $record): void
+	private function deindex(Record $record, string $row): void
 	{
-		$row = $record->getIdentityHash();
-		if (! isset($this->positions[$row])) {
+		$collectionId = $this->collectionId($record->collection);
+		if (! isset($this->state->positions[$collectionId][$row])) {
 			return;
 		}
 
-		$collectionId = $this->collectionId($record->collection);
-		foreach ($this->uniqueKeysByRow[$row] as $spec => $encoded) {
-			if (($this->uniqueIndexes[$collectionId][$spec][$encoded] ?? null)?->equals($record->getKey())) {
-				unset($this->uniqueIndexes[$collectionId][$spec][$encoded]);
+		foreach ($this->state->uniqueKeysByRow[$collectionId][$row] as $spec => $encoded) {
+			if (($this->state->uniqueIndexes[$collectionId][$spec][$encoded] ?? null)?->equals($record->getKey())) {
+				unset($this->state->uniqueIndexes[$collectionId][$spec][$encoded]);
 			}
 		}
 
-		foreach ($this->secondaryKeysByRow[$row] ?? [] as $spec => $encoded) {
-			unset($this->secondaryIndexes[$collectionId][$spec][$encoded][$this->positions[$row]]);
-			if (($this->secondaryIndexes[$collectionId][$spec][$encoded] ?? []) === []) {
-				unset($this->secondaryIndexes[$collectionId][$spec][$encoded]);
-				unset($this->unorderedSlices[$collectionId][$spec][$encoded]);
+		foreach ($this->state->secondaryKeysByRow[$collectionId][$row] ?? [] as $spec => $encoded) {
+			unset($this->state->secondaryIndexes[$collectionId][$spec][$encoded][$this->state->positions[$collectionId][$row]]);
+			if (($this->state->secondaryIndexes[$collectionId][$spec][$encoded] ?? []) === []) {
+				unset($this->state->secondaryIndexes[$collectionId][$spec][$encoded]);
+				unset($this->state->unorderedSlices[$collectionId][$spec][$encoded]);
 			}
 		}
 
-		unset($this->positions[$row], $this->uniqueKeysByRow[$row], $this->secondaryKeysByRow[$row]);
+		unset($this->state->positions[$collectionId][$row], $this->state->uniqueKeysByRow[$collectionId][$row], $this->state->secondaryKeysByRow[$collectionId][$row]);
 	}
 }

@@ -269,8 +269,8 @@ final class ObservedSelectionTest extends TestCase
 		$db->sql("UPDATE tags SET code = 'old' WHERE id = 21");
 		$retry = $query->fetchOne(1);
 		self::assertSame($owner, $tracker->getRecord($retry));
-		self::assertTrue($tag->sameRow($tracker->getRecord($retry->tags[0])));
-		self::assertTrue($first->sameRow($tracker->getRecord($retry->images[0])));
+		self::assertSame($tag->getIdentity(), $tracker->getRecord($retry->tags[0])->getIdentity());
+		self::assertSame($first->getIdentity(), $tracker->getRecord($retry->images[0])->getIdentity());
 		self::assertSame('changed', $store->getCurrent($first)->get('caption'));
 		self::assertSame([14, 15, 16, 17], array_column($retry->images, 'id'));
 		self::assertSame(Coverage::Full, $store->query(new RecordSlice($tags, ['postId'], [1]))->getCoverage());

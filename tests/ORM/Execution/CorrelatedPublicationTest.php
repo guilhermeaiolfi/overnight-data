@@ -96,7 +96,7 @@ final class CorrelatedPublicationTest extends TestCase
 		} else {
 			$expectedAuthor = $replaceFirst ? 2 : null;
 			self::assertSame(['author_id' => $expectedAuthor], $database->fetchOne('SELECT author_id FROM posts WHERE id = 13'));
-			self::assertTrue($child->sameRow($session->recordStore->query(new RecordSlice($posts, ['id'], [13]))->getOne()));
+			self::assertSame($child->getIdentity(), $session->recordStore->query(new RecordSlice($posts, ['id'], [13]))->getOne()->getIdentity());
 			self::assertSame($expectedAuthor, $session->recordStore->getCurrent($child)->getFields()['author']);
 			self::assertSame($expectedAuthor, $projection->author);
 		}

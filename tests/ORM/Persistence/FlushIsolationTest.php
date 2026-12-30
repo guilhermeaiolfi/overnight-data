@@ -92,7 +92,41 @@ final class FlushIsolationTest extends TestCase
 		self::assertSame([['title' => 'Provisional']], $database->fetchAll('SELECT title FROM posts WHERE id = 1'));
 	}
 
-	public function testBeforeReconciliationCannotClaimTheUnpublishedIdentity(): void
+	public function testStoreConflictRollsBackSqlAndRetainsTheEditForRetry(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id')->unique('code');
+		$items->field('id', 'int');
+		$items->field('code', 'string');
+		$registry = $definitions->build();
+		$items = $registry->getCollection('items');
+		$database = Database::fromPdo(new PDO('sqlite::memory:'));
+		$database->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, code TEXT UNIQUE)');
+		$database->sql("INSERT INTO items VALUES (1, 'a'), (2, 'b')");
+		$session = new Session($database, $registry);
+		$first = $session->load($items, ['id' => 1, 'code' => 'a']);
+		$second = $session->load($items, ['id' => 2, 'code' => 'b']);
+		$database->sql("UPDATE items SET code = 'c' WHERE id = 2");
+		$session->update(['code' => 'b'], $items)->identity(1);
+
+		try {
+			$session->flush();
+			self::fail('The store still has a different owner for code b.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString('key', $error->getMessage());
+		}
+
+		self::assertSame(['code' => 'a'], $database->fetchOne('SELECT code FROM items WHERE id = 1'));
+		self::assertSame($first, $session->recordStore->findUnique($items, ['code' => 'a']));
+		self::assertSame($second, $session->recordStore->findUnique($items, ['code' => 'b']));
+
+		$session->load($items, ['id' => 2, 'code' => 'c']);
+		self::assertTrue($session->flush());
+		self::assertSame(['code' => 'b'], $database->fetchOne('SELECT code FROM items WHERE id = 1'));
+		self::assertSame(1, $session->recordStore->findUnique($items, ['code' => 'b'])->get('id'));
+	}
+
+	public function testBeforeReconciliationSeesCommittedIdentityWhileRegistrationIsLocked(): void
 	{
 		[$database, $registry, $session] = $this->fixture();
 		$posts = $registry->getCollection('posts');
@@ -107,10 +141,12 @@ final class FlushIsolationTest extends TestCase
 			}
 			$row = $session->query($posts)->fetchOne(1);
 			self::assertSame('New', $row['title']);
+			$published = $session->recordStore->find($posts->getKey(1));
+			self::assertSame('New', $published->get('title'));
+			self::assertSame($published, $session->identify($posts, 1)->getInternalRecord());
+			self::assertSame($published, $session->load($posts, $row));
 			foreach ([
-				static fn () => $session->identify($posts, 1),
 				static fn () => $session->identify($posts, 99),
-				static fn () => $session->load($posts, $row),
 				static fn () => $session->query($posts)->to(stdClass::class)->writable($session)->fetchOne(1),
 			] as $read) {
 				try {
@@ -126,7 +162,7 @@ final class FlushIsolationTest extends TestCase
 		});
 
 		self::assertTrue($session->flush());
-		self::assertCount(4, $rejections);
+		self::assertCount(2, $rejections);
 		self::assertNotNull($afterReconciliationIdentified);
 		self::assertSame($afterReconciliationIdentified, $session->recordStore->find($posts->getKey(99)));
 		$projection = $session->query($posts)->to(stdClass::class)->writable($session)->fetchOne(1);
@@ -273,7 +309,7 @@ final class FlushIsolationTest extends TestCase
 		$rejectedIntentErrors = [];
 		$ran = false;
 
-		$session->on(ReportHook::BeforeReconciliation, static function () use ($session, $posts, &$directErrors, &$rejectedIntentErrors, &$ran): void {
+		$session->on(ReportHook::BeforeCommit, static function () use ($session, $posts, &$directErrors, &$rejectedIntentErrors, &$ran): void {
 			if ($ran) {
 				return;
 			}

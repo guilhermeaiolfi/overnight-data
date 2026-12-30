@@ -35,7 +35,7 @@ final class CommandOrderer
 		$producers = [];
 		foreach ($commands as $cmd) {
 			if ($cmd->kind === ChangeOperation::Create && $cmd->getRecord() !== null) {
-				$producers[$cmd->getRecord()->getIdentityHash()] = $cmd;
+				$producers[$cmd->getRecord()->getIdentity()] = $cmd;
 			}
 		}
 
@@ -45,13 +45,13 @@ final class CommandOrderer
 			$cmdDeps = $cmd->getDependencies();
 			$cmdRecord = $cmd->getRecord();
 			if ($cmdRecord !== null && $cmd->kind !== ChangeOperation::Create) {
-				$producer = $producers[$cmdRecord->getIdentityHash()] ?? null;
+				$producer = $producers[$cmdRecord->getIdentity()] ?? null;
 				if ($producer !== null && $producer !== $cmd && ! in_array($producer, $cmdDeps, true)) {
 					$cmdDeps[] = $producer;
 				}
 			}
 			foreach (self::extractValueRefs($cmd) as $ref) {
-				$producer = $producers[$ref->record->getIdentityHash()] ?? null;
+				$producer = $producers[$ref->record->getIdentity()] ?? null;
 				if ($producer !== null && $producer !== $cmd && ! in_array($producer, $cmdDeps, true)) {
 					$cmdDeps[] = $producer;
 				}

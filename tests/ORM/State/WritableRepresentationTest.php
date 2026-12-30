@@ -50,7 +50,7 @@ final class WritableRepresentationTest extends TestCase
 		unset($dto);
 
 		self::assertNull($reference->get());
-		self::assertTrue($record->sameRow($session->recordStore->find($users->getKey(1))));
+		self::assertSame($record->getIdentity(), $session->recordStore->find($users->getKey(1))->getIdentity());
 	}
 
 	public function testSelfJoinUsesSeparateRecordsAndLeavesAnAbsentManagerUnbound(): void

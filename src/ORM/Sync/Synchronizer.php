@@ -193,7 +193,7 @@ final class Synchronizer
 						$explicitCreations[] = $attachment;
 					}
 				} elseif ($item instanceof Record) {
-					$pendingDeletes[$this->phaseFor($item->collection)][$item->getIdentityHash()] = $item;
+					$pendingDeletes[$this->phaseFor($item->collection)][$item->getIdentity()] = $item;
 				} elseif ($item instanceof PendingBulkWrite) {
 					$extraChanges[] = $item->toChangeSet()->atSubmissionPhase($this->submissionPhase);
 				} elseif ($item instanceof ChangeSet) {
@@ -202,7 +202,7 @@ final class Synchronizer
 					$name = $item->relation->getName();
 					$this->queuedRelations[] = [
 						'owner' => $item->owner,
-						'change' => $this->replacements[$item->owner->getIdentityHash()][$name]
+						'change' => $this->replacements[$item->owner->getIdentity()][$name]
 							?? new RelationReplace($name, $item->targets, submissionPhase: $this->submissionPhase),
 					];
 				} else {
@@ -256,7 +256,7 @@ final class Synchronizer
 			if (! $item instanceof PendingReplacement || ! $item->relation->getCardinality()->isMany()) {
 				continue;
 			}
-			$owner = $item->owner->getIdentityHash();
+			$owner = $item->owner->getIdentity();
 			$name = $item->relation->getName();
 			if (isset($latest[$owner][$name])) {
 				unset($pending[$latest[$owner][$name]]);
@@ -285,7 +285,7 @@ final class Synchronizer
 				$relation = $item->relation;
 				$edits = $item->beginEdits($phase);
 				if ($edits !== null) {
-					$this->replacements[$item->owner->getIdentityHash()][$relation->getName()] = $edits;
+					$this->replacements[$item->owner->getIdentity()][$relation->getName()] = $edits;
 				}
 				$collections = [];
 				$link = $relation->getRelationPath()->fixedStep();
@@ -375,7 +375,7 @@ final class Synchronizer
 						$item->getTargetCollection()->getName(),
 					));
 				}
-				if ($prev->hasRecord() && $item->hasRecord() && ! $prev->getInternalRecord()->sameRow($item->getInternalRecord())) {
+				if ($prev->hasRecord() && $item->hasRecord() && $prev->getInternalRecord()->getIdentity() !== $item->getInternalRecord()->getIdentity()) {
 					throw new RuntimeException(sprintf(
 						"Conflicting WriteIntents for the same object instance on '%s' with different identities.",
 						$item->getTargetCollection()->getName(),
@@ -513,7 +513,7 @@ final class Synchronizer
 				}
 
 				if ($unchanged) {
-					$this->computedAssertions[$targetRec->getIdentityHash()][$column][] = [
+					$this->computedAssertions[$targetRec->getIdentity()][$column][] = [
 						'value' => $assignedValue,
 						'collection' => $targetRec->collection->getName(),
 					];
@@ -648,7 +648,7 @@ final class Synchronizer
 	private function applyQueuedRelations(): void
 	{
 		foreach ($this->queuedRelations as ['owner' => $owner, 'change' => $delta]) {
-			$rowId = $owner->getIdentityHash();
+			$rowId = $owner->getIdentity();
 			$phase = array_key_first($this->byRecord[$rowId] ?? []) ?? 0;
 			$cs = $this->byRecord[$rowId][$phase] ??= ChangeSet::relational($owner);
 			$this->applyRelation($cs, $delta);
@@ -729,7 +729,7 @@ final class Synchronizer
 	/** @internal Ensure a ChangeSet::create() exists for $record (even when no explicit fields were provided). */
 	public function ensureCreate(Record $record): void
 	{
-		$rowId = $record->getIdentityHash();
+		$rowId = $record->getIdentity();
 		$phase = $this->phaseFor($record->collection);
 		$this->byRecord[$rowId][$phase] ??= ChangeSet::create($record)->atSubmissionPhase($phase);
 	}
@@ -751,7 +751,7 @@ final class Synchronizer
 			$this->assertImmutablePrimaryKey($record, $column, $value);
 		}
 
-		$rowId = $record->getIdentityHash();
+		$rowId = $record->getIdentity();
 		$phase = $this->phaseFor($record->collection);
 		$cs = $this->byRecord[$rowId][$phase] ??= ($operation === ChangeOperation::Create
 			? ChangeSet::create($record)
@@ -827,7 +827,7 @@ final class Synchronizer
 					? $schema->getRelation($relProp)->getRelatedSchema()
 					: null;
 
-				$replacement = $this->replacements[$ownerRecord->getIdentityHash()][$relName] ?? null;
+				$replacement = $this->replacements[$ownerRecord->getIdentity()][$relName] ?? null;
 				$handledItems = [];
 				if (isset($meta['occurrences']) && $meta['coverage'] !== RelationCoverage::Unknown) {
 					$before = $replacement?->snapshot->membersAt($ownerDto, $relProp);
@@ -849,7 +849,7 @@ final class Synchronizer
 				);
 				$baselineMembers = [];
 				foreach ($meta['members'] as $member) {
-					$baselineMembers[$member->getIdentityHash()] = $member;
+					$baselineMembers[$member->getIdentity()] = $member;
 				}
 
 				foreach ($currentMembers as $rowId => $member) {
@@ -960,12 +960,12 @@ final class Synchronizer
 			$tracked = $tracker->getTracked($item);
 			if ($tracked?->getOccurrence() === null) {
 				$identity = ReplacementSnapshot::memberIdentity($item, $tracker, $this->pendingObjectIntents);
-				$targetOnly[$identity instanceof Record ? $identity->getIdentityHash() : spl_object_id($identity)] = true;
+				$targetOnly[$identity instanceof Record ? $identity->getIdentity() : spl_object_id($identity)] = true;
 
 				continue;
 			}
 			$occurrence = $tracked->getOccurrence();
-			$id = $occurrence->getIdentityHash();
+			$id = $occurrence->getIdentity();
 			if (isset($baseline[$id])) {
 				unset($baseline[$id]);
 
@@ -978,10 +978,10 @@ final class Synchronizer
 				|| $keys !== $occurrence->getScalarTuple($link->keys->getRightFields())) {
 				throw new RuntimeException('Membership does not match the relation endpoints.');
 			}
-			$handled[$tracked->getRootRecord()->getIdentityHash()] = true;
+			$handled[$tracked->getRootRecord()->getIdentity()] = true;
 		}
 		foreach ($baseline as [$occurrence, $target]) {
-			$id = $target->getIdentityHash();
+			$id = $target->getIdentity();
 			if (isset($targetOnly[$id])) {
 				throw new RuntimeException("Ambiguous edit on '{$relation}'. Keep the loaded item instead of a target-only reference.");
 			}
@@ -1022,7 +1022,7 @@ final class Synchronizer
 		RepresentationTracker $representations,
 	): void {
 		$this->activeObservations?->recordRelation($ownerDto, $property, $value);
-		$replacement = $this->replacements[$ownerRecord->getIdentityHash()][$relation->getName()] ?? null;
+		$replacement = $this->replacements[$ownerRecord->getIdentity()][$relation->getName()] ?? null;
 		if ($replacement !== null) {
 			$this->applyLocalEdits($replacement, $ownerDto, $property, $value, $childSchema, $representations, []);
 			$this->activeObservations?->recordNewRelation(new DiscoveredRelation($ownerDto, $property, $relation->getName(), false, []));
@@ -1085,7 +1085,7 @@ final class Synchronizer
 		foreach ($items as $item) {
 			if ($item instanceof Record) {
 				$this->assertTargetCollection($item->collection, $relDef, $targetCol);
-				$records[$item->getIdentityHash()] = $item;
+				$records[$item->getIdentity()] = $item;
 
 				continue;
 			}
@@ -1096,7 +1096,7 @@ final class Synchronizer
 				}
 				$rec = $item->getInternalRecord();
 				$this->assertTargetCollection($rec->collection, $relDef, $targetCol);
-				$records[$rec->getIdentityHash()] = $rec;
+				$records[$rec->getIdentity()] = $rec;
 
 				continue;
 			}
@@ -1107,7 +1107,7 @@ final class Synchronizer
 				}
 				$rec = $item->getInternalRecord();
 				$this->assertTargetCollection($rec->collection, $relDef, $targetCol);
-				$records[$rec->getIdentityHash()] = $rec;
+				$records[$rec->getIdentity()] = $rec;
 
 				continue;
 			}
@@ -1124,7 +1124,7 @@ final class Synchronizer
 				if (! $trackedItem->ignored) {
 					$this->syncObjectRelations($item, $rec, $trackedItem->schema, $trackedItem, $representations);
 				}
-				$records[$rec->getIdentityHash()] = $rec;
+				$records[$rec->getIdentity()] = $rec;
 
 				continue;
 			}
@@ -1135,7 +1135,7 @@ final class Synchronizer
 				$rec = $pendingIntent->getInternalRecord();
 				$this->assertTargetCollection($rec->collection, $relDef, $targetCol);
 				$this->syncObjectRelations($item, $rec, $pendingIntent->getTargetSchema(), null, $representations);
-				$records[$rec->getIdentityHash()] = $rec;
+				$records[$rec->getIdentity()] = $rec;
 
 				continue;
 			}
@@ -1143,7 +1143,7 @@ final class Synchronizer
 			if (isset($this->discoveredByOid[$itemOid])) {
 				$rec = $this->discoveredByOid[$itemOid]->record;
 				$this->assertTargetCollection($rec->collection, $relDef, $targetCol);
-				$records[$rec->getIdentityHash()] = $rec;
+				$records[$rec->getIdentity()] = $rec;
 
 				continue;
 			}
@@ -1160,7 +1160,7 @@ final class Synchronizer
 			}
 
 			$rec = $this->discoverNewObject($item, $targetCol, $childSchema, $representations);
-			$records[$rec->getIdentityHash()] = $rec;
+			$records[$rec->getIdentity()] = $rec;
 		}
 
 		return $records;
@@ -1355,10 +1355,10 @@ final class Synchronizer
 				$child = $onOwner ? $owner : $target;
 				$parent = $onOwner ? $target : $owner;
 				$parent = $this->activeRecords?->getCurrent($parent) ?? $parent;
-				$childId = $child->getIdentityHash();
-				$parentId = $parent->getIdentityHash();
+				$childId = $child->getIdentity();
+				$parentId = $parent->getIdentity();
 				foreach ($fk as $fkCol => $parentRefCol) {
-					if (isset($assignedFkParent[$childId][$fkCol]) && ! $parent->sameRow($assignedFkParent[$childId][$fkCol])) {
+					if (isset($assignedFkParent[$childId][$fkCol]) && $parent->getIdentity() !== $assignedFkParent[$childId][$fkCol]->getIdentity()) {
 						throw new RuntimeException(sprintf(
 							"Conflicting parent link on '%s.%s' via relation '%s'.",
 							$child->collection->getName(),
@@ -1488,7 +1488,7 @@ final class Synchronizer
 			}
 
 			if ($existing instanceof RelationLink && $incoming instanceof RelationLink) {
-				if (! $existing->target->sameRow($incoming->target)) {
+				if ($existing->target->getIdentity() !== $incoming->target->getIdentity()) {
 					continue;
 				}
 				if ($existing->action !== $incoming->action) {
@@ -1500,7 +1500,7 @@ final class Synchronizer
 					));
 				}
 
-				if ($existing->occurrence?->getIdentityHash() !== $incoming->occurrence?->getIdentityHash()) {
+				if ($existing->occurrence?->getIdentity() !== $incoming->occurrence?->getIdentity()) {
 					continue;
 				}
 

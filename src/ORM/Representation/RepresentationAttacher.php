@@ -52,30 +52,39 @@ final readonly class RepresentationAttacher
 	 */
 	public function attachQuery(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
 	{
-		$this->records->atomic(function () use ($schema, $objects, $bindings): void {
+		$attach = function () use ($schema, $objects, $bindings): void {
 			$reader = new PropertySnapshot($this->gateway);
 			foreach ($objects as $object) {
 				$this->attachGraph($object, $schema, $reader, $bindings);
 			}
-		});
+		};
+
+		if ($this->records->inAtomic()) {
+			$attach();
+		} else {
+			$this->records->atomic($attach);
+		}
 	}
 
 	/** Adopt an external representation by identity without confirming its values in the store. */
 	public function adopt(object $dto, RepresentationSchema $schema, ?Key $rootKey = null): void
 	{
-		$this->records->atomic(fn () => $this->attachGraph(
-			$dto,
-			$schema,
-			new PropertySnapshot($this->gateway),
-			explicitRootKey: $rootKey,
-		));
+		$this->records->assertUnlocked();
+		$adopt = fn () => $this->attachGraph($dto, $schema, new PropertySnapshot($this->gateway), explicitRootKey: $rootKey);
+		if (count($schema->getSources()) === 1 && $schema->getRelations() === []) {
+			$adopt();
+
+			return;
+		}
+
+		$this->records->atomic($adopt);
 	}
 
 	/**
 	 * @param array<string, mixed> $confirmedRow Confirmed fields on the record; overrides DTO values in the baseline.
 	 * @param array<string, mixed>|null $properties Pre-captured DTO properties (skips live DTO read when supplied).
 	 */
-	public function attachRecord(
+	public function prepareRecord(
 		object $dto,
 		RepresentationSchema $schema,
 		Record $record,
@@ -125,7 +134,7 @@ final readonly class RepresentationAttacher
 			}
 		}
 
-		return $this->tracker->attach($dto, $schema, [$key => $record], $properties, $fieldBindings, $computedValues);
+		return $this->tracker->prepare($dto, $schema, [$key => $record], $properties, $fieldBindings, $computedValues);
 	}
 
 	/** @param WeakMap<object, RecordRepresentation>|null $bindings */
@@ -150,7 +159,13 @@ final readonly class RepresentationAttacher
 
 		// Register before descending so a shared or cyclic object has one baseline.
 		$fieldBindings = $entry !== null ? $entry->getFields() : $this->adoptedFieldBindings($schema, $sources);
-		$tracked = $this->tracker->attach($dto, $schema, $sources, $properties, $fieldBindings, $entry?->getValues() ?? array_intersect_key($properties, $fieldBindings));
+		$tracked = $this->tracker->prepare($dto, $schema, $sources, $properties, $fieldBindings, $entry?->getValues() ?? array_intersect_key($properties, $fieldBindings));
+		if ($bindings === null) {
+			foreach ($sources as $source) {
+				$this->records->install($source);
+			}
+		}
+		$this->tracker->attach($dto, $tracked);
 		foreach ($schema->getRelations() as $relation) {
 			$path = $relation->getPath();
 			if (! $relation->isVisible() || ! array_key_exists($path, $properties)) {
@@ -217,7 +232,7 @@ final readonly class RepresentationAttacher
 				|| ! $this->records->contains($record))) {
 				throw new RuntimeException("Writable source '{$key}' must identify a managed record of the selected collection.");
 			}
-			if ($existing !== null && $existing->getRecordForSourceKey($key)?->getIdentityHash() !== $record?->getIdentityHash()) {
+			if ($existing !== null && $existing->getRecordForSourceKey($key)?->getIdentity() !== $record?->getIdentity()) {
 				throw new RuntimeException("A tracked object cannot represent different fetched sources for '{$schema->getCollectionName()}'.");
 			}
 			if ($record !== null) {
@@ -284,14 +299,14 @@ final readonly class RepresentationAttacher
 			return $existing->representation->getSources();
 		}
 
-		$records = $seen = [];
+		$records = $observations = $seen = [];
 		foreach ($schema->getSources() as $source) {
 			$record = $this->bindAdopted($source, $properties, $explicitRootKey);
 			if ($record === null) {
 				continue;
 			}
-			$records[$source->getPathKey()] = $record;
-			$recordId = $record->getIdentityHash();
+			$recordId = $record->getIdentity();
+			$records[$source->getPathKey()] = $observations[$recordId] ??= $record;
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
 				if (! array_key_exists($path, $properties)) {
@@ -333,7 +348,9 @@ final readonly class RepresentationAttacher
 
 		$collection = ($this->bindCollection)($source->getCollection());
 
-		return $this->records->identify($collection->getKeyFromRecord($key));
+		$identity = $collection->getKeyFromRecord($key);
+
+		return $this->records->find($identity) ?? new Record($collection, $identity);
 	}
 
 	/**

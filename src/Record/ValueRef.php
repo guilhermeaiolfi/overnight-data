@@ -27,7 +27,7 @@ final readonly class ValueRef
 
 	public function equals(self $other): bool
 	{
-		return $this->record->sameRow($other->record) && $this->getFieldName() === $other->getFieldName();
+		return $this->record->getIdentity() === $other->record->getIdentity() && $this->getFieldName() === $other->getFieldName();
 	}
 
 	/** @param array<string, scalar|null|self> $workingFields */

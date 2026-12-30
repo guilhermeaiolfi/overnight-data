@@ -414,7 +414,7 @@ final class RelationFieldTest extends TestCase
 		$retry = $query->fetchOne(1);
 		self::assertSame(6, $retry->tags[0]->position);
 		self::assertSame('Creator', $retry->tags[0]->creator->name);
-		self::assertTrue($link->sameRow($session->recordStore->find($pivot->getKey(['postId' => 1, 'tagId' => 10]))));
+		self::assertSame($link->getIdentity(), $session->recordStore->find($pivot->getKey(['postId' => 1, 'tagId' => 10]))->getIdentity());
 	}
 
 	public function testRepeatedDestinationUsesOccurrenceIdentityBeforePagination(): void

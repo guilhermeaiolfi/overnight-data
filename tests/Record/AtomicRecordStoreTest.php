@@ -43,6 +43,60 @@ final class AtomicRecordStoreTest extends TestCase
 		}
 	}
 
+	public function testIsolatedChangesAreDiscardedOrPublishedTogether(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id')->unique('code');
+		$items->field('id', 'int');
+		$items->field('owner', 'int');
+		$items->field('code', 'string');
+		$items = $definitions->build()->getCollection('items');
+		$store = new RecordStore();
+		$first = $store->ingest($items, ['id' => 1, 'owner' => 8, 'code' => 'a']);
+		$second = $store->ingest($items, ['id' => 2, 'owner' => 7, 'code' => 'b']);
+		$slice = new RecordSlice($items, ['owner'], [7]);
+		$store->markCoverage($slice, Coverage::Full);
+		$members = $store->query($slice);
+
+		$change = static function (RecordStore $working) use ($store, $items, $first, $second, $slice, $members): Record {
+			$next = $working->ingest($items, ['id' => 1, 'owner' => 7, 'code' => 'c']);
+			self::assertSame([$next, $second], $working->query($slice)->getAll());
+			self::assertSame($next, $working->findUnique($items, ['code' => 'c']));
+			self::assertNull($working->findUnique($items, ['code' => 'a']));
+			$working->remove($second);
+			$working->markCoverage($slice, Coverage::Partial);
+			self::assertTrue($working->getCurrent($second)->isDeleted());
+			self::assertSame([$next], $working->query($slice)->getAll());
+			self::assertSame($first, $store->findUnique($items, ['code' => 'a']));
+			self::assertSame([$second], $members->getAll());
+			self::assertSame(Coverage::Full, $members->getCoverage());
+
+			return $next;
+		};
+
+		try {
+			$store->transaction(static function (RecordStore $working) use ($change): void {
+				$change($working);
+
+				throw new RuntimeException('rollback');
+			});
+			self::fail('Expected rollback.');
+		} catch (RuntimeException $error) {
+			self::assertSame('rollback', $error->getMessage());
+		}
+		self::assertSame($second, $store->getCurrent($second));
+		self::assertNull($store->findUnique($items, ['code' => 'c']));
+		self::assertSame([$first, $second], $store->query($items)->getAll());
+
+		$published = $store->transaction($change);
+		self::assertSame($published, $store->getCurrent($first));
+		self::assertSame($published, $store->findUnique($items, ['code' => 'c']));
+		self::assertTrue($store->getCurrent($second)->isDeleted());
+		self::assertSame([$published], $members->getAll());
+		self::assertSame(Coverage::Partial, $members->getCoverage());
+		self::assertSame('a', $first->get('code'));
+	}
+
 	public function testFindByKeepsCollectionOrderAcrossUpdatesAndRollback(): void
 	{
 		$definitions = new Definitions();

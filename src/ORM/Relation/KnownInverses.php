@@ -51,7 +51,7 @@ final class KnownInverses
 			}
 			foreach ($change->getRelations() as $delta) {
 				$sources[spl_object_id($delta)] = $owner;
-				$explicit[$owner->getIdentityHash()][$delta->relation][] = $delta;
+				$explicit[$owner->getIdentity()][$delta->relation][] = $delta;
 			}
 		}
 
@@ -69,12 +69,12 @@ final class KnownInverses
 					continue;
 				}
 				foreach (self::inverseLinks($relation, $onOwner, $owner, $delta, $command, $recordStore, $attempt) as [$inverse, $name, $action, $target]) {
-					$ownerId = $inverse->getIdentityHash();
+					$ownerId = $inverse->getIdentity();
 					if (self::contains($explicit[$ownerId][$name] ?? [], $action, $target)) {
 						continue;
 					}
 					$change = $observations[$ownerId] ??= ChangeSet::relational($inverse, Origin::Inferred);
-					$targetId = $target->getIdentityHash();
+					$targetId = $target->getIdentity();
 					$link = $links[$ownerId][$name][$action][$targetId] ??= $action === 'link'
 						? $change->link($name, $target)
 						: $change->unlink($name, $target);
@@ -118,14 +118,14 @@ final class KnownInverses
 			$target = $delta instanceof RelationLink ? $delta->target : ($delta->targets[0] ?? null);
 			$old = self::previousOwner($owner, $parents, $fk, $target, $recordStore, $attempt);
 			if ($delta instanceof RelationLink && $delta->action === 'unlink') {
-				if ($old !== null && ! $old->sameRow($target)) {
+				if ($old !== null && $old->getIdentity() !== $target->getIdentity()) {
 					return;
 				}
 				$old = $target;
 				$target = null;
 			}
 
-			if ($old?->getIdentityHash() !== $target?->getIdentityHash()) {
+			if ($old?->getIdentity() !== $target?->getIdentity()) {
 				foreach ($hasMany as $name) {
 					if ($old !== null) {
 						yield [$old, $name, 'unlink', $owner];
@@ -158,7 +158,7 @@ final class KnownInverses
 
 		$old = self::previousOwner($child, $parents, $fk, $owner, $recordStore, $attempt);
 		if ($delta instanceof RelationLink && $delta->action === 'unlink') {
-			if ($old === null || $owner->sameRow($old)) {
+			if ($old === null || $owner->getIdentity() === $old->getIdentity()) {
 				foreach ($belongsTo as $name) {
 					yield [$child, $name, 'unlink', $owner];
 				}
@@ -167,7 +167,7 @@ final class KnownInverses
 			return;
 		}
 
-		if (! $owner->sameRow($old)) {
+		if ($owner->getIdentity() !== $old?->getIdentity()) {
 			foreach ($belongsTo as $name) {
 				yield [$child, $name, 'link', $owner];
 			}
@@ -247,7 +247,7 @@ final class KnownInverses
 	{
 		foreach ($deltas as $delta) {
 			if ($delta instanceof RelationLink) {
-				if ($delta->action === $action && $target->sameRow($delta->target)) {
+				if ($delta->action === $action && $target->getIdentity() === $delta->target->getIdentity()) {
 					return true;
 				}
 			} elseif ($target->isIn($delta->targets) === ($action === 'link')) {

@@ -158,7 +158,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 					throw new InvalidArgumentException("Slug grouping field '$group' must be populated before slug generation.");
 				}
 				if ($value instanceof PlanningValueRef) {
-					$partitionKey = 'ref:' . $value->record->getIdentityHash() . ':' . $value->getFieldName();
+					$partitionKey = 'ref:' . $value->record->getIdentity() . ':' . $value->getFieldName();
 				} else {
 					$partition[$group] = $value;
 					$partitionKey = serialize($runtime->getGateway()->to(

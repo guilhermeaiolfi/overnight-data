@@ -55,23 +55,20 @@ final readonly class Record
 		return $this->key !== null;
 	}
 
-	/** @internal Keyless occurrences and pending inputs can only match themselves. */
-	public function getIdentityHash(): string|int
+	/**
+	 * Compare with === while both observations are alive. Keyed versions share
+	 * a collection-scoped identity. Keyless occurrences match only themselves.
+	 */
+	public function getIdentity(): string|int
 	{
 		return $this->key === null ? spl_object_id($this) : spl_object_id($this->collection) . ':' . $this->key->getHash();
-	}
-
-	public function sameRow(?self $other): bool
-	{
-		return $this === $other || ($this->key !== null && $other?->key !== null
-			&& $this->collection === $other->collection && $this->key->equals($other->key));
 	}
 
 	/** @param iterable<Record> $records */
 	public function isIn(iterable $records): bool
 	{
 		foreach ($records as $record) {
-			if ($this->sameRow($record)) {
+			if ($this->getIdentity() === $record->getIdentity()) {
 				return true;
 			}
 		}

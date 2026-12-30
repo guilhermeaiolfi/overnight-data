@@ -108,7 +108,7 @@ final class ReplacementSnapshot
 				throw new RuntimeException('Relation members must be objects.');
 			}
 			$identity = self::memberIdentity($item, $tracker, $intents);
-			$members[$identity instanceof Record ? $identity->getIdentityHash() : spl_object_id($identity)] = $item;
+			$members[$identity instanceof Record ? $identity->getIdentity() : spl_object_id($identity)] = $item;
 		}
 
 		return $members;

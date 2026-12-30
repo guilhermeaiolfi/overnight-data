@@ -444,7 +444,7 @@ final class SparseWriteSemanticsTest extends TestCase
 		$this->assertNotReadable($adoptedRep, 'name');
 
 		$sibling = $query->to(SparseUninitializedUserDto::class)->writable($session)->fetchOne(1);
-		self::assertTrue($session->representations->getRecord($adopted)->sameRow($session->representations->getRecord($sibling)));
+		self::assertSame($session->representations->getRecord($adopted)->getIdentity(), $session->representations->getRecord($sibling)->getIdentity());
 		self::assertSame('Stored', $session->representations->getRepresentation($sibling)->get('name'));
 		$this->assertNotReadable($session->representations->getRepresentation($adopted), 'name');
 

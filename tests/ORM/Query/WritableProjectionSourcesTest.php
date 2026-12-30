@@ -444,8 +444,8 @@ final class WritableProjectionSourcesTest extends TestCase
 
 		$state = $this->attachFlatProjection((object) $row, $schema, $row, $session);
 		$root = $state->getRootRecord();
-		self::assertTrue($root->sameRow($state->getRecordForSourceKey('manager')));
-		self::assertTrue($root->sameRow($session->recordStore->find($users->getKey(2))));
+		self::assertSame($root->getIdentity(), $state->getRecordForSourceKey('manager')->getIdentity());
+		self::assertSame($root->getIdentity(), $session->recordStore->find($users->getKey(2))->getIdentity());
 		self::assertSame('Ada', $session->recordStore->getCurrent($root)->get('name'));
 	}
 
@@ -628,7 +628,7 @@ final class WritableProjectionSourcesTest extends TestCase
 			'__company_id' => 5,
 		], $session);
 
-		self::assertTrue($existing->sameRow($session->recordStore->find($companies->getKey(5))));
+		self::assertSame($existing->getIdentity(), $session->recordStore->find($companies->getKey(5))->getIdentity());
 	}
 
 	/** @param array<string, mixed> $sourceRow */

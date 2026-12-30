@@ -76,7 +76,7 @@ final class ProjectionAttachmentTest extends TestCase
 
 		// Sparse edit on a grouped path persists and reconciles into another tracked projection.
 		$sibling = $query->to(stdClass::class)->writable($session)->fetchOne($id);
-		self::assertTrue($record->sameRow($session->representations->getRecord($sibling)));
+		self::assertSame($record->getIdentity(), $session->representations->getRecord($sibling)->getIdentity());
 
 		$dto->details->code = 'B2';
 		self::assertTrue($session->flush());
@@ -90,7 +90,7 @@ final class ProjectionAttachmentTest extends TestCase
 		unset($dto);
 		gc_collect_cycles();
 		self::assertNull($weak->get());
-		self::assertTrue($record->sameRow($session->recordStore->find($items->getKey($id))));
+		self::assertSame($record->getIdentity(), $session->recordStore->find($items->getKey($id))->getIdentity());
 	}
 
 	public function testManualLoadPreservesPreExistingEditsAndRollsBackInsideAtomicScope(): void
@@ -370,7 +370,7 @@ final class ProjectionAttachmentTest extends TestCase
 		$db->sql("UPDATE items SET title = 'Beta' WHERE id = 1");
 		$second = $query->fetchOne(1);
 		$later = $session->representations->getRepresentation($second);
-		self::assertTrue($before->getRootRecord()->sameRow($later->getRootRecord()));
+		self::assertSame($before->getRootRecord()->getIdentity(), $later->getRootRecord()->getIdentity());
 		self::assertSame('Alpha', $before->getRootRecord()->get('title'));
 		self::assertSame('Beta', $later->getRootRecord()->get('title'));
 		self::assertCount(1, $session->recordStore->query($items));

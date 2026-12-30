@@ -54,7 +54,7 @@ final class RecordIngestionTest extends TestCase
 		self::assertSame([$first, $second], $store->query(new RecordSlice($items, ['tenant'], [7]))->getAll());
 
 		$result = $store->ingest($items, ['id' => 1, 'code' => 'free', 'label' => 'updated']);
-		self::assertTrue($first->sameRow($result));
+		self::assertSame($first->getIdentity(), $result->getIdentity());
 		self::assertSame('initial', $first->get('label'));
 		self::assertSame('free', $result->get('code'));
 		self::assertSame('updated', $result->get('label'));

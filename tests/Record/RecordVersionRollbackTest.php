@@ -39,7 +39,7 @@ final class RecordVersionRollbackTest extends TestCase
 		try {
 			$store->atomic(static function () use ($store, $items, $existing, &$newlyCreated): void {
 				$updated = $store->ingest($items, ['code' => 'a', 'id' => 1, 'price' => 200]);
-				self::assertTrue($updated->sameRow($existing));
+				self::assertSame($updated->getIdentity(), $existing->getIdentity());
 				self::assertSame(100, $existing->get('price'));
 				self::assertSame(200, $updated->get('price'));
 
@@ -169,6 +169,22 @@ final class RecordVersionRollbackTest extends TestCase
 		$store->ingest($items, ['owner' => 1], $first);
 	}
 
+	public function testIdentityIsIndependentOfVersionAndKeyInstance(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('price', 'int');
+		$items = $definitions->build()->getCollection('items');
+		$first = new Record($items, $items->getKey(1), ['price' => 10]);
+		$second = new Record($items, $items->getKey(1), ['price' => 15]);
+
+		self::assertNotSame($first->getKey(), $second->getKey());
+		self::assertSame($first->getIdentity(), $second->getIdentity());
+		self::assertNotSame($first->getFields(), $second->getFields());
+		self::assertNotSame($first->getIdentity(), (new Record($items, $items->getKey('1')))->getIdentity());
+	}
+
 	public function testKeylessRowsRemainSeparateEvenWithAnAlternateUniqueTuple(): void
 	{
 		$definitions = new Definitions();
@@ -181,7 +197,7 @@ final class RecordVersionRollbackTest extends TestCase
 		$first = $store->ingest($links, $row);
 		$second = $store->ingest($links, $row);
 		self::assertNull($first->getKey());
-		self::assertFalse($first->sameRow($second));
+		self::assertNotSame($first->getIdentity(), $second->getIdentity());
 		self::assertFalse($first->ref('target')->equals($second->ref('target')));
 		self::assertNull($store->findUnique($links, $row));
 		self::assertTrue($store->query($links)->isEmpty());

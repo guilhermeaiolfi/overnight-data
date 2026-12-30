@@ -93,12 +93,12 @@ final class Attempt
 	{
 		$this->addCommand($command);
 		$this->unlinkCommands[spl_object_id($command)] = [$owner, $name, $target];
-		$this->unlinksByEndpoint[$owner->getIdentityHash()][$name][$target->getIdentityHash()] = $command;
+		$this->unlinksByEndpoint[$owner->getIdentity()][$name][$target->getIdentity()] = $command;
 	}
 
 	public function unlinkCommandFor(Record $owner, string $name, Record $target): ?Command
 	{
-		$command = $this->unlinksByEndpoint[$owner->getIdentityHash()][$name][$target->getIdentityHash()] ?? null;
+		$command = $this->unlinksByEndpoint[$owner->getIdentity()][$name][$target->getIdentity()] ?? null;
 
 		return $command !== null && ! $command->isFrozen() ? $command : null;
 	}
@@ -111,7 +111,7 @@ final class Attempt
 			$link = $this->unlinkCommands[spl_object_id($outcome->command)] ?? null;
 			if ($link !== null && $outcome->applied()) {
 				[$owner, $name, $target] = $link;
-				$removed[$owner->getIdentityHash()][$name][$target->getIdentityHash()] = true;
+				$removed[$owner->getIdentity()][$name][$target->getIdentity()] = true;
 			}
 		}
 
@@ -445,7 +445,7 @@ final class Attempt
 
 		$rec = $replacement->getRecord();
 		if ($rec !== null) {
-			$this->primaryCommands[$rec->getIdentityHash()] = $replacement;
+			$this->primaryCommands[$rec->getIdentity()] = $replacement;
 		}
 		$this->participate($replacement->getCollection());
 		$this->replacedStrategies[$srcOid] = true;
@@ -483,11 +483,11 @@ final class Attempt
 	/** Return the primary Command for $record in this attempt, if any. */
 	public function primaryCommandFor(Record $record): ?Command
 	{
-		if ($record->sameRow($this->planningPrimary?->getRecord())) {
+		if ($record->getIdentity() === $this->planningPrimary?->getRecord()?->getIdentity()) {
 			return $this->planningPrimary;
 		}
 
-		return $this->primaryCommands[$record->getIdentityHash()] ?? null;
+		return $this->primaryCommands[$record->getIdentity()] ?? null;
 	}
 
 	/** @internal A later replacement must write its own link after intervening mutations. */
@@ -514,7 +514,7 @@ final class Attempt
 		$this->participate($command->getCollection());
 		$rec = $command->getRecord();
 		if ($rec !== null) {
-			$rowId = $rec->getIdentityHash();
+			$rowId = $rec->getIdentity();
 			if (! isset($this->primaryCommands[$rowId]) || $this->primaryCommands[$rowId]->isFrozen()) {
 				$this->primaryCommands[$rowId] = $command;
 			}
@@ -545,13 +545,13 @@ final class Attempt
 	/** @internal Includes frozen CREATEs while the round is still being prepared. */
 	public function hasPendingCreate(Record $record): bool
 	{
-		return ($this->pendingCreates[$record->getIdentityHash()] ?? 0) > 0;
+		return ($this->pendingCreates[$record->getIdentity()] ?? 0) > 0;
 	}
 
 	private function adjustPendingCreates(Command $command, int $delta): void
 	{
 		if ($command->kind === ChangeOperation::Create && ($record = $command->getRecord()) !== null) {
-			$id = $record->getIdentityHash();
+			$id = $record->getIdentity();
 			$this->pendingCreates[$id] = ($this->pendingCreates[$id] ?? 0) + $delta;
 		}
 	}
@@ -771,7 +771,7 @@ final class Attempt
 		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
 			$outcome = $this->outcomes[$i];
 			$command = $outcome->command;
-			if (! $outcome->applied() || ! $reference->record->sameRow($command->getRecord())) {
+			if (! $outcome->applied() || $reference->record->getIdentity() !== $command->getRecord()?->getIdentity()) {
 				continue;
 			}
 			if ($command->logicalOperation === ChangeOperation::Delete) {
@@ -795,7 +795,7 @@ final class Attempt
 	{
 		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
 			$outcome = $this->outcomes[$i];
-			if ($outcome->applied() && $record->sameRow($outcome->command->getRecord()) && $outcome->command->kind === ChangeOperation::Delete) {
+			if ($outcome->applied() && $record->getIdentity() === $outcome->command->getRecord()?->getIdentity() && $outcome->command->kind === ChangeOperation::Delete) {
 				return true;
 			}
 		}
@@ -871,13 +871,13 @@ final class Attempt
 		if (! $resolved instanceof ValueRef || isset($this->inserts[spl_object_id($value->record)])) {
 			return $resolved;
 		}
-		$key = $value->record->getIdentityHash() . ':' . $field;
+		$key = $value->record->getIdentity() . ':' . $field;
 		if (isset($visiting[$key])) {
 			return $value;
 		}
 		$visiting[$key] = true;
 		foreach ($this->commands as $cmd) {
-			if ($cmd->kind !== ChangeOperation::Create || ! $value->record->sameRow($cmd->getRecord())) {
+			if ($cmd->kind !== ChangeOperation::Create || $value->record->getIdentity() !== $cmd->getRecord()?->getIdentity()) {
 				continue;
 			}
 			if ($cmd->values->has($field)) {

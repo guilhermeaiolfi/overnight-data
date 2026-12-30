@@ -519,11 +519,12 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			return $this->recordStore->ingest($collection, $fields);
 		}
 
-		return $this->recordStore->ingestAndAttach(
-			$collection,
-			$fields,
-			fn (Record $record) => $this->attacher->attachRecord($dto, $schema, $record, $row),
-		);
+		$record = $this->recordStore->prepare($collection, $fields);
+		$tracked = $this->attacher->prepareRecord($dto, $schema, $record, $row);
+		$this->recordStore->install($record);
+		$this->representations->attach($dto, $tracked);
+
+		return $record;
 	}
 
 	/**
@@ -709,9 +710,9 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$this->pending = array_values(array_filter(
 				$this->pending,
 				static fn ($item): bool => $item instanceof PendingReplacement
-					? ! $ownerRec->sameRow($item->owner) || $item->relation !== $definition
+					? $ownerRec->getIdentity() !== $item->owner->getIdentity() || $item->relation !== $definition
 					: ! is_array($item)
-						|| ! $ownerRec->sameRow($item['owner'])
+						|| $ownerRec->getIdentity() !== $item['owner']->getIdentity()
 						|| $item['change']->relation !== $relation
 						|| $item['change']->action === 'unlink',
 			));
