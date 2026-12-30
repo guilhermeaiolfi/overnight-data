@@ -70,16 +70,20 @@ final readonly class RepresentationAttacher
 		));
 	}
 
-	/** @param array<string, mixed> $confirmedRow Confirmed fields on the record; overrides DTO values in the baseline. */
+	/**
+	 * @param array<string, mixed> $confirmedRow Confirmed fields on the record; overrides DTO values in the baseline.
+	 * @param array<string, mixed>|null $properties Pre-captured DTO properties (skips live DTO read when supplied).
+	 */
 	public function attachRecord(
 		object $dto,
 		RepresentationSchema $schema,
 		Record $record,
 		array $confirmedRow = [],
 		?PropertySnapshot $reader = null,
+		?array $properties = null,
 	): TrackedRepresentation {
 		$key = $schema->getRepresentedSourceKey();
-		$properties = ($reader ?? new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedPaths());
+		$properties ??= ($reader ?? new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedPaths());
 		$fieldBindings = [];
 		$computedValues = [];
 		if ($confirmedRow !== []) {

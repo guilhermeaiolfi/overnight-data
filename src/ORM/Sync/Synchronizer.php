@@ -1371,6 +1371,7 @@ final class Synchronizer
 		if ($this->activeObservations === null) {
 			return;
 		}
+		$observed = [];
 		foreach ($schema->getSources() as $source) {
 			if (! $source->isRepresented()) {
 				continue;
@@ -1378,16 +1379,22 @@ final class Synchronizer
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
 				if (array_key_exists($path, $props)) {
-					$this->activeObservations->recordScalar($dto, $path, TrackedRepresentation::isolateField($props[$path], $path));
+					$observed[$path] = TrackedRepresentation::isolateField($props[$path], $path);
 				}
 			}
 		}
 		foreach ($schema->getComputedNodes() as $computed) {
 			$path = $computed->getPath();
 			if (array_key_exists($path, $props)) {
-				$this->activeObservations->recordScalar($dto, $path, TrackedRepresentation::isolateComputed($props[$path], $path));
+				$observed[$path] = TrackedRepresentation::isolateComputed($props[$path], $path);
 			}
 		}
+		foreach ($props as $path => $value) {
+			if (is_string($path) && ! array_key_exists($path, $observed) && TrackedRepresentation::unselectedWritableField($schema, $path, $value) !== null) {
+				$observed[$path] = TrackedRepresentation::isolateField($value, $path);
+			}
+		}
+		$this->activeObservations->recordScalars($dto, $observed);
 	}
 
 	private function assertTargetCollection(CollectionInterface $actual, ?RelationInterface $relDef, ?CollectionInterface $expected): void

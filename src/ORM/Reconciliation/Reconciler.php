@@ -78,7 +78,13 @@ final class Reconciler
 			if ($rec->isDeleted()) {
 				continue;
 			}
-			$tracked = $this->attacher->attachRecord($dto, $created->schema, $rec, reader: $reader);
+			$tracked = $this->attacher->attachRecord(
+				$dto,
+				$created->schema,
+				$rec,
+				reader: $reader,
+				properties: $evidence->getScalars($dto),
+			);
 			[$boundFields, $boundValues] = $this->reconcileScalars($dto, $tracked, $reader, null, $evidence, $issues);
 			$representations->syncRepresentation($tracked, $boundFields, $boundValues);
 			$createdDtoIds[spl_object_id($dto)] = true;
@@ -198,10 +204,6 @@ final class Reconciler
 					continue;
 				}
 				if (! $record->has($column)) {
-					if ($created && $present) {
-						$tracked->fieldBaseline[$path] = TrackedRepresentation::isolateField($props[$path], $path);
-					}
-
 					continue;
 				}
 
@@ -214,8 +216,9 @@ final class Reconciler
 						// Field was absent during sync capture and assigned afterwards.
 						$lateEdit = $present;
 					} else {
-						$observed = array_key_exists($path, $tracked->fieldBaseline) ? $tracked->fieldBaseline[$path] : $current;
-						$lateEdit = $present && ! ValueComparison::equals($current, $observed);
+						$lateEdit = $present
+							&& array_key_exists($path, $tracked->fieldBaseline)
+							&& ! ValueComparison::equals($current, $tracked->fieldBaseline[$path]);
 					}
 					if ($lateEdit) {
 						$issues[] = new ReconciliationIssue(

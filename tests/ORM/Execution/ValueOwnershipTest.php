@@ -927,6 +927,181 @@ final class ValueOwnershipTest extends TestCase
 		self::assertSame([$replacement], $parent->children);
 	}
 
+	// ── Round-2 regressions (created DTO late edits & relation array refs) ──
+
+	public function testCreatedAndDiscoveredDtosHandleLateMutableAndImmutableEditsDuringBeforeCommit(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE parents (id INTEGER PRIMARY KEY, meta TEXT, note TEXT, extra TEXT)');
+		$db->sql('CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL, meta TEXT)');
+
+		$definitions = new Definitions();
+		$parents = $definitions->collection('parents')->primaryKey('id');
+		$parents->field('id', 'int');
+		$parents->field('meta', 'json')->nullable(true);
+		$parents->field('note', 'string')->nullable(true);
+		$parents->field('extra', 'string')->nullable(true);
+		$parents->hasMany('children', 'children')->innerKey('id')->outerKey('parentId');
+
+		$children = $definitions->collection('children')->primaryKey('id');
+		$children->field('id', 'int');
+		$children->field('parentId', 'int')->column('parent_id');
+		$children->field('meta', 'json')->nullable(true);
+
+		$registry = $definitions->build();
+		$parentsCol = $registry->getCollection('parents');
+		$schema = new RepresentationSchema($parentsCol, [
+			'id',
+			'meta',
+			'note',
+			'echo' => new OwnershipMetaEchoComputed(),
+			'children' => ['id', 'parentId', 'meta'],
+		]);
+
+		$cases = [
+			'confirmed-scalar' => [fn (OwnershipCreatedParentDto $d, stdClass $c) => $d->meta = new stdClass(), 'meta', true],
+			'discovered-child' => [fn (OwnershipCreatedParentDto $d, stdClass $c) => $c->meta = new stdClass(), 'child.meta', true],
+			'unconfirmed-field' => [fn (OwnershipCreatedParentDto $d, stdClass $c) => $d->note = new DateTime(), 'note', false],
+			'computed' => [fn (OwnershipCreatedParentDto $d, stdClass $c) => $d->echo = new stdClass(), 'echo', true],
+			'unselected-field' => [fn (OwnershipCreatedParentDto $d, stdClass $c) => $d->extra = new stdClass(), 'extra', false],
+		];
+
+		foreach ($cases as $name => [$mutate, $expectedIssue, $expectIssue]) {
+			$session = new Session($db, $registry);
+			$child = new stdClass();
+			$child->meta = ['c' => 1];
+			$dto = new OwnershipCreatedParentDto();
+			$dto->meta = ['v' => 1];
+			$dto->echo = ['v' => 1];
+			$dto->children = [$child];
+			unset($dto->note, $dto->extra);
+
+			$session->create($dto, $schema);
+			$session->on(ReportHook::BeforeCommit, static function () use ($mutate, $dto, $child): void {
+				$mutate($dto, $child);
+			});
+
+			self::assertTrue($session->flush(), "Case '{$name}' must finish reconciliation without PostCommitException.");
+			if ($expectIssue) {
+				$target = $expectedIssue === 'child.meta' ? $child : $dto;
+				$path = $expectedIssue === 'child.meta' ? 'meta' : $expectedIssue;
+				self::assertTrue(
+					$session->getLastReconciliation()->hasIssueFor($target, $path, ReconciliationIssueKind::LateLocalEdit),
+					"Case '{$name}' expected LateLocalEdit on '{$path}'.",
+				);
+			}
+
+			try {
+				$session->flush();
+				self::fail("Case '{$name}' expected subsequent flush() to reject the mutable value pre-SQL.");
+			} catch (ImmutableValueException) {
+				// Expected pre-SQL rejection.
+			}
+		}
+
+		// Valid immutable late edit on an unconfirmed field must persist on the next flush (7b).
+		$session = new Session($db, $registry);
+		$dto = new OwnershipCreatedParentDto();
+		$dto->meta = ['v' => 1];
+		$dto->echo = ['v' => 1];
+		unset($dto->note, $dto->extra);
+		$session->create($dto, $schema);
+		$session->on(ReportHook::BeforeCommit, static function () use ($dto): void {
+			$dto->note = 'late-note';
+		});
+
+		self::assertTrue($session->flush());
+		self::assertSame('late-note', $dto->note);
+		self::assertTrue($session->flush());
+		$row = $db->fetchOne('SELECT note FROM parents WHERE id = (SELECT MAX(id) FROM parents)');
+		self::assertSame(['note' => 'late-note'], $row);
+	}
+
+	public function testRelationObservationSnapshotDetachesArrayReferences(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE parents (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL, label TEXT NOT NULL)');
+		$db->sql('INSERT INTO parents VALUES (1)');
+		$db->sql("INSERT INTO children VALUES (10, 1, 'ok')");
+
+		$definitions = new Definitions();
+		$parents = $definitions->collection('parents')->primaryKey('id');
+		$parents->field('id', 'int');
+		$parents->hasMany('children', 'children')->innerKey('id')->outerKey('parentId');
+
+		$children = $definitions->collection('children')->primaryKey('id');
+		$children->field('id', 'int');
+		$children->field('parentId', 'int')->column('parent_id');
+		$children->field('label', 'string');
+
+		$registry = $definitions->build();
+		$parentsCol = $registry->getCollection('parents');
+		$childrenCol = $registry->getCollection('children');
+		$session = new Session($db, $registry);
+
+		$schema = new RepresentationSchema($parentsCol, [
+			'id',
+			'children' => ['id', 'parentId', 'label'],
+		]);
+		$childRef = new OwnershipReadonlyChild(10, 1, 'ok');
+		$parent = new stdClass();
+		$parent->id = 1;
+		$parent->children = [&$childRef];
+		$session->adopt($parent, $schema);
+
+		$replacement = new OwnershipReadonlyChild(10, 1, 'ok');
+		$session->delete($session->identify($childrenCol, ['id' => 10]));
+		$session->on(ReportHook::BeforeCommit, static function () use (&$childRef, $replacement): void {
+			$childRef = $replacement;
+		});
+
+		self::assertTrue($session->flush());
+		self::assertTrue($session->getLastReconciliation()->hasIssueFor($parent, 'children', ReconciliationIssueKind::LateLocalEdit));
+		self::assertSame([$replacement], $parent->children);
+	}
+
+	public function testReplacementSnapshotDetachesArrayReferences(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE parents (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER NULL)');
+		$db->sql('INSERT INTO parents VALUES (1)');
+		$db->sql('INSERT INTO children VALUES (10, 1), (20, NULL), (30, NULL)');
+
+		$definitions = new Definitions();
+		$parents = $definitions->collection('parents')->primaryKey('id');
+		$parents->field('id', 'int');
+		$parents->hasMany('children', 'children')->innerKey('id')->outerKey('parentId')->nullable(true);
+
+		$children = $definitions->collection('children')->primaryKey('id');
+		$children->field('id', 'int');
+		$children->field('parentId', 'int')->column('parent_id')->nullable(true);
+
+		$registry = $definitions->build();
+		$parentsCol = $registry->getCollection('parents');
+		$childrenCol = $registry->getCollection('children');
+		$session = new Session($db, $registry);
+		$query = $session->query($parentsCol)->select('id');
+		$query->relation('children')->select('id', 'parentId')->load();
+		$parent = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$childQuery = $session->query($childrenCol)->select('id', 'parentId')->to(stdClass::class)->writable($session);
+		$c20 = $childQuery->fetchOne(20);
+		$c30 = $childQuery->fetchOne(30);
+		$ref = $parent->children[0];
+		$parent->children = [&$ref];
+
+		$session->relation($parent, 'children')->replace([$c20]);
+		$ref = $c30;
+
+		self::assertTrue($session->flush());
+		self::assertSame([
+			['id' => 10, 'parent_id' => null],
+			['id' => 20, 'parent_id' => 1],
+			['id' => 30, 'parent_id' => 1],
+		], $db->fetchAll('SELECT id, parent_id FROM children ORDER BY id'));
+	}
+
 	private function basicRegistry(): Registry
 	{
 		$definitions = new Definitions();
@@ -1083,4 +1258,15 @@ final readonly class OwnershipReadonlyChild
 		public string $label,
 	) {
 	}
+}
+
+final class OwnershipCreatedParentDto
+{
+	public int $id;
+	public mixed $meta;
+	public mixed $note;
+	public mixed $echo;
+	public mixed $extra;
+	/** @var list<object> */
+	public array $children = [];
 }

@@ -21,6 +21,9 @@ interface SyncObservationInterface
 
 	public function scalar(object $dto, string $path): mixed;
 
+	/** @return array<string, mixed> */
+	public function getScalars(object $dto): array;
+
 	public function hasRelation(object $dto, string $relationPath): bool;
 
 	public function relation(object $dto, string $relationPath): mixed;

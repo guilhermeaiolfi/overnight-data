@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Sync;
 
 use function array_key_exists;
-use function array_values;
 use function is_array;
 use LogicException;
 use ON\Data\Record\Record;
@@ -62,13 +61,6 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 		return isset($this->explicitUpdates[$dto]);
 	}
 
-	public function recordScalar(object $dto, string $path, mixed $value): void
-	{
-		$this->assertOpen();
-		$this->scalars[$dto] ??= [];
-		$this->scalars[$dto][$path] = $value;
-	}
-
 	/** @param array<string, mixed> $values */
 	public function recordScalars(object $dto, array $values): void
 	{
@@ -79,8 +71,15 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 	public function recordRelation(object $dto, string $relationPath, mixed $value): void
 	{
 		$this->assertOpen();
+		if (is_array($value)) {
+			$detached = [];
+			foreach ($value as $item) {
+				$detached[] = $item;
+			}
+			$value = $detached;
+		}
 		$this->relations[$dto] ??= [];
-		$this->relations[$dto][$relationPath] = is_array($value) ? array_values($value) : $value;
+		$this->relations[$dto][$relationPath] = $value;
 	}
 
 	/** @var array<int, array<string, list<Record>>> */
@@ -90,7 +89,11 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 	public function recordReplacement(Record $owner, string $relation, array $targets): void
 	{
 		$this->assertOpen();
-		$this->replacements[spl_object_id($owner)][$relation] = $targets;
+		$detached = [];
+		foreach ($targets as $target) {
+			$detached[] = $target;
+		}
+		$this->replacements[spl_object_id($owner)][$relation] = $detached;
 	}
 
 	/** @return list<Record>|null */
@@ -112,6 +115,11 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 	public function scalar(object $dto, string $path): mixed
 	{
 		return $this->scalars[$dto][$path] ?? null;
+	}
+
+	public function getScalars(object $dto): array
+	{
+		return $this->scalars[$dto] ?? [];
 	}
 
 	public function hasRelation(object $dto, string $relationPath): bool

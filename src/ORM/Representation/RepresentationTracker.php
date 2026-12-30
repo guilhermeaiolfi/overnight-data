@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Representation;
 
-use function array_values;
 use function is_object;
 use LogicException;
 use ON\Data\ORM\Sync\SyncObservationInterface;
@@ -156,9 +155,13 @@ final class RepresentationTracker
 			$saved['relations'][$relation] ??= $tracked->relationBaselines[$relation] ?? false;
 			$state[$tracked] = $saved;
 		}
+		$detachedMembers = [];
+		foreach ($members as $member) {
+			$detachedMembers[] = $member;
+		}
 		$entry = [
 			'coverage' => $coverage,
-			'members' => array_values($members),
+			'members' => $detachedMembers,
 			'singular' => $singular,
 			'filtered' => $filtered,
 			'orderSpec' => $orderSpec,
