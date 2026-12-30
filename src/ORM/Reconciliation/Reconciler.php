@@ -34,6 +34,7 @@ use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\ValueNodeInterface;
+use ON\Data\Support\ImmutableValue;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Data\Support\ValueComparison;
 use function sort;
@@ -205,7 +206,7 @@ final class Reconciler
 				}
 
 				$confirmed = $record->get($column);
-				$current = TrackedRepresentation::isolateField($props[$path] ?? null, $path);
+				$current = $props[$path] ?? null;
 				if (! $present || ! ValueComparison::equals($current, $confirmed)) {
 					if ($evidence->hasScalar($dto, $path)) {
 						$lateEdit = $present && ! ValueComparison::equals($current, $evidence->scalar($dto, $path));
@@ -282,7 +283,7 @@ final class Reconciler
 					$observed = $evidence->scalar($dto, $path);
 					$present = array_key_exists($path, $props);
 					$current = $props[$path] ?? null;
-					if ($present && ! ValueComparison::equals(TrackedRepresentation::isolateComputed($current, $path), $observed)) {
+					if ($present && ! ValueComparison::equals($current, $observed)) {
 						$issues[] = new ReconciliationIssue(
 							$dto,
 							$path,
@@ -318,7 +319,7 @@ final class Reconciler
 				continue;
 			}
 
-			$current = TrackedRepresentation::isolateComputed($props[$path] ?? null, $path);
+			$current = $props[$path] ?? null;
 			if (! $present || ! ValueComparison::equals($current, $confirmed)) {
 				if ($evidence->hasScalar($dto, $path)) {
 					$lateEdit = $present && ! ValueComparison::equals($current, $evidence->scalar($dto, $path));
@@ -399,7 +400,7 @@ final class Reconciler
 			$nav = RelationDispatcher::navigate($relDef, $rec, $records, $this->services);
 			$hasObserved = $evidence->hasRelation($dto, $relProp);
 			$observed = $hasObserved ? $evidence->relation($dto, $relProp) : null;
-			$lateEdit = $hasObserved && ! ValueComparison::equals($current, $observed);
+			$lateEdit = $hasObserved && ! self::sameRelationValue($current, $observed);
 			$removed = $ownerUnlinks[$relName] ?? [];
 
 			if ($meta['singular']) {
@@ -901,6 +902,26 @@ final class Reconciler
 		$pairs = $this->extractProjectedPairs($singular ? [$value] : $value, $representations);
 
 		return array_column($pairs, 1);
+	}
+
+	private static function sameRelationValue(mixed $left, mixed $right, int $depth = 0): bool
+	{
+		if ($depth > ImmutableValue::MAX_DEPTH) {
+			return false;
+		}
+		if (! is_array($left) || ! is_array($right)) {
+			return $left === $right;
+		}
+		if (count($left) !== count($right) || array_keys($left) !== array_keys($right)) {
+			return false;
+		}
+		foreach ($left as $key => $value) {
+			if (! self::sameRelationValue($value, $right[$key], $depth + 1)) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	private function refresh(object $dto, array $values): void

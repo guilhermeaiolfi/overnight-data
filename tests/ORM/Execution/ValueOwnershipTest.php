@@ -20,8 +20,10 @@ use ON\Data\Mapper\StorageTypeProviderInterface;
 use ON\Data\ORM\Execution\AffectedRecord;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
@@ -816,6 +818,115 @@ final class ValueOwnershipTest extends TestCase
 		self::assertSame(1, $postRecord->get('authorId'));
 	}
 
+	// ── Reconciliation late-edit regressions (PR 1 review P1 #1 & P1 #2) ────
+
+	public function testLateMutableEditOnPublishedScalarRecordsIssueWithoutAbortingReconciliation(): void
+	{
+		[$db, $registry, $gateway] = $this->sqliteMoneyFixture();
+		$db->sql("INSERT INTO orders (id, meta) VALUES (1, '{\"a\":1}')");
+		$orders = $registry->getCollection('orders');
+		$session = new Session($db, $registry, gateway: $gateway);
+
+		$dto = $session->query($orders)->select('id', 'meta')->to(stdClass::class)->writable($session)->fetchOne(1);
+		$late = (object) ['bad' => true];
+		$session->update(['id' => 1, 'meta' => ['a' => 2]], $orders);
+		$session->on(ReportHook::BeforeCommit, static function () use ($dto, $late): void {
+			$dto->meta = $late;
+		});
+
+		self::assertTrue($session->flush());
+		self::assertTrue($session->getLastReconciliation()->hasIssueFor($dto, 'meta', ReconciliationIssueKind::LateLocalEdit));
+		self::assertSame($late, $dto->meta);
+		self::assertSame(['a' => 2], $session->recordStore->find($orders->getKey(['id' => 1]))?->get('meta'));
+
+		try {
+			$session->flush();
+			self::fail('Expected the subsequent flush to reject the mutable value pre-SQL.');
+		} catch (ImmutableValueException $error) {
+			self::assertStringContainsString('stdClass', $error->getMessage());
+		}
+
+		self::assertSame(['meta' => '{"a":2}'], $db->fetchOne('SELECT meta FROM orders WHERE id = 1'));
+	}
+
+	public function testLateMutableEditOnComputedPropertyRecordsIssueWithoutAbortingReconciliation(): void
+	{
+		[$db, $registry, $gateway] = $this->sqliteMoneyFixture();
+		$db->sql("INSERT INTO orders (id, total, meta) VALUES (1, 'USD:100', '{\"a\":1}')");
+		$orders = $registry->getCollection('orders');
+		$session = new Session($db, $registry, gateway: $gateway);
+
+		$query = $session->query($orders)->select('id', new OwnershipMetaEchoComputed());
+		$completeDto = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$lateComplete = (object) ['bad' => 'complete'];
+
+		$incompleteSchema = new RepresentationSchema($orders, ['id', 'pair' => new OwnershipWritablePairComputed()]);
+		$incompleteDto = (object) [
+			'id' => 1,
+			'pair' => ['meta' => ['a' => 1], 'total' => new OwnershipMoney(100, 'USD')],
+		];
+		$session->adopt($incompleteDto, $incompleteSchema);
+		$lateIncomplete = (object) ['bad' => 'incomplete'];
+
+		$session->update(['id' => 1, 'meta' => ['a' => 2]], $orders);
+		$session->on(ReportHook::BeforeCommit, static function () use ($completeDto, $incompleteDto, $lateComplete, $lateIncomplete): void {
+			$completeDto->echo = $lateComplete;
+			$incompleteDto->pair = $lateIncomplete;
+		});
+
+		self::assertTrue($session->flush());
+		$report = $session->getLastReconciliation();
+		self::assertTrue($report->hasIssueFor($completeDto, 'echo', ReconciliationIssueKind::LateLocalEdit));
+		self::assertTrue($report->hasIssueFor($incompleteDto, 'pair', ReconciliationIssueKind::LateLocalEdit));
+		self::assertSame($lateComplete, $completeDto->echo);
+		self::assertSame($lateIncomplete, $incompleteDto->pair);
+		self::assertSame(['a' => 2], $session->recordStore->find($orders->getKey(['id' => 1]))?->get('meta'));
+	}
+
+	public function testLateEditReplacingReadonlyRelationDtoWithEqualValuesIsDetected(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE parents (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL, label TEXT NOT NULL)');
+		$db->sql('INSERT INTO parents VALUES (1)');
+		$db->sql("INSERT INTO children VALUES (10, 1, 'ok')");
+
+		$definitions = new Definitions();
+		$parents = $definitions->collection('parents')->primaryKey('id');
+		$parents->field('id', 'int');
+		$parents->hasMany('children', 'children')->innerKey('id')->outerKey('parentId');
+
+		$children = $definitions->collection('children')->primaryKey('id');
+		$children->field('id', 'int');
+		$children->field('parentId', 'int')->column('parent_id');
+		$children->field('label', 'string');
+
+		$registry = $definitions->build();
+		$parentsCol = $registry->getCollection('parents');
+		$childrenCol = $registry->getCollection('children');
+		$session = new Session($db, $registry);
+
+		$schema = new RepresentationSchema($parentsCol, [
+			'id',
+			'children' => ['id', 'parentId', 'label'],
+		]);
+		$parent = (object) [
+			'id' => 1,
+			'children' => [new OwnershipReadonlyChild(10, 1, 'ok')],
+		];
+		$session->adopt($parent, $schema);
+
+		$replacement = new OwnershipReadonlyChild(10, 1, 'ok');
+		$session->delete($session->identify($childrenCol, ['id' => 10]));
+		$session->on(ReportHook::BeforeCommit, static function () use ($parent, $replacement): void {
+			$parent->children = [$replacement];
+		});
+
+		self::assertTrue($session->flush());
+		self::assertTrue($session->getLastReconciliation()->hasIssueFor($parent, 'children', ReconciliationIssueKind::LateLocalEdit));
+		self::assertSame([$replacement], $parent->children);
+	}
+
 	private function basicRegistry(): Registry
 	{
 		$definitions = new Definitions();
@@ -916,5 +1027,60 @@ final readonly class OwnershipEchoComputed extends Computed
 	public function get(array $values): mixed
 	{
 		return $values['payload'];
+	}
+}
+
+final readonly class OwnershipMetaEchoComputed extends Computed
+{
+	public function name(): string
+	{
+		return 'echo';
+	}
+
+	public function inputs(): array
+	{
+		return ['meta'];
+	}
+
+	public function get(array $values): mixed
+	{
+		return $values['meta'];
+	}
+}
+
+final readonly class OwnershipWritablePairComputed extends Computed
+{
+	public function name(): string
+	{
+		return 'pair';
+	}
+
+	public function inputs(): array
+	{
+		return ['meta', 'total'];
+	}
+
+	public function get(array $values): mixed
+	{
+		return [
+			'meta' => $values['meta'],
+			'total' => $values['total'],
+		];
+	}
+
+	/** @return array<string, mixed> */
+	public function set(mixed $value): array
+	{
+		return is_array($value) ? $value : [];
+	}
+}
+
+final readonly class OwnershipReadonlyChild
+{
+	public function __construct(
+		public int $id,
+		public int $parentId,
+		public string $label,
+	) {
 	}
 }
