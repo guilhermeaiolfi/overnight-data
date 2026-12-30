@@ -73,6 +73,15 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		$targetPending = pendingJoinInputs($targetUpdate, $targetKey);
 		[$values, $agreements] = $this->mergeEndpointRefs($relation, $owner, $target, $ownerPending, $targetPending);
 
+		// A keyless row cannot be indexed, but an observed unique link already
+		// satisfies an attach when neither endpoint is changing.
+		if ($realized instanceof RelationLink && ! $through->hasPrimaryKey()
+			&& $ownerPending === [] && $targetPending === [] && $mutation->payload === []
+			&& $this->identifiesMembership($through, $values)
+			&& $attempt->hasObservedMember($owner, $relation->getName(), $target)) {
+			return;
+		}
+
 		$rawDefaults = $relation->getMetadata('orm.default_pivot_values', []);
 		/** @var array<string, mixed> $defaults */
 		$defaults = is_array($rawDefaults) ? $rawDefaults : [];

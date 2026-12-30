@@ -308,6 +308,26 @@ final class OrderProductsTest extends TestCase
 		self::assertSame([['product_id' => 10]], $db->fetchAll('SELECT product_id FROM order_items WHERE order_id=1'));
 	}
 
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testAttachingAnObservedUniqueEndpointPreservesItsKeylessRow(bool $filtered): void
+	{
+		[$orders, $session, $db] = $this->fixture(keyed: false, unique: true);
+		$orders->products->select('name');
+		if ($filtered) {
+			$orders->products->where($orders->products->id->eq(10));
+		}
+		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
+		$product = $order->products[0];
+		$changes = $db->fetchOne('SELECT total_changes() AS n');
+		$session->relation($order, 'products')->attach(10);
+		self::assertTrue($session->flush());
+		self::assertSame([$product], $order->products);
+		self::assertTrue($session->flush());
+		self::assertSame($changes, $db->fetchOne('SELECT total_changes() AS n'));
+		self::assertSame([['slot' => 1, 'qty' => 2]], $db->fetchAll('SELECT slot, qty FROM order_items WHERE order_id = 1'));
+	}
+
 	public function testKeylessMembershipIsReadInsideTheTransactionOnceForAffectedOwners(): void
 	{
 		[$orders, $session, $db, $pdo] = $this->fixture(keyed: false, unique: true);

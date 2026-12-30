@@ -55,17 +55,10 @@ final class RelationReadback
 			if (! array_filter($path->membershipCollections(), static fn (CollectionInterface $member) => ! $member->hasPrimaryKey())) {
 				continue;
 			}
-			foreach ($tracker->getProjections($owner) as $tracked) {
-				foreach ($tracked->relationBaselines as $property => $baseline) {
-					if (($baseline['relationName'] ?? $property) !== $name) {
-						continue;
-					}
-					$id = spl_object_id($relation);
-					$this->batches[$id] ??= ['relation' => $relation, 'keys' => []];
-					$this->batches[$id]['keys'][$owner->getIdentityHash()] = $key->getValues();
-
-					break 2;
-				}
+			if ($tracker->observes($owner, $name)) {
+				$id = spl_object_id($relation);
+				$this->batches[$id] ??= ['relation' => $relation, 'keys' => []];
+				$this->batches[$id]['keys'][$owner->getIdentityHash()] = $key->getValues();
 			}
 		}
 	}
