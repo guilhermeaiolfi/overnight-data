@@ -46,7 +46,7 @@ Use `getValue()` for a single field. The stored identity is the ordered field ma
 
 A `Record` is an immutable observation. Later reads and writes can replace the version in the store. To read the latest managed version, call `$store->find($key)`. Compare observations with `$first->sameRow($second)` when you care about row identity. Use `===` to check for the exact same version.
 
-A complete alternate unique tuple can locate an existing row for a partial update. An observation without a complete primary key stays local until you pass it to `$store->ingest($collection, $remainingFields, $partial)` with the missing components. If that key already exists, only fields supplied in the completion call update the managed row. Collections without a primary key stay outside the store even when they declare a unique index. This includes unkeyed through rows. When a write affects such a path, reconciliation can verify membership with a scoped relation read. In-memory navigation alone cannot prove that membership.
+A complete alternate unique tuple can locate an existing row for a partial update. An observation without a complete primary key stays local until you pass it to `$store->ingest($collection, $remainingFields, $partial)` with the missing components. If that key already exists, only fields supplied in the completion call update the managed row. Collections without a primary key stay outside the store even when they declare a unique index. This includes unkeyed through rows.
 
 Use `$record->ref('fieldName')` for each referenced field, including each component of a composite key. A pending insert gains a database identity through its execution result. After commit use the write intent's `getKey()` to look up the row. A retained draft never changes.
 
@@ -259,6 +259,10 @@ A writable session fetch loads logical values and keys into the store before map
 The store combines fields from selected sources and relation loaders by declared identity as rows arrive. Each supplied field replaces its previous value, including when the new value is null. Omitted fields keep their values. Aliases for the same field within one source row must agree. A failed fetch, mapping or attachment restores the previous values, indexes, slices and attachments.
 
 A known-key relation load uses the same publication process. The owner tuple is only a correlation input. Unkeyed through rows supply neither persistent identities nor complete through-row coverage.
+
+A projection can know its related endpoints even when the through collection has no primary key. A confirmed targeted unlink removes that endpoint. For attaches and replacements on tracked owners, the session verifies visible membership before commit using scoped list queries batched by relation and owner key. These queries run with the session's read permissions. Projections of the same owner share the result. Filtered projections retain their limited coverage, and reconciliation runs without querying the database.
+
+A direct write to an unkeyed collection may lack enough information to identify which owners changed. In that case the session withdraws the completeness guarantee for affected paths without inferring that their membership is empty. Reload the relation to obtain current membership.
 
 After commit, the session maps confirmed values back into the same DTO using the selected paths as input keys. Use `#[MapFrom('manager'), MapTo('manager')] public string $label;` for a two-way alias. `MapTo` alone only changes output. A custom mapper exposing private values needs a writer that can update the instance. Declared groups use recursive mapping so updates preserve unselected siblings.
 

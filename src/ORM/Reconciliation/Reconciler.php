@@ -18,8 +18,8 @@ use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Policy\RejectUnknownKeysPolicy;
 use ON\Data\Mapper\PropertySnapshot;
-use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Relation\RelationDispatcher;
+use ON\Data\ORM\Relation\RelationReadback;
 use ON\Data\ORM\Representation\RepresentationAttacher;
 use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Representation\TrackedRepresentation;
@@ -27,6 +27,7 @@ use ON\Data\ORM\Sync\DiscoveredRelation;
 use ON\Data\ORM\Sync\SyncObservationInterface;
 use ON\Data\Query\Result\MaterializedFields;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\FieldNode;
@@ -59,13 +60,13 @@ final class Reconciler
 	 */
 	public function reconcile(
 		RepresentationTracker $representations,
-		Session $session,
+		RecordStore $records,
+		RelationReadback $readback,
 		PublishedRecordChanges $publication,
 		SyncObservationInterface $evidence,
 	): ReconciliationReport {
 		/** @var list<ReconciliationIssue> $issues */
 		$issues = [];
-		$records = $session->recordStore;
 		/** @var array<int, true> $createdDtoIds */
 		$createdDtoIds = [];
 		$reader = new PropertySnapshot($this->gateway);
@@ -123,7 +124,8 @@ final class Reconciler
 					$reader->read($dto),
 					$reader,
 					$representations,
-					$session,
+					$records,
+					$readback,
 					$publication,
 					$evidence,
 					$issues,
@@ -379,13 +381,13 @@ final class Reconciler
 		array $props,
 		PropertySnapshot $reader,
 		RepresentationTracker $representations,
-		Session $session,
+		RecordStore $records,
+		RelationReadback $readback,
 		PublishedRecordChanges $publication,
 		SyncObservationInterface $evidence,
 		array &$issues,
 	): void {
 		$rec = $tracked->getRootRecord();
-		$records = $session->recordStore;
 		$ownerUnlinks = $publication->unlinks[$rec->getIdentityHash()] ?? [];
 		foreach ($tracked->relationBaselines as $relProp => $meta) {
 			if (! array_key_exists($relProp, $props)) {
@@ -402,20 +404,14 @@ final class Reconciler
 				continue;
 			}
 
-			$nav = RelationDispatcher::navigate($relDef, $rec, $records, $this->services);
-			// An unkeyed intermediate has no store membership. Verify the visible
-			// endpoints through the same scoped loader when a write affected it.
-			foreach ($relDef->getRelationPath()->navigationPath() as $step) {
-				if ($step->target->hasPrimaryKey() || ! $publication->affects($step->target)) {
-					continue;
+			$nav = $readback->getMembership($rec, $relDef);
+			if ($nav === null) {
+				$nav = RelationDispatcher::navigate($relDef, $rec, $records, $this->services);
+			} else {
+				$nav['members'] = array_map($records->getCurrent(...), $nav['members']);
+				if ($meta['coverage'] === RelationCoverage::Full) {
+					$tracked->relationBaselines[$relProp]['coverage'] = $nav['coverage'];
 				}
-				$values = $rec->getScalarTuple($relDef->getRelationPath()->ownerKeyPairing()->getLeftFields());
-				if ($values !== null && ! $rec->isDeleted()) {
-					$nav = $session->query($rec->collection)->fetchRelationByKey($relName, $values, $rec->getKey());
-					$nav['members'] = array_map($records->getCurrent(...), $nav['members']);
-				}
-
-				break;
 			}
 			$hasObserved = $evidence->hasRelation($dto, $relProp);
 			$observed = $hasObserved ? $evidence->relation($dto, $relProp) : null;

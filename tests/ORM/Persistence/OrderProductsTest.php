@@ -9,6 +9,7 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\Attribute\MapCollection;
 use ON\Data\Mapper\Attribute\MapFrom;
+use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\Query\Exception\RelationSelectionException;
@@ -305,6 +306,71 @@ final class OrderProductsTest extends TestCase
 		self::assertSame([$product], $order->products);
 		self::assertTrue($session->flush());
 		self::assertSame([['product_id' => 10]], $db->fetchAll('SELECT product_id FROM order_items WHERE order_id=1'));
+	}
+
+	public function testKeylessMembershipIsReadInsideTheTransactionOnceForAffectedOwners(): void
+	{
+		[$orders, $session, $db, $pdo] = $this->fixture(keyed: false, unique: true);
+		$db->sql('INSERT INTO orders VALUES (3)');
+		$db->sql('DELETE FROM order_items WHERE order_id = 1');
+		$orders->products->select('name');
+		$products = $orders->getRepresentationSchema()->getRelation('products')->getRelatedSchema()->getCollection();
+		$product = $session->query($products)->select('name')->to(stdClass::class)->writable($session)->fetchOne(10);
+		$orders->to(stdClass::class)->writable($session);
+		$first = $orders->fetchOne(1);
+		$sibling = $orders->fetchOne(1);
+		$filtered = $orders->copy();
+		$filtered->products->where($filtered->products->id->eq(99));
+		$partial = $filtered->fetchOne(1);
+		$unrelated = $orders->fetchOne(2);
+		$third = $orders->fetchOne(3);
+		$original = $unrelated->products;
+		$session->relation($first, 'products')->attach(10);
+		$session->relation($third, 'products')->attach(10);
+		$session->on(ReportHook::BeforeReconciliation, static function () use ($pdo): void {
+			// Another writer changes the table immediately after our transaction.
+			$pdo->exec('DELETE FROM order_items WHERE order_id = 1');
+		});
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame([], $first->products);
+		self::assertSame([], $sibling->products);
+		self::assertSame([], $third->products);
+
+		$pdo->statements = [];
+		$pdo->outsideTransaction = [];
+		self::assertTrue($session->flush());
+		self::assertSame([], $pdo->outsideTransaction);
+		$reads = array_values(array_filter($pdo->statements, static fn ($sql) => str_starts_with($sql, 'SELECT') && str_contains($sql, 'order_items')));
+		self::assertCount(1, $reads);
+		self::assertSame(2, preg_match_all('/\?|:\w+/', $reads[0]));
+		foreach ([$first, $sibling, $third] as $order) {
+			self::assertSame([$product], $order->products);
+		}
+		self::assertSame($original, $unrelated->products);
+		self::assertSame([], $partial->products);
+		self::assertSame(RelationCoverage::Partial, $session->representations->getRepresentation($partial)->getRelation('products')->getCoverage());
+		$pdo->statements = [];
+		self::assertTrue($session->flush());
+		self::assertSame([], $pdo->statements);
+		self::assertSame([['order_id' => 2], ['order_id' => 3]], $db->fetchAll('SELECT order_id FROM order_items ORDER BY order_id'));
+	}
+
+	public function testUncorrelatedKeylessWriteWithdrawsCompletenessWithoutReplayingEdits(): void
+	{
+		[$orders, $session, , $pdo] = $this->fixture(keyed: false, unique: true);
+		$orders->products->select('name');
+		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
+		$observed = $session->representations->getRepresentation($order);
+		self::assertSame(RelationCoverage::Full, $observed->getRelation('products')->getCoverage());
+		$items = $session->bulk($session->getRegistry()->getCollection('order_items'));
+		$items->where($items->field('orderId')->eq(1))->delete();
+		self::assertTrue($session->flush());
+		$current = $session->representations->getRepresentation($order);
+		self::assertSame(RelationCoverage::Unknown, $current->getRelation('products')->getCoverage());
+		self::assertSame(RelationCoverage::Full, $observed->getRelation('products')->getCoverage());
+		$pdo->statements = [];
+		self::assertTrue($session->flush());
+		self::assertSame([], $pdo->statements);
 	}
 
 	public function testNameOnlyDetachFromPageSurvivesRollbackAndPreservesSharedEdits(): void
@@ -900,11 +966,15 @@ final class OrderProductsTest extends TestCase
 		$pdo = new class ('sqlite::memory:') extends PDO {
 			public int $prepared = 0;
 			public array $statements = [];
+			public array $outsideTransaction = [];
 
 			public function prepare(string $query, array $options = []): PDOStatement|false
 			{
 				++$this->prepared;
 				$this->statements[] = $query;
+				if (! $this->inTransaction()) {
+					$this->outsideTransaction[] = $query;
+				}
 
 				return parent::prepare($query, $options);
 			}

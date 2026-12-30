@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Reconciliation;
 
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\Record\Record;
 
@@ -28,16 +27,5 @@ final readonly class PublishedRecordChanges
 		$result = $this->attempt->getResult($target);
 
 		return $this->attempt->recordStore?->getCurrent($result) ?? $result;
-	}
-
-	public function affects(CollectionInterface $collection): bool
-	{
-		foreach ($this->attempt->getOutcomes() as $outcome) {
-			if ($outcome->command->getCollection() === $collection) {
-				return true;
-			}
-		}
-
-		return false;
 	}
 }
