@@ -300,30 +300,12 @@ abstract class LoadBranch
 		$map ??= new WeakMap();
 		$known = $map[$record] ?? [];
 		foreach ($values as $field => $value) {
-			if (array_key_exists($field, $known) && ! self::sameExtra($known[$field], $value)) {
+			if (array_key_exists($field, $known) && $known[$field] !== $value) {
 				throw new RuntimeException("Fetched projections disagree on '{$field}'.");
 			}
 			$known[$field] = $value;
 		}
 		$map[$record] = $known;
-	}
-
-	/** Untyped loader extras can contain recursive arrays. Fail closed without PHP's recursive comparison. */
-	private static function sameExtra(mixed $left, mixed $right, int $depth = 0): bool
-	{
-		if (! is_array($left) || ! is_array($right)) {
-			return $left === $right;
-		}
-		if ($depth >= 32 || array_keys($left) !== array_keys($right)) {
-			return false;
-		}
-		foreach ($left as $key => $value) {
-			if (! self::sameExtra($value, $right[$key], $depth + 1)) {
-				return false;
-			}
-		}
-
-		return true;
 	}
 
 	/**

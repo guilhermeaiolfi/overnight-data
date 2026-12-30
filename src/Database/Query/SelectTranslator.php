@@ -54,6 +54,7 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Tag\QueryTags;
+use ON\Data\Record\Record;
 use ON\Database\Database;
 use ON\Database\Query\Condition\ComparisonCondition as DbComparisonCondition;
 use ON\Database\Query\Condition\ComparisonOperator as DbComparisonOperator;
@@ -600,7 +601,7 @@ final class SelectTranslator
 				if (! $expression instanceof RecordLiteral) {
 					$value = $this->gateway->to(PhpRepresentation::class, $value, StorageRepresentation::class, $leaf);
 				}
-				$value = DatabaseRepresentation::encode($this->gateway, $leaf, $value);
+				$value = $this->toDatabaseValue($leaf, $value);
 			}
 
 			return DbExpr::literal($value);
@@ -610,6 +611,21 @@ final class SelectTranslator
 			'SelectExecutor does not support expression node "%s".',
 			$expression::class,
 		));
+	}
+
+	private function toDatabaseValue(LeafNodeResolution $field, mixed $value): mixed
+	{
+		Record::assertValue($field->getName(), $value);
+		if ($value === null) {
+			return null;
+		}
+		$manager = $this->gateway->getMapperManager();
+		$type = $manager->resolveFieldType($field);
+		if ($type !== null && $manager->resolveFieldTypeCodec($type, DatabaseRepresentation::class) !== $manager->resolveFieldTypeCodec($type, StorageRepresentation::class)) {
+			return $this->gateway->to(StorageRepresentation::class, $value, DatabaseRepresentation::class, $field);
+		}
+
+		return $value;
 	}
 
 	/**

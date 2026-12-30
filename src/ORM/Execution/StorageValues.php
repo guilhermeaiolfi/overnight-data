@@ -41,9 +41,18 @@ final readonly class StorageValues
 
 	public function encodeValue(CollectionInterface $collection, string $name, mixed $value): mixed
 	{
-		$field = $collection->getFields()->get($name);
+		Record::assertValue($name, $value);
+		if ($value === null) {
+			return null;
+		}
+		$leaf = LeafNodeResolution::fromField($collection->getFields()->get($name));
+		$manager = $this->gateway->getMapperManager();
+		$type = $manager->resolveFieldType($leaf);
+		if ($type !== null && $manager->resolveFieldTypeCodec($type, DatabaseRepresentation::class) !== $manager->resolveFieldTypeCodec($type, StorageRepresentation::class)) {
+			return $this->gateway->to(StorageRepresentation::class, $value, DatabaseRepresentation::class, $leaf);
+		}
 
-		return DatabaseRepresentation::encode($this->gateway, LeafNodeResolution::fromField($field), $value);
+		return $value;
 	}
 
 	/**

@@ -45,7 +45,7 @@ Namespaces: `ON\Data\` (`src/`), `Tests\ON\Data\` (`tests/`), `Benchmarks\ON\Dat
 - `Behavior/` — built-in write/query behaviors (timestamps, soft deletes, tenancy, blameable, slugs, auditing) and behavior resolution.
 - `Operation/` — operation contexts, actions, query scope planning, and read-operation authorization/execution.
 - `Policy/` — collection authorization policies, resolution, and gate enforcement.
-- `Support/` — shared internal technical primitives (service resolution, bounded value snapshots).
+- `Support/` — shared internal technical primitives (service resolution).
 - Root: `DataRuntime.php`, `DataRuntimeProvider.php`, `Key.php`.
 
 ## Checkpoints & Hygiene
