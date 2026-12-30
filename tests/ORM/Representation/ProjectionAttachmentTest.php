@@ -76,7 +76,7 @@ final class ProjectionAttachmentTest extends TestCase
 
 		// Sparse edit on a grouped path persists and reconciles into another tracked projection.
 		$sibling = $query->to(stdClass::class)->writable($session)->fetchOne($id);
-		self::assertSame($record, $session->representations->getRecord($sibling));
+		self::assertTrue($record->sameRow($session->representations->getRecord($sibling)));
 
 		$dto->details->code = 'B2';
 		self::assertTrue($session->flush());
@@ -90,7 +90,7 @@ final class ProjectionAttachmentTest extends TestCase
 		unset($dto);
 		gc_collect_cycles();
 		self::assertNull($weak->get());
-		self::assertSame($record, $session->recordStore->find($items->getKey($id)));
+		self::assertTrue($record->sameRow($session->recordStore->find($items->getKey($id))));
 	}
 
 	public function testManualLoadPreservesPreExistingEditsAndRollsBackInsideAtomicScope(): void
@@ -359,6 +359,43 @@ final class ProjectionAttachmentTest extends TestCase
 		}
 		self::assertSame($createdRecord, $session->representations->getRecord($created));
 		self::assertSame(2, $createdRecord->getKey()?->getValue());
+	}
+
+	public function testTwoObservationsOfOneRowStayIsolatedThroughRetryAndReconciliation(): void
+	{
+		[$db, $items, $session] = $this->fixture();
+		$query = $session->query($items)->select('title')->to(stdClass::class)->writable($session);
+		$first = $query->fetchOne(1);
+		$before = $session->representations->getRepresentation($first);
+		$db->sql("UPDATE items SET title = 'Beta' WHERE id = 1");
+		$second = $query->fetchOne(1);
+		$later = $session->representations->getRepresentation($second);
+		self::assertTrue($before->getRootRecord()->sameRow($later->getRootRecord()));
+		self::assertSame('Alpha', $before->getRootRecord()->get('title'));
+		self::assertSame('Beta', $later->getRootRecord()->get('title'));
+		self::assertCount(1, $session->recordStore->query($items));
+
+		$session->create(['id' => 2, 'title' => 'Unrelated'], $items);
+		self::assertTrue($session->flush());
+		self::assertSame($before, $session->representations->getRepresentation($first));
+		self::assertSame('Alpha', $first->title);
+
+		$first->title = 'Gamma';
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame('Gamma', $first->title);
+		self::assertSame('Beta', $second->title);
+		self::assertSame($later->getRootRecord(), $session->recordStore->find($items->getKey(1)));
+		self::assertSame($before, $session->representations->getRepresentation($first));
+
+		self::assertTrue($session->flush());
+		self::assertSame('Gamma', $second->title);
+		self::assertSame('Alpha', $before->get('title'));
+		self::assertSame('Alpha', $before->getRootRecord()->get('title'));
+		self::assertSame('Beta', $later->getRootRecord()->get('title'));
+		self::assertSame('Gamma', $session->recordStore->find($items->getKey(1))->get('title'));
+		$changes = $db->fetchOne('SELECT total_changes() AS n');
+		self::assertTrue($session->flush());
+		self::assertSame($changes, $db->fetchOne('SELECT total_changes() AS n'));
 	}
 
 	private function groupedDto(int $id, string $label, string $code): stdClass

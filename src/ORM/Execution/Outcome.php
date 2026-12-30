@@ -9,6 +9,7 @@ use LogicException;
 use ON\Data\Key;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
+use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Record\Record;
 use function sprintf;
 use UnexpectedValueException;
@@ -28,6 +29,9 @@ final readonly class Outcome
 {
 	/** @var list<array<string, mixed>> */
 	private array $rows;
+
+	/** Actual INSERT result, including a row recovered on conflict. */
+	public ?Record $insertResult;
 
 	/**
 	 * @param list<array<string, mixed>> $rows Rows returned by returning() or adapter readback.
@@ -67,6 +71,9 @@ final readonly class Outcome
 			$confirmed[] = $fields;
 		}
 		$this->rows = $confirmed;
+		$this->insertResult = $command->kind === ChangeOperation::Create && $this->applied()
+			? new Record($command->getCollection(), $generatedKey, $confirmed[0] ?? [])
+			: null;
 	}
 
 	/** @return list<array<string, mixed>> */

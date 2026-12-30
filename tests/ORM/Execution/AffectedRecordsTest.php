@@ -76,7 +76,7 @@ final class AffectedRecordsTest extends TestCase
 		self::assertSame([10, 11], $this->ownerImageIds());
 		$veto = false;
 		self::assertTrue($session->flush());
-		self::assertTrue($tracked->isDeleted());
+		self::assertTrue($session->recordStore->getCurrent($tracked)->isDeleted());
 		self::assertSame(['DELETE', 'DELETE'], $this->pdo->statements);
 	}
 

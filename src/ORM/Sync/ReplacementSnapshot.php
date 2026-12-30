@@ -72,7 +72,7 @@ final class ReplacementSnapshot
 		return $this->members[$dto][$path] ?? null;
 	}
 
-	/** @return array{list<object>, array<int, Record>} Added objects and removed records by identity. */
+	/** @return array{list<object>, array<array-key, Record>} Added objects and removed records by identity. */
 	public function changes(object $dto, string $path, array $items, RepresentationTracker $tracker, array $baseline, array $intents): array
 	{
 		$before = self::index($this->membersAt($dto, $path) ?? $baseline, $tracker, $intents);
@@ -99,7 +99,7 @@ final class ReplacementSnapshot
 		return $intent?->hasRecord() ? $intent->getInternalRecord() : ($tracker->getRecord($item) ?? $item);
 	}
 
-	/** @return array<int, object> */
+	/** @return array<array-key, object> */
 	private static function index(array $items, RepresentationTracker $tracker, array $intents): array
 	{
 		$members = [];
@@ -107,7 +107,8 @@ final class ReplacementSnapshot
 			if (! is_object($item)) {
 				throw new RuntimeException('Relation members must be objects.');
 			}
-			$members[spl_object_id(self::memberIdentity($item, $tracker, $intents))] = $item;
+			$identity = self::memberIdentity($item, $tracker, $intents);
+			$members[$identity instanceof Record ? $identity->getIdentityHash() : spl_object_id($identity)] = $item;
 		}
 
 		return $members;

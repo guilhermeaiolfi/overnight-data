@@ -24,6 +24,39 @@ use PHPUnit\Framework\TestCase;
 
 final class ProvisionalFieldTest extends TestCase
 {
+	public function testRetainedReferenceUsesCurrentFieldAndGeneratedComponentSurvivesRetry(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)');
+		$db->sql('CREATE TABLE copies (tenant INTEGER, item INTEGER, label TEXT, PRIMARY KEY (tenant, item))');
+		$db->sql("INSERT INTO items VALUES (1, 'new')");
+		$definitions = new Definitions();
+		$definitions->collection('items')->primaryKey('id')->field('id', 'int')->end()->field('label', 'string');
+		$copies = $definitions->collection('copies')->primaryKey('tenant', 'item');
+		$copies->field('tenant', 'int');
+		$copies->field('item', 'int');
+		$copies->field('label', 'string');
+		$registry = $definitions->build();
+		$items = $registry->getCollection('items');
+		$copies = $registry->getCollection('copies');
+		$session = DataRuntime::fromDatabase($db)->session($registry);
+		$old = $session->load($items, ['id' => 1, 'label' => 'old']);
+		$parent = $session->create(['label' => 'source'], $items);
+		$draft = $parent->getInternalRecord();
+		$copy = $session->create(['tenant' => 7, 'item' => $draft->ref('id'), 'label' => $old->ref('label')], $copies);
+		$session->load($items, ['id' => 1, 'label' => 'new']);
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertFalse($parent->hasKey());
+		self::assertFalse($copy->hasKey());
+		self::assertTrue($session->recordStore->query($copies)->isEmpty());
+		self::assertTrue($session->flush());
+		self::assertFalse($draft->hasKey());
+		self::assertSame('old', $old->get('label'));
+		self::assertSame(['tenant' => 7, 'item' => 2], $copy->getKey()->getValues());
+		self::assertSame('new', $session->recordStore->find($copy->getKey())->get('label'));
+		self::assertSame([['tenant' => 7, 'item' => 2, 'label' => 'new']], $db->fetchAll('SELECT * FROM copies'));
+	}
+
 	#[TestWith(['code'])]
 	#[TestWith(['item_code'])]
 	public function testPendingAndExecutedCommandsResolveRenamedFieldReferences(string $input): void

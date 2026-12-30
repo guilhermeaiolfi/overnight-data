@@ -209,7 +209,7 @@ final class SessionRelationMetadataTest extends TestCase
 		$members = $session->loadRelation($relation, [10]);
 		self::assertSame([1], array_map(static fn ($record) => $record->get('id'), $members));
 		self::assertSame([], $session->recordStore->query($owners)->getAll());
-		self::assertSame('Unrelated', $preloaded->get('label'));
+		self::assertSame('Unrelated', $session->recordStore->getCurrent($preloaded)->get('label'));
 		self::assertCount(2, $session->recordStore->query($children)->getAll());
 
 		$query = $session->query($owners)->select('id');

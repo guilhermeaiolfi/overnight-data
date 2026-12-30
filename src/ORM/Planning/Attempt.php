@@ -29,7 +29,6 @@ use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
-use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
@@ -61,14 +60,14 @@ final class Attempt
 	/** @var list<ChangeSet> */
 	private array $scheduled = [];
 
-	/** @var array<int, Command> */
+	/** @var array<array-key, Command> */
 	private array $primaryCommands = [];
 
 	private ?Command $planningPrimary = null;
 
 	private ?RecordStore $references = null;
 
-	/** @var array<int, int> CREATEs per Record identity in the open round. */
+	/** @var array<array-key, int> CREATEs per Record identity in the open round. */
 	private array $pendingCreates = [];
 
 	/** @var list<Command> */
@@ -81,27 +80,30 @@ final class Attempt
 	/** @var list<Outcome> */
 	private array $outcomes = [];
 
+	/** @var array<int, Outcome> INSERT outcomes by pending command target. */
+	private array $inserts = [];
+
 	/** @var array<int, array{Record, string, Record}> Links removed per command. */
 	private array $unlinkCommands = [];
 
-	/** @var array<int, array<string, array<int, Command>>> */
+	/** @var array<array-key, array<string, array<array-key, Command>>> */
 	private array $unlinksByEndpoint = [];
 
 	public function addUnlinkCommand(Command $command, Record $owner, string $name, Record $target): void
 	{
 		$this->addCommand($command);
 		$this->unlinkCommands[spl_object_id($command)] = [$owner, $name, $target];
-		$this->unlinksByEndpoint[spl_object_id($owner)][$name][spl_object_id($target)] = $command;
+		$this->unlinksByEndpoint[$owner->getIdentityHash()][$name][$target->getIdentityHash()] = $command;
 	}
 
 	public function unlinkCommandFor(Record $owner, string $name, Record $target): ?Command
 	{
-		$command = $this->unlinksByEndpoint[spl_object_id($owner)][$name][spl_object_id($target)] ?? null;
+		$command = $this->unlinksByEndpoint[$owner->getIdentityHash()][$name][$target->getIdentityHash()] ?? null;
 
 		return $command !== null && ! $command->isFrozen() ? $command : null;
 	}
 
-	/** @return array<int, array<string, array<int, true>>> Used during post-commit reconciliation. */
+	/** @return array<array-key, array<string, array<array-key, true>>> Used during post-commit reconciliation. */
 	public function appliedUnlinks(): array
 	{
 		$removed = [];
@@ -109,7 +111,7 @@ final class Attempt
 			$link = $this->unlinkCommands[spl_object_id($outcome->command)] ?? null;
 			if ($link !== null && $outcome->applied()) {
 				[$owner, $name, $target] = $link;
-				$removed[spl_object_id($owner)][$name][spl_object_id($target)] = true;
+				$removed[$owner->getIdentityHash()][$name][$target->getIdentityHash()] = true;
 			}
 		}
 
@@ -443,7 +445,7 @@ final class Attempt
 
 		$rec = $replacement->getRecord();
 		if ($rec !== null) {
-			$this->primaryCommands[spl_object_id($rec)] = $replacement;
+			$this->primaryCommands[$rec->getIdentityHash()] = $replacement;
 		}
 		$this->participate($replacement->getCollection());
 		$this->replacedStrategies[$srcOid] = true;
@@ -481,11 +483,11 @@ final class Attempt
 	/** Return the primary Command for $record in this attempt, if any. */
 	public function primaryCommandFor(Record $record): ?Command
 	{
-		if ($this->planningPrimary?->getRecord() === $record) {
+		if ($record->sameRow($this->planningPrimary?->getRecord())) {
 			return $this->planningPrimary;
 		}
 
-		return $this->primaryCommands[spl_object_id($record)] ?? null;
+		return $this->primaryCommands[$record->getIdentityHash()] ?? null;
 	}
 
 	/** @internal A later replacement must write its own link after intervening mutations. */
@@ -512,9 +514,9 @@ final class Attempt
 		$this->participate($command->getCollection());
 		$rec = $command->getRecord();
 		if ($rec !== null) {
-			$oid = spl_object_id($rec);
-			if (! isset($this->primaryCommands[$oid]) || $this->primaryCommands[$oid]->isFrozen()) {
-				$this->primaryCommands[$oid] = $command;
+			$rowId = $rec->getIdentityHash();
+			if (! isset($this->primaryCommands[$rowId]) || $this->primaryCommands[$rowId]->isFrozen()) {
+				$this->primaryCommands[$rowId] = $command;
 			}
 		}
 	}
@@ -543,13 +545,13 @@ final class Attempt
 	/** @internal Includes frozen CREATEs while the round is still being prepared. */
 	public function hasPendingCreate(Record $record): bool
 	{
-		return ($this->pendingCreates[spl_object_id($record)] ?? 0) > 0;
+		return ($this->pendingCreates[$record->getIdentityHash()] ?? 0) > 0;
 	}
 
 	private function adjustPendingCreates(Command $command, int $delta): void
 	{
 		if ($command->kind === ChangeOperation::Create && ($record = $command->getRecord()) !== null) {
-			$id = spl_object_id($record);
+			$id = $record->getIdentityHash();
 			$this->pendingCreates[$id] = ($this->pendingCreates[$id] ?? 0) + $delta;
 		}
 	}
@@ -634,6 +636,7 @@ final class Attempt
 				if ($owner === null) {
 					continue;
 				}
+				$owner = $recordStore->getCurrent($owner);
 				foreach ($change->getRelations() as $delta) {
 					$matches = match ($phase) {
 						'unlink' => $delta instanceof RelationLink && $delta->action === 'unlink',
@@ -650,8 +653,8 @@ final class Attempt
 					$rel = $owner->collection->getRelation($delta->relation);
 
 					$mutation = match (true) {
-						$delta instanceof RelationReplace => RelationMutation::replace($owner, $delta->targets, $delta),
-						$delta->action === 'link' => RelationMutation::link($owner, $delta->target, source: $delta),
+						$delta instanceof RelationReplace => RelationMutation::replace($owner, array_map($recordStore->getCurrent(...), $delta->targets), $delta),
+						$delta->action === 'link' => RelationMutation::link($owner, $recordStore->getCurrent($delta->target), source: $delta),
 						default => RelationMutation::unlink($owner, $delta->target, $delta),
 					};
 
@@ -733,6 +736,10 @@ final class Attempt
 	public function recordOutcome(Outcome $outcome): void
 	{
 		$this->outcomes[] = $outcome;
+		$target = $outcome->command->getRecord();
+		if ($target !== null && $outcome->insertResult !== null) {
+			$this->inserts[spl_object_id($target)] = $outcome;
+		}
 		$this->progressVersion++;
 	}
 
@@ -742,34 +749,15 @@ final class Attempt
 		return $this->outcomes;
 	}
 
-	/**
-	 * Provisional Key for the Record in this attempt:
-	 * returns the confirmed Key on the Record or the key generated by an applied Outcome in this attempt.
-	 */
+	/** An INSERT result owns its database identity. Pending targets never acquire one. */
+	public function getResult(Record $target): Record
+	{
+		return $this->inserts[spl_object_id($target)]->insertResult ?? $target;
+	}
+
 	public function provisionalKey(Record $record): ?Key
 	{
-		if ($record->hasKey()) {
-			return $record->getKey();
-		}
-
-		$pkCols = $record->collection->hasPrimaryKey() ? $record->collection->getPrimaryKey() : [];
-		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
-			$outcome = $this->outcomes[$i];
-			if (! $outcome->applied() || $outcome->command->getRecord() !== $record) {
-				continue;
-			}
-			if ($outcome->generatedKey !== null) {
-				return $outcome->generatedKey;
-			}
-			if ($pkCols !== [] && ($row = $outcome->getFirstRow()) !== null) {
-				$tuple = KeyTuple::extract($pkCols, $row);
-				if ($tuple !== null) {
-					return $record->collection->getKey($tuple);
-				}
-			}
-		}
-
-		return null;
+		return $this->getResult($record)->getKey();
 	}
 
 	/**
@@ -787,7 +775,7 @@ final class Attempt
 
 		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
 			$outcome = $this->outcomes[$i];
-			if (! $outcome->applied() || $outcome->command->getRecord() !== $record) {
+			if (! $outcome->applied() || ! $record->sameRow($outcome->command->getRecord())) {
 				continue;
 			}
 
@@ -820,7 +808,7 @@ final class Attempt
 	{
 		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
 			$outcome = $this->outcomes[$i];
-			if ($outcome->applied() && $outcome->command->getRecord() === $record && $outcome->command->kind === ChangeOperation::Delete) {
+			if ($outcome->applied() && $record->sameRow($outcome->command->getRecord()) && $outcome->command->kind === ChangeOperation::Delete) {
 				return true;
 			}
 		}
@@ -845,7 +833,7 @@ final class Attempt
 				$field = $v->getFieldName();
 				$found = false;
 				$provisional = $this->provisionalField($v->record, $field, $found);
-				$v = $found ? $provisional : ($v->record->has($field) ? $v->record->get($field) : null);
+				$v = $found ? $provisional : $v->resolve([], $found, $this->recordStore);
 			}
 			if (! is_scalar($v)) {
 				return null;
@@ -895,16 +883,17 @@ final class Attempt
 			return $value;
 		}
 		$field = $value->getFieldName();
-		if ($value->record->has($field)) {
-			return $value->record->get($field);
+		$record = $this->recordStore?->getCurrent($value->record) ?? $value->record;
+		if ($record->has($field)) {
+			return $record->get($field);
 		}
-		$key = spl_object_id($value->record) . ':' . $field;
+		$key = $value->record->getIdentityHash() . ':' . $field;
 		if (isset($visiting[$key])) {
 			return $value;
 		}
 		$visiting[$key] = true;
 		foreach ($this->commands as $cmd) {
-			if ($cmd->kind !== ChangeOperation::Create || $cmd->getRecord() !== $value->record) {
+			if ($cmd->kind !== ChangeOperation::Create || ! $value->record->sameRow($cmd->getRecord())) {
 				continue;
 			}
 			if ($cmd->values->has($field)) {

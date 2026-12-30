@@ -44,7 +44,7 @@ final readonly class EntityRef
 	/** @internal */
 	public function getInternalRecord(): Record
 	{
-		return $this->record;
+		return $this->session->recordStore->getCurrent($this->record);
 	}
 
 	/** @internal */

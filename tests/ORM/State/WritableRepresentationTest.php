@@ -43,14 +43,14 @@ final class WritableRepresentationTest extends TestCase
 
 		$dto->nickname = 'Countess';
 		self::assertTrue($session->flush());
-		self::assertSame('Countess', $record->get('nickname'));
+		self::assertSame('Countess', $session->recordStore->getCurrent($record)->get('nickname'));
 		self::assertSame(['name' => 'Ada', 'nickname' => 'Countess'], $database->fetchOne('SELECT name, nickname FROM users'));
 
 		$reference = WeakReference::create($dto);
 		unset($dto);
 
 		self::assertNull($reference->get());
-		self::assertSame($record, $session->recordStore->find($users->getKey(1)));
+		self::assertTrue($record->sameRow($session->recordStore->find($users->getKey(1))));
 	}
 
 	public function testSelfJoinUsesSeparateRecordsAndLeavesAnAbsentManagerUnbound(): void
@@ -115,7 +115,8 @@ final class WritableRepresentationTest extends TestCase
 		self::assertSame(['nickname' => 'Countess'], $database->fetchOne('SELECT nickname FROM users'));
 
 		self::assertTrue($session->flush());
-		self::assertSame($record, $session->recordStore->find($key));
+		self::assertFalse($record->has('nickname'));
+		$record = $session->recordStore->find($key);
 		self::assertTrue($record->has('nickname'));
 		self::assertNull($record->get('nickname'));
 		self::assertSame(['name' => 'Ada', 'nickname' => null], $database->fetchOne('SELECT name, nickname FROM users'));

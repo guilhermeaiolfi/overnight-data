@@ -217,7 +217,7 @@ final readonly class RepresentationAttacher
 				|| ! $this->records->contains($record))) {
 				throw new RuntimeException("Writable source '{$key}' must identify a managed record of the selected collection.");
 			}
-			if ($existing !== null && $existing->getRecordForSourceKey($key) !== $record) {
+			if ($existing !== null && $existing->getRecordForSourceKey($key)?->getIdentityHash() !== $record?->getIdentityHash()) {
 				throw new RuntimeException("A tracked object cannot represent different fetched sources for '{$schema->getCollectionName()}'.");
 			}
 			if ($record !== null) {
@@ -281,7 +281,7 @@ final readonly class RepresentationAttacher
 				}
 			}
 
-			return $existing->recordsBySourceKey;
+			return $existing->representation->getSources();
 		}
 
 		$records = $seen = [];
@@ -291,7 +291,7 @@ final readonly class RepresentationAttacher
 				continue;
 			}
 			$records[$source->getPathKey()] = $record;
-			$recordId = spl_object_id($record);
+			$recordId = $record->getIdentityHash();
 			foreach ($source->getFields() as $field) {
 				$path = $field->getPath();
 				if (! array_key_exists($path, $properties)) {

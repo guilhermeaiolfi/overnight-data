@@ -56,13 +56,13 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 		}
 
 		if ($mutation->action === 'unlink') {
-			if ($target !== $baseline) {
+			if (! $target->sameRow($baseline)) {
 				throw new RelationPersistenceException("Cannot unlink target from HasOne relation '{$relation->getName()}': it does not belong to this owner.");
 			}
 			$target = null;
 		}
 
-		if ($baseline === $target) {
+		if ($baseline?->getIdentityHash() === $target?->getIdentityHash()) {
 			return;
 		}
 

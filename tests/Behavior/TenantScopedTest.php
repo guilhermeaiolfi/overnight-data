@@ -1213,7 +1213,7 @@ final class ForgedValueRefBehavior extends Behavior implements WriteBehaviorInte
 		$hooks->on(CommandHook::Enrich, function (Command $command) use ($posts): void {
 			if ($posts !== null && $this->forgedPostId !== null && $command->kind === ChangeOperation::Create) {
 				$post = new Record($posts, $posts->getKey($this->forgedPostId));
-				$command->values->set('post_id', ValueRef::keyOf($post));
+				$command->values->set('post_id', $post->ref('id'));
 			}
 		});
 	}

@@ -12,10 +12,10 @@ use RuntimeException;
 /** @internal Local membership edits collected during a single synchronization. */
 final class ReplacementEdits
 {
-	/** @var array<int, Record> */
+	/** @var array<array-key, Record> */
 	private array $targets = [];
 
-	/** @var array<int, bool> */
+	/** @var array<array-key, bool> */
 	private array $edits = [];
 
 	/** @param list<Record> $targets */
@@ -27,13 +27,13 @@ final class ReplacementEdits
 		private readonly int $phase,
 	) {
 		foreach ($targets as $target) {
-			$this->targets[spl_object_id($target)] = $target;
+			$this->targets[$target->getIdentityHash()] = $target;
 		}
 	}
 
 	/**
-	 * @param array<int, Record> $added
-	 * @param array<int, Record> $removed
+	 * @param array<array-key, Record> $added
+	 * @param array<array-key, Record> $removed
 	 */
 	public function apply(array $added, array $removed): void
 	{
@@ -47,7 +47,7 @@ final class ReplacementEdits
 
 	private function edit(Record $record, bool $present): void
 	{
-		$id = spl_object_id($record);
+		$id = $record->getIdentityHash();
 		if (isset($this->edits[$id]) && $this->edits[$id] !== $present) {
 			throw new RuntimeException("Conflicting relation intents on '{$this->relation->getName()}' after replacement.");
 		}

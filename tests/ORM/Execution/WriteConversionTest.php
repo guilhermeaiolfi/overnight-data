@@ -105,8 +105,8 @@ final class WriteConversionTest extends TestCase
 			['published_at' => '2026-07-15 09:30:00', 'metadata' => '{"tags":["sqlite"]}'],
 			$database->fetchOne('SELECT published_at, metadata FROM articles WHERE id = 1')
 		);
-		self::assertSame('2026-07-15 09:30:00', $record->get('publishedAt'));
-		self::assertSame('{"tags":["sqlite"]}', $record->get('meta'));
+		self::assertSame('2026-07-15 09:30:00', $session->recordStore->getCurrent($record)->get('publishedAt'));
+		self::assertSame('{"tags":["sqlite"]}', $session->recordStore->getCurrent($record)->get('meta'));
 		self::assertInstanceOf(Outcome::class, $outcomes[1]);
 		self::assertSame('2026-08-17 12:30:00', $outcomes[1]->getRows()[0]['createdAt']);
 
@@ -131,12 +131,12 @@ final class WriteConversionTest extends TestCase
 		$session->on(CommandHook::Enrich, static function (Command $command): void {
 			$command->returning->add('publishedAt');
 		});
-		$original = $session->create(['id' => 1], $articles)->getInternalRecord();
-		$copy = $session->create(['id' => 2, 'publishedAt' => $original->ref('publishedAt')], $articles)->getInternalRecord();
+		$original = $session->create(['id' => 1], $articles);
+		$copy = $session->create(['id' => 2, 'publishedAt' => $original->getInternalRecord()->ref('publishedAt')], $articles);
 
 		self::assertTrue($session->flush());
-		self::assertSame('2026-08-17 12:30:00', $original->get('publishedAt'));
-		self::assertEquals($original->get('publishedAt'), $copy->get('publishedAt'));
+		self::assertSame('2026-08-17 12:30:00', $original->getInternalRecord()->get('publishedAt'));
+		self::assertEquals($original->getInternalRecord()->get('publishedAt'), $copy->getInternalRecord()->get('publishedAt'));
 		self::assertSame(
 			['published_at' => '2026-08-17 12:30:00'],
 			$database->fetchOne('SELECT published_at FROM articles WHERE id = 2')
@@ -271,7 +271,7 @@ final class WriteConversionTest extends TestCase
 		self::assertSame('stored:draft', $record->get('title'));
 		self::assertSame('published', $dto->title);
 		self::assertTrue($session->flush());
-		self::assertSame('stored:published', $record->get('title'));
+		self::assertSame('stored:published', $session->recordStore->getCurrent($record)->get('title'));
 		self::assertSame(['title' => 'sql:published'], $database->fetchOne('SELECT title FROM articles'));
 		$session->on(CommandHook::BeforeExecute, static function (): void {
 			self::fail('The retried edit was already committed.');

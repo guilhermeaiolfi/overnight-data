@@ -62,7 +62,7 @@ final class OccurrenceLoaderTest extends TestCase
 		self::assertSame(['PHP', 'PHP'], array_column($first->tags, 'name'));
 		self::assertSame('Ada', $second->tags[0]->creator->name);
 		self::assertSame([], $empty->tags);
-		self::assertSame(12, $session->representations->getTracked($first->tags[0])->occurrence->get('id'));
+		self::assertSame(12, $session->representations->getTracked($first->tags[0])->getOccurrence()->get('id'));
 	}
 
 	public function testMultiStepCatalogItemsCoverageMatchesBetweenWritableQueryAndFetchRelationByKey(): void
@@ -129,8 +129,8 @@ final class OccurrenceLoaderTest extends TestCase
 		$first = $session->representations->getTracked($one->firstTag);
 		$second = $session->representations->getTracked($two->firstTag);
 		self::assertSame($first->getRootRecord(), $second->getRootRecord());
-		self::assertSame(11, $first->occurrence->get('id'));
-		self::assertSame(13, $second->occurrence->get('id'));
+		self::assertSame(11, $first->getOccurrence()->get('id'));
+		self::assertSame(13, $second->getOccurrence()->get('id'));
 
 		$two->firstTag->position = 4;
 		self::assertTrue($session->flush());

@@ -323,8 +323,9 @@ final class RelationOutputProcessorTest extends TestCase
 			['id' => 1] + $extra,
 			['id' => 1, 'name' => null] + $extra,
 		], $rows);
-		self::assertSame($roots[0]->getRootRecord(), $roots[2]->getRootRecord());
-		self::assertNull($roots[0]->getRootRecord()->get('name'));
+		self::assertTrue($roots[0]->getRootRecord()->sameRow($roots[2]->getRootRecord()));
+		self::assertSame('Ada', $roots[0]->getRootRecord()->get('name'));
+		self::assertNull($roots[2]->getRootRecord()->get('name'));
 		self::assertSame($roots[0]->getRootRecord(), $roots[1]->getRootRecord());
 		self::assertTrue($roots[0]->has('name'));
 		self::assertFalse($roots[1]->has('name'));

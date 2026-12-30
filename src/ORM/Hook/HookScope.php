@@ -11,6 +11,7 @@ use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\Record\ValueRef;
 
 /** Capability valid until the end of the cooperative hook point, including its continuations. */
 trait HookScope
@@ -44,6 +45,14 @@ trait HookScope
 	private function active(): Attempt
 	{
 		return $this->attempt ?? throw new LogicException('Hook scope has expired.');
+	}
+
+	public function resolve(ValueRef $reference, bool &$found = false): mixed
+	{
+		$attempt = $this->active();
+		$value = $attempt->provisionalField($reference->record, $reference->getFieldName(), $found);
+
+		return $found ? $value : $reference->resolve([], $found, $attempt->recordStore);
 	}
 
 	public function getNow(): DateTimeImmutable

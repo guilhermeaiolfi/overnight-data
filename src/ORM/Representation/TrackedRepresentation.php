@@ -6,22 +6,20 @@ namespace ON\Data\ORM\Representation;
 
 use BackedEnum;
 use DateTimeInterface;
-use LogicException;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use RuntimeException;
-use function spl_object_id;
 
 /**
  * Per-DTO tracked representation state:
  * - Required RepresentationSchema shared by the projection (memoizes getSources());
  * - Immutable confirmed {@see RecordRepresentation} alongside mutable edit baselines;
- * - Lightweight map of canonical Record by source ($recordsBySourceKey, relative to the iterated item);
  * - Per-path baselines, per-relation coverage, and ignored flag.
  */
 final class TrackedRepresentation
@@ -33,10 +31,9 @@ final class TrackedRepresentation
 	public array $computedBaseline = [];
 	/** @var array<string, mixed> */
 	public array $unselectedBaseline = [];
-	/** @var array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}> */
+	/** @var array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<array-key, array{Record, Record}>}> */
 	public array $relationBaselines = [];
 	public bool $ignored = false;
-	public readonly ?Record $occurrence;
 
 	/**
 	 * @param array<string|int, Record> $recordsBySourceKey
@@ -46,7 +43,7 @@ final class TrackedRepresentation
 	 */
 	public function __construct(
 		public RepresentationSchema $schema,
-		public readonly array $recordsBySourceKey,
+		array $recordsBySourceKey,
 		array $properties,
 		array $fieldBindings = [],
 		array $computed = [],
@@ -54,10 +51,9 @@ final class TrackedRepresentation
 		if (! isset($recordsBySourceKey[$schema->getRepresentedSourceKey()])) {
 			throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no root source identity.");
 		}
-		$this->occurrence = $schema->getRepresentedPath() === [] ? null : ($recordsBySourceKey[''] ?? null);
 		$this->representation = new RecordRepresentation(
 			$schema,
-			$this->getRootRecord(),
+			$recordsBySourceKey[$schema->getRepresentedSourceKey()],
 			$fieldBindings,
 			$recordsBySourceKey,
 			$computed,
@@ -120,10 +116,42 @@ final class TrackedRepresentation
 		return $field->isHidden() ? null : $field;
 	}
 
+	/** @param array<array-key, array<string, true>> $publishedFields */
+	public function refresh(RecordStore $store, array $publishedFields): void
+	{
+		// A sibling read can advance the store without changing what this DTO observed.
+		$confirmed = static function (Record $observed) use ($store, $publishedFields): Record {
+			$current = $store->getCurrent($observed);
+
+			return $current->isDeleted() || isset($publishedFields[$observed->getIdentityHash()]) ? $current : $observed;
+		};
+		$sources = array_map($confirmed, $this->representation->getSources());
+		if ($sources !== $this->representation->getSources()) {
+			$this->representation = new RecordRepresentation(
+				$this->schema,
+				$sources[$this->schema->getRepresentedSourceKey()],
+				$this->representation->getFields(),
+				$sources,
+				$this->representation->getValues(),
+				$this->representation->getRelations(),
+			);
+		}
+		foreach ($this->relationBaselines as $path => $entry) {
+			$this->relationBaselines[$path]['members'] = array_map($confirmed, $entry['members']);
+			foreach ($entry['occurrences'] ?? [] as $id => $pair) {
+				$this->relationBaselines[$path]['occurrences'][$id] = array_map($confirmed, $pair);
+			}
+		}
+	}
+
 	public function getRootRecord(): Record
 	{
-		return $this->recordsBySourceKey[$this->schema->getRepresentedSourceKey()]
-			?? throw new LogicException("TrackedRepresentation for '{$this->schema->getCollectionName()}' has no root record.");
+		return $this->representation->getRootRecord();
+	}
+
+	public function getOccurrence(): ?Record
+	{
+		return $this->schema->getRepresentedPath() === [] ? null : $this->representation->getSource('');
 	}
 
 	public function getRecordForField(FieldNode $field): ?Record
@@ -133,7 +161,7 @@ final class TrackedRepresentation
 
 	public function getRecordForSourceKey(string|int $sourceKey): ?Record
 	{
-		return $this->recordsBySourceKey[$sourceKey] ?? null;
+		return $this->representation->getSource($sourceKey);
 	}
 
 	/** @internal Extend this DTO's schema on commit without mutating the shared schema used by other DTOs. */
@@ -149,11 +177,11 @@ final class TrackedRepresentation
 		}
 	}
 
-	/** @param array<int, array<string, mixed>> $fields */
+	/** @param array<array-key, array<string, mixed>> $fields */
 	public function hasPublishedSource(array $fields): bool
 	{
-		foreach ($this->recordsBySourceKey as $record) {
-			if (isset($fields[spl_object_id($record)])) {
+		foreach ($this->representation->getSources() as $record) {
+			if (isset($fields[$record->getIdentityHash()])) {
 				return true;
 			}
 		}

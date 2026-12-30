@@ -36,7 +36,7 @@ use stdClass;
 
 final class ValueOwnershipTest extends TestCase
 {
-	public function testSharedStateEncapsulationAndAtomicRollback(): void
+	public function testRecordEncapsulationAndAtomicRollback(): void
 	{
 		$registry = $this->basicRegistry();
 		$items = $registry->getCollection('items');
@@ -50,7 +50,7 @@ final class ValueOwnershipTest extends TestCase
 		try {
 			$store->atomic(static function () use ($store, $items, $record): void {
 				$store->ingest($items, ['id' => 1, 'code' => 'b', 'payload' => '{"step":2}']);
-				self::assertSame('{"step":2}', $record->get('payload'));
+				self::assertSame('{"step":2}', $store->getCurrent($record)->get('payload'));
 
 				throw new RuntimeException('abort');
 			});
@@ -72,23 +72,20 @@ final class ValueOwnershipTest extends TestCase
 		$registry = $definitions->build();
 		$collection = $registry->getCollection('memberships');
 
-		$record = new Record($collection);
-		$record->confirmValues(['tenantId' => 1]);
 
 		$this->expectException(LogicException::class);
-		$this->expectExceptionMessage("different 'tenantId'");
-		$record->confirmKey($collection->getKey(['tenantId' => 2, 'userId' => 10]));
+		new Record($collection, $collection->getKey([2, 10]), ['tenantId' => 1]);
 	}
 
 	public function testOnlyFiniteScalarsAndNullCanEnterConfirmedState(): void
 	{
 		$record = new Record($this->basicRegistry()->getCollection('items'));
-		$record->confirmValues(['payload' => null]);
+		$record = $record->withValues(['payload' => null]);
 		self::assertTrue($record->has('payload'));
 		self::assertNull($record->get('payload'));
 		foreach ([[], new stdClass(), INF, -INF, NAN] as $invalid) {
 			try {
-				$record->confirmValues(['id' => 1, 'payload' => $invalid]);
+				$record->withValues(['id' => 1, 'payload' => $invalid]);
 				self::fail('Invalid record value accepted.');
 			} catch (InvalidArgumentException $error) {
 				self::assertStringContainsString('payload', $error->getMessage());
@@ -98,27 +95,26 @@ final class ValueOwnershipTest extends TestCase
 		}
 	}
 
-	public function testStructuralNoOpIngestPreservesSharedStateInstance(): void
+	public function testStructuralNoOpIngestPreservesRecordInstance(): void
 	{
 		$registry = $this->basicRegistry();
 		$items = $registry->getCollection('items');
 
 		$record = new Record($items);
-		$record->confirmValues([
+		$record = $record->withValues([
 			'id' => 1,
 			'at' => '2026-06-01 10:00:00',
 			'payload' => '{"k":[1,2]}',
 			'price' => 'BRL:500',
 		]);
-		$before = $record->getSharedState();
 
-		$candidate = $record->prepareValues([
+		$candidate = $record->withValues([
 			'at' => '2026-06-01 10:00:00',
 			'payload' => '{"k":[1,2]}',
 			'price' => 'BRL:500',
 		]);
 
-		self::assertSame($before, $candidate);
+		self::assertSame($record, $candidate);
 	}
 
 	public function testLockedStoreReattachmentUsesStrictValueComparison(): void

@@ -202,8 +202,8 @@ final class PivotLinkTest extends TestCase
 		$session->relation($owner, 'following')->replace([2, 3]);
 		$session->create(['follower' => 1, 'followed' => 1, 'note' => 'later'], $links);
 		self::assertTrue($session->flush());
-		self::assertSame($known, $session->recordStore->find($links->getKey(11)));
-		self::assertSame('keep', $known->getFields()['note']);
+		self::assertTrue($known->sameRow($session->recordStore->find($links->getKey(11))));
+		self::assertSame('keep', $session->recordStore->getCurrent($known)->getFields()['note']);
 		self::assertSame([
 			['follower_id' => 1, 'followed_id' => 2, 'note' => 'keep'],
 			['follower_id' => 2, 'followed_id' => 1, 'note' => 'reverse'],

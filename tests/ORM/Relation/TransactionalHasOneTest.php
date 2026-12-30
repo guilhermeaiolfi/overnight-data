@@ -135,7 +135,7 @@ final class TransactionalHasOneTest extends TestCase
 
 		$session->relation($owner, 'profile')->set($replacement);
 		self::assertTrue($session->flush());
-		self::assertTrue($previous->isDeleted());
+		self::assertTrue($session->recordStore->getCurrent($previous)->isDeleted());
 		self::assertNotSame($previous, $replacement->getInternalRecord());
 		self::assertSame([['id' => 1, 'user_id' => 10]], $this->rows($database));
 		self::assertSame([$replacement->getInternalRecord()], $session->navigate($relation, $owner)['members']);

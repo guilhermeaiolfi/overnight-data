@@ -171,7 +171,7 @@ final class FetchedValuesTest extends TestCase
 		} finally {
 			OrderLabel::$observe = null;
 		}
-		self::assertSame(['fresh', 'fresh', 'fresh'], $duringMapping);
+		self::assertSame(['007', '007', '007'], $duringMapping);
 		self::assertSame([$tracked->getRootRecord()], $session->recordStore->query($query->getCollection())->getAll());
 		self::assertSame('007', $tracked->getRootRecord()->get('code'));
 		self::assertSame(['code' => 'REF-007'], $tracked->fieldBaseline);

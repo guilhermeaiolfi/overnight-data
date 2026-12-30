@@ -40,9 +40,15 @@ $reference = $session->identify($images, $key);
 $record = $session->recordStore->find($key);
 ~~~
 
-Records use definition fields, including renamed keys. With `field('itemId', 'int')->column('id')`, `$session->load($items, ['itemId' => 7])` produces a record whose `get('itemId')` returns 7. Direct store calls such as `ingest()`, `findBy()` and `markCoverage()` use `itemId`. ORM commands, hooks, authorization and outcome rows all use logical fields. SQL expressions and database commands use physical columns. Wildcard results expose only declared fields.
+Records use definition fields, including renamed keys. With `field('itemId', 'int')->column('id')`, `$session->load($items, ['itemId' => 7])` produces a record whose `get('itemId')` returns 7. Direct store calls such as `ingest()`, `query()` and `markCoverage()` use `itemId`. ORM commands, hooks, authorization and outcome rows all use logical fields. SQL expressions and database commands use physical columns. Wildcard results expose only declared fields.
 
 Use `getValue()` for a single field. The stored identity is the ordered field map. The physical column map is derived from the definition. Serialization, equality and hashing still use the collection name and typed field values. Sessions reject keys from another registry. The record store partitions all indexes and slice coverage by collection instance, even for collections with equal names. Record identities and SQL relation correlation share the same strict logical key normalization after driver value conversion, requiring non-null scalars and distinguishing `16` from `'16'`.
+
+A `Record` is an immutable observation. Later reads and writes can replace the version in the store. To read the latest managed version, call `$store->find($key)`. Compare observations with `$first->sameRow($second)` when you care about row identity. Use `===` to check for the exact same version.
+
+A complete alternate unique tuple can locate an existing row for a partial update. An observation without a complete primary key stays local until you pass it to `$store->ingest($collection, $remainingFields, $partial)` with the missing components. Collections without a primary key stay outside the store even when they declare a unique index. This includes unkeyed through rows. When a write affects such a path, reconciliation can verify membership with a scoped relation read. In-memory navigation alone cannot prove that membership.
+
+Use `$record->ref('fieldName')` for each referenced field, including each component of a composite key. A pending insert gains a database identity through its execution result. After commit use the write intent's `getKey()` to look up the row. A retained draft never changes.
 
 ### Record values and DTO edits
 
@@ -242,7 +248,7 @@ Use the [relation metadata keys](../definition-extension-guide.md#relation-loade
 
 `RecordStore::query($collection)->where('field', $value)->getAll()` returns matches in the same order as `RecordStore::query($collection)->getAll()`. `where()` uses exact canonical scalar equality, hits unique or secondary indexes, and tracks slice coverage; `filter()` runs a PHP predicate in memory (slower scan) and always reports `RelationCoverage::Unknown`. Updating an existing record preserves its place, even when it leaves a matching slice and later returns. Evicting and reattaching it puts it at the end. Rollback restores the original order. Query selections retain their own ordering and pagination.
 
-`RecordStore::atomic($operation)` returns the callback result. If the callback throws, the store restores membership, key and secondary indexes, coverage and the previous state of records changed through the store. Existing references still point at the same objects. An inner failure can be caught and retried. A successful inner operation remains subject to outer rollback.
+`RecordStore::atomic($operation)` returns the callback result. If the callback throws, the store restores membership, key and secondary indexes, coverage and the previous versions in the store. Versions retained by a caller keep the values they observed, even if the operation rolled back. An inner failure can be caught and retried. A successful inner operation remains subject to outer rollback.
 
 This scope covers store operations only. It does not undo direct object edits, projection tracking or database writes. Session hydration coordinates projection tracking separately. Flush publication and atomic store operations cannot overlap.
 

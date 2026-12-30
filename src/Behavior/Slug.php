@@ -130,11 +130,12 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 
 			foreach ($values as $source => $value) {
 				if ($value instanceof PlanningValueRef) {
-					$fieldName = $value->getFieldName();
-					if ($value->record->has($fieldName)) {
+					$found = false;
+					$resolved = $scope->resolve($value, $found);
+					if ($found) {
 						$values[$source] = $runtime->getGateway()->to(
 							StorageRepresentation::class,
-							$value->record->get($fieldName),
+							$resolved,
 							PhpRepresentation::class,
 							LeafNodeResolution::fromField(
 								$collection->getFields()->get($source),
@@ -158,7 +159,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 					throw new InvalidArgumentException("Slug grouping field '$group' must be populated before slug generation.");
 				}
 				if ($value instanceof PlanningValueRef) {
-					$partitionKey = 'ref:' . spl_object_id($value->record) . ':' . $value->getFieldName();
+					$partitionKey = 'ref:' . $value->record->getIdentityHash() . ':' . $value->getFieldName();
 				} else {
 					$partition[$group] = $value;
 					$partitionKey = serialize($runtime->getGateway()->to(

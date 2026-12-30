@@ -234,7 +234,7 @@ final class FlushExecutor
 			}
 
 			$publishedFields = $publication->publish();
-			$onReconcile?->__invoke(new PublishedRecordChanges($publishedFields, $attempt->appliedUnlinks()));
+			$onReconcile?->__invoke(new PublishedRecordChanges($publishedFields, $attempt->appliedUnlinks(), $attempt));
 			$reconciled = true;
 		} catch (Throwable $e) {
 			$postCommitError = $e;
@@ -275,7 +275,7 @@ final class FlushExecutor
 
 	/**
 	 * @param WeakMap<Command, FieldGenerators> $generators
-	 * @param array<int, array<string, mixed>> $workingValues
+	 * @param array<array-key, array<string, mixed>> $workingValues
 	 * @return list<Command>
 	 */
 	private function prepareRound(
@@ -288,7 +288,7 @@ final class FlushExecutor
 			if ($cmd->isFrozen()) {
 				throw new LogicException('A planned command cannot be frozen before enrichment.');
 			}
-			$fields = new FieldGenerators($cmd, $this->gateway);
+			$fields = new FieldGenerators($cmd, $this->gateway, $attempt->recordStore);
 			$cmd->captureAuthorizedValues();
 			$handlers = $hooks?->handlersFor(CommandHook::Enrich, $cmd->getCollection()->getName()) ?? [];
 			Enrichment::dispatch(
@@ -309,7 +309,7 @@ final class FlushExecutor
 		$vals = [];
 		foreach ($cmd->values->getAll() as $k => $v) {
 			$vals[$k] = $v instanceof ValueRef
-				? 'ref:' . spl_object_id($v->record) . ':' . $v->getFieldName()
+				? 'ref:' . $v->record->getIdentityHash() . ':' . $v->getFieldName()
 				: (is_object($v) ? 'obj:' . spl_object_id($v) : get_debug_type($v) . ':' . var_export($v, true));
 		}
 

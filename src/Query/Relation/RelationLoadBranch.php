@@ -42,28 +42,28 @@ final class RelationLoadBranch extends LoadBranch
 	private ?Load $load = null;
 	private ?Closure $closeLoad = null;
 
-	/** @var array<int, true> Records ingested by this branch. */
+	/** @var array<array-key, true> Records ingested by this branch. */
 	private array $placements = [];
 
-	/** @var array<int, array<int, Record>> */
+	/** @var array<array-key, array<array-key, Record>> */
 	private array $owners = [];
 
-	/** @var array<int, Record> */
+	/** @var array<array-key, Record> */
 	private array $pending = [];
 
-	/** @var WeakMap<Record, ArrayObject<int, Record>>|null */
+	/** @var WeakMap<object, ArrayObject<array-key, Record>>|null */
 	private ?WeakMap $members = null;
 
-	/** @var WeakMap<Record, array<string, mixed>>|null */
+	/** @var WeakMap<object, array<string, mixed>>|null */
 	private ?WeakMap $expressions = null;
 
-	/** @var WeakMap<Record, Closure(): array<string, mixed>>|null */
+	/** @var WeakMap<object, Closure(): array<string, mixed>>|null */
 	private ?WeakMap $projections = null;
 
-	/** @var array<int, RelationCoverage> */
+	/** @var array<array-key, RelationCoverage> */
 	private array $ownerCoverage = [];
 
-	/** @var array<int, int> Number of parents already matched to each shared target. */
+	/** @var array<array-key, int> Number of parents already matched to each shared target. */
 	private array $matchedCounts = [];
 
 	/** @var array<string, RelationSchema> */
@@ -277,10 +277,10 @@ final class RelationLoadBranch extends LoadBranch
 			$this->assertOwner($owner);
 		}
 		$record = $this->placeRecord($this->getCollection(), $fields) ?? throw new RelationLoaderException("Missing identity on {$this->getLabel()}.");
-		$key = spl_object_id($record);
+		$key = $record->getIdentityHash();
 		$this->pending[$key] = $record;
 		if ($owner !== null) {
-			$this->owners[$key][spl_object_id($owner)] = $owner;
+			$this->owners[$key][$owner->getIdentityHash()] = $owner;
 		}
 
 		return $record;
@@ -331,6 +331,7 @@ final class RelationLoadBranch extends LoadBranch
 		}
 		$required = $this->getRequiredFieldNames();
 		foreach ($this->pending as $key => $record) {
+			$record = $this->getStore()->getCurrent($record);
 			foreach ($required as $field) {
 				if (! $record->has($field)) {
 					throw LoadRuntimeException::missingRecordField($field);
@@ -364,7 +365,7 @@ final class RelationLoadBranch extends LoadBranch
 	/** @return array<string, mixed>|null */
 	public function getDeferredProjection(Record $record): ?array
 	{
-		return isset($this->projections[$record]) ? ($this->projections[$record])() : null;
+		return isset($this->projections[$record->getKey() ?? $record]) ? ($this->projections[$record->getKey() ?? $record])() : null;
 	}
 
 	/** Fold the ordered links only when the public projection needs them. */
@@ -373,7 +374,8 @@ final class RelationLoadBranch extends LoadBranch
 		$first = $this->getFirst();
 		$items = [];
 		if ($first->next === null) {
-			$items = ($first->members[$owner] ?? null)?->getArrayCopy() ?? [];
+			$items = ($first->members[$owner->getKey() ?? $owner] ?? null)?->getArrayCopy() ?? [];
+			$items = array_map($this->getStore()->getCurrent(...), $items);
 		} else {
 			$first->collect($owner, $items);
 		}
@@ -383,7 +385,8 @@ final class RelationLoadBranch extends LoadBranch
 
 	private function collect(Record $owner, array &$items, array $sources = [], ?string $identity = null, array $expressions = []): void
 	{
-		foreach ($this->members[$owner] ?? [] as $id => $record) {
+		foreach ($this->members[$owner->getKey() ?? $owner] ?? [] as $id => $record) {
+			$record = $this->getStore()->getCurrent($record);
 			if ($this->next === null) {
 				$key = $identity === null ? $id : $identity . '/' . $id;
 				$items[$key] = $identity === null ? $record : ['target' => $record, 'identity' => $key, 'sources' => $sources, 'expressions' => $expressions];
@@ -401,7 +404,7 @@ final class RelationLoadBranch extends LoadBranch
 				$items,
 				$sources + [$this->sourceKey => $record],
 				($identity ?? '') . '/' . $id,
-				$expressions + ($this->expressions[$record] ?? []),
+				$expressions + ($this->expressions[$record->getKey() ?? $record] ?? []),
 			);
 		}
 	}
@@ -459,11 +462,11 @@ final class RelationLoadBranch extends LoadBranch
 		// The parent index only appends. A shared target can recur in every SQL chunk.
 		$matches = $this->getParent()->findRecordsByKey($keys->getLeftFields(), $tuple);
 		$count = count($matches);
-		for ($i = $this->matchedCounts[spl_object_id($target)] ?? 0; $i < $count; ++$i) {
+		for ($i = $this->matchedCounts[$target->getIdentityHash()] ?? 0; $i < $count; ++$i) {
 			$this->attach($matches[$i], $target);
 		}
 		if ($count > 1) {
-			$this->matchedCounts[spl_object_id($target)] = $count;
+			$this->matchedCounts[$target->getIdentityHash()] = $count;
 		}
 	}
 
@@ -488,10 +491,10 @@ final class RelationLoadBranch extends LoadBranch
 		if ($collection->hasPrimaryKey() && self::extractKeyTuple($collection->getPrimaryKey(), $record) === null) {
 			return null;
 		}
-		$this->placements[spl_object_id($record)] = true;
+		$this->placements[spl_object_id($record->getKey() ?? $record)] = true;
 		if ($projection !== null) {
 			$this->projections ??= new WeakMap();
-			$this->projections[$record] = $projection;
+			$this->projections[$record->getKey() ?? $record] = $projection;
 		}
 
 		return $record;
@@ -499,12 +502,12 @@ final class RelationLoadBranch extends LoadBranch
 
 	private function owns(Record $record, CollectionInterface $collection): bool
 	{
-		return isset($this->placements[spl_object_id($record)]) && $record->collection === $collection;
+		return isset($this->placements[spl_object_id($record->getKey() ?? $record)]) && $record->collection === $collection;
 	}
 
 	private function isPending(Record $record): bool
 	{
-		return isset($this->pending[spl_object_id($record)]);
+		return $this->owns($record, $record->collection) && isset($this->pending[$record->getIdentityHash()]);
 	}
 
 	private function assertOwner(Record $owner): void
@@ -517,9 +520,9 @@ final class RelationLoadBranch extends LoadBranch
 
 	private function attach(Record $owner, Record $target): void
 	{
-		$id = spl_object_id($target);
+		$id = $target->getIdentityHash();
 		$this->members ??= new WeakMap();
-		$members = $this->members[$owner] ??= new ArrayObject();
+		$members = $this->members[$owner->getKey() ?? $owner] ??= new ArrayObject();
 		if (isset($members[$id])) {
 			return;
 		}
@@ -548,7 +551,7 @@ final class RelationLoadBranch extends LoadBranch
 			if (! $this->getParent()->contains($owner)) {
 				throw new RelationLoaderException("Foreign owner for '{$this->getLabel()}'.");
 			}
-			$this->ownerCoverage[spl_object_id($owner)] = $coverage;
+			$this->ownerCoverage[$owner->getIdentityHash()] = $coverage;
 		}
 	}
 
@@ -559,14 +562,14 @@ final class RelationLoadBranch extends LoadBranch
 
 	private function resolveLinkCoverage(Record $owner): RelationCoverage
 	{
-		$id = spl_object_id($owner);
+		$id = $owner->getIdentityHash();
 		$reported = $this->ownerCoverage[$id] ?? $this->coverage
 			?? ($this->loader instanceof MatchesByKeyInterface ? RelationCoverage::Full : RelationCoverage::Unknown);
 		if ($reported !== RelationCoverage::Full) {
 			return $reported;
 		}
 		if ($this->next !== null) {
-			foreach ($this->members[$owner] ?? [] as $item) {
+			foreach ($this->members[$owner->getKey() ?? $owner] ?? [] as $item) {
 				$next = $this->next->resolveLinkCoverage($item);
 				if ($next !== RelationCoverage::Full) {
 					return $next;

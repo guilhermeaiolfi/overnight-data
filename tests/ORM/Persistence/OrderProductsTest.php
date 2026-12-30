@@ -235,7 +235,7 @@ final class OrderProductsTest extends TestCase
 		self::assertSame(['Acme', 'Acme', 'Acme'], array_column([$a, $b, $c], 'maker'));
 		$tracker = $session->representations;
 		self::assertSame($tracker->getRecord($a), $tracker->getRecord($c));
-		self::assertNotSame($tracker->getTracked($a)->occurrence, $tracker->getTracked($b)->occurrence);
+		self::assertNotSame($tracker->getTracked($a)->getOccurrence(), $tracker->getTracked($b)->getOccurrence());
 		$registry = $orders->getCollection()->getRegistry();
 		foreach (['orders' => 2, 'products' => 1, 'manufacturers' => 1, 'order_items' => 3] as $name => $count) {
 			self::assertCount($count, $session->recordStore->query($registry->getCollection($name))->getAll());
@@ -320,8 +320,8 @@ final class OrderProductsTest extends TestCase
 		$second = $session->representations->getTracked($page->products[0]);
 		self::assertSame($first->getRootRecord(), $second->getRootRecord());
 		self::assertSame('products', $first->getRootRecord()->collection->getName());
-		self::assertSame(1, $first->occurrence->get('slot'));
-		self::assertSame(2, $second->occurrence->get('slot'));
+		self::assertSame(1, $first->getOccurrence()->get('slot'));
+		self::assertSame(2, $second->getOccurrence()->get('slot'));
 		$full->products[0]->name = 'Edited';
 		$session->relation($page, 'products')->detach($page->products[0]);
 		self::assertFalse($session->flush(forceRollback: true));
@@ -655,7 +655,7 @@ final class OrderProductsTest extends TestCase
 		$page->products->offset(1)->limit(1);
 		self::assertSame([], $page->fetchOne(1)['products']);
 		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
-		self::assertNull($session->representations->getTracked($order->products[0])->occurrence);
+		self::assertNull($session->representations->getTracked($order->products[0])->getOccurrence());
 	}
 
 	public function testNestedSelectionWithoutProductScalarsStillBindsBothIdentities(): void
@@ -666,7 +666,7 @@ final class OrderProductsTest extends TestCase
 		self::assertSame(array_fill(0, 2, ['manufacturer' => ['name' => 'Acme']]), $rows);
 		$order = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
 		$state = $session->representations->getTracked($order->products[1]);
-		self::assertSame(2, $state->occurrence->get('slot'));
+		self::assertSame(2, $state->getOccurrence()->get('slot'));
 		self::assertSame(10, $state->getRootRecord()->get('id'));
 	}
 

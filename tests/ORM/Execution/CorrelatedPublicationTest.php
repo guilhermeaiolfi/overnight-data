@@ -87,17 +87,17 @@ final class CorrelatedPublicationTest extends TestCase
 		$members = $session->recordStore->query(new RecordSlice($posts, ['author'], [2]))->getAll();
 		self::assertCount(count($expectedIds), $members);
 		foreach ($replaceFirst ? [...$kept, $child] : $kept as $member) {
-			self::assertContains($member, $members);
+			self::assertTrue($member->isIn($members));
 		}
 		if (! $replaceFirst && $exclusive) {
 			self::assertNull($database->fetchOne('SELECT id FROM posts WHERE id = 13'));
-			self::assertTrue($child->isDeleted());
+			self::assertTrue($session->recordStore->getCurrent($child)->isDeleted());
 			self::assertNull($session->recordStore->query(new RecordSlice($posts, ['id'], [13]))->getOne());
 		} else {
 			$expectedAuthor = $replaceFirst ? 2 : null;
 			self::assertSame(['author_id' => $expectedAuthor], $database->fetchOne('SELECT author_id FROM posts WHERE id = 13'));
-			self::assertSame($child, $session->recordStore->query(new RecordSlice($posts, ['id'], [13]))->getOne());
-			self::assertSame($expectedAuthor, $child->getFields()['author']);
+			self::assertTrue($child->sameRow($session->recordStore->query(new RecordSlice($posts, ['id'], [13]))->getOne()));
+			self::assertSame($expectedAuthor, $session->recordStore->getCurrent($child)->getFields()['author']);
 			self::assertSame($expectedAuthor, $projection->author);
 		}
 	}
@@ -262,6 +262,7 @@ final class CorrelatedPublicationTest extends TestCase
 		$projection = $query->to(stdClass::class)->writable($session)->fetchOne(10);
 		self::assertInstanceOf(stdClass::class, $projection);
 		self::assertSame(1, $projection->author);
+		$post = $session->recordStore->getCurrent($post);
 		self::assertSame([$post], $session->recordStore->query(new RecordSlice($posts, ['author'], [1]))->getAll());
 		self::assertSame([], $session->recordStore->query(new RecordSlice($posts, ['author'], [2]))->getAll());
 
@@ -287,6 +288,7 @@ final class CorrelatedPublicationTest extends TestCase
 			array_unshift($expectedRows, ['id' => 10, 'author_id' => null]);
 		}
 		self::assertSame($expectedRows, $database->fetchAll('SELECT * FROM posts ORDER BY id'));
+		$post = $session->recordStore->getCurrent($post);
 		self::assertSame($exclusive, $post->isDeleted());
 		self::assertSame($exclusive ? null : $post, $session->recordStore->query(new RecordSlice($posts, ['id'], [10]))->getOne());
 		if (! $exclusive) {
@@ -319,9 +321,10 @@ final class CorrelatedPublicationTest extends TestCase
 
 		self::assertTrue($session->flush());
 		self::assertSame(['id' => 10, 'author_id' => 2], $database->fetchOne('SELECT * FROM posts WHERE id = 10'));
-		self::assertSame($replacement, $session->recordStore->query(new RecordSlice($posts, ['id'], [10]))->getOne());
-		self::assertSame(2, $replacement->getFields()['author']);
-		self::assertTrue($deleted->isDeleted());
+		self::assertFalse($replacement->hasKey());
+		$published = $session->recordStore->find($posts->getKey(10));
+		self::assertSame(2, $published->getFields()['author']);
+		self::assertTrue($session->recordStore->getCurrent($deleted)->isDeleted());
 	}
 
 	/** @return array{Database, Registry, Session} */

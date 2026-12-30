@@ -83,23 +83,23 @@ abstract class LoadBranch
 	 */
 	private array $records = [];
 
-	/** @var array<int, true> */
+	/** @var array<array-key, true> */
 	private array $storedRecordIds = [];
 
 	private readonly ?Registry $managedRegistry;
 
-	/** @var WeakMap<Record, array<string, mixed>>|null */
+	/** @var WeakMap<object, array<string, mixed>>|null */
 	private ?WeakMap $extras = null;
 
 	public function setExtras(Record $record, array $extras): void
 	{
 		if ($extras === []) {
-			unset($this->extras[$record]);
+			unset($this->extras[$record->getKey() ?? $record]);
 
 			return;
 		}
 		$this->extras ??= new WeakMap();
-		$this->extras[$record] = $extras;
+		$this->extras[$record->getKey() ?? $record] = $extras;
 	}
 
 	/** Release weak keys and scratch state even if a loader keeps the branch graph alive. */
@@ -246,7 +246,7 @@ abstract class LoadBranch
 		if ($this->contains($record)) {
 			return $record;
 		}
-		$this->storedRecordIds[spl_object_id($record)] = true;
+		$this->storedRecordIds[spl_object_id($record->getKey() ?? $record)] = true;
 		$this->records[] = $record;
 
 		return $record;
@@ -254,7 +254,7 @@ abstract class LoadBranch
 
 	public function contains(Record $record): bool
 	{
-		return isset($this->storedRecordIds[spl_object_id($record)]);
+		return isset($this->storedRecordIds[spl_object_id($record->getKey() ?? $record)]);
 	}
 
 	public function ingest(CollectionInterface $collection, array $fields): Record
@@ -269,7 +269,7 @@ abstract class LoadBranch
 		}
 
 		// Keyless positions expire with the load and have no session identity.
-		return ! $collection->hasPrimaryKey() && $collection->getUniqueKeys() === []
+		return ! $collection->hasPrimaryKey() || KeyTuple::extract($collection->getPrimaryKey(), $fields) === null
 			? new Record($collection, initialFields: $fields)
 			: $this->store->ingest($collection, $fields);
 	}
@@ -277,7 +277,7 @@ abstract class LoadBranch
 	/** Read projection values only from this branch's scratch state. */
 	public function readProjection(Record $record, string $alias, mixed &$value): bool
 	{
-		$extras = $this->extras[$record] ?? [];
+		$extras = $this->extras[$record->getKey() ?? $record] ?? [];
 		if (! array_key_exists($alias, $extras)) {
 			return false;
 		}
@@ -292,20 +292,20 @@ abstract class LoadBranch
 	}
 
 	/**
-	 * @param WeakMap<Record, array<string, mixed>>|null $map
+	 * @param WeakMap<object, array<string, mixed>>|null $map
 	 * @param array<string, mixed> $values
 	 */
 	protected static function mergeMap(?WeakMap &$map, Record $record, array $values): void
 	{
 		$map ??= new WeakMap();
-		$known = $map[$record] ?? [];
+		$known = $map[$record->getKey() ?? $record] ?? [];
 		foreach ($values as $field => $value) {
 			if (array_key_exists($field, $known) && $known[$field] !== $value) {
 				throw new RuntimeException("Fetched projections disagree on '{$field}'.");
 			}
 			$known[$field] = $value;
 		}
-		$map[$record] = $known;
+		$map[$record->getKey() ?? $record] = $known;
 	}
 
 	/**
@@ -313,7 +313,7 @@ abstract class LoadBranch
 	 */
 	public function getRecords(): array
 	{
-		return $this->records;
+		return array_map($this->store->getCurrent(...), $this->records);
 	}
 
 	/**
@@ -372,7 +372,7 @@ abstract class LoadBranch
 
 		$distinct = [];
 
-		foreach ($this->records as $record) {
+		foreach ($this->getRecords() as $record) {
 			$tuple = self::extractKeyTuple($fields, $record);
 
 			if ($tuple === null) {
@@ -400,7 +400,7 @@ abstract class LoadBranch
 
 		if ($indexedCount < $total) {
 			for ($i = $indexedCount; $i < $total; ++$i) {
-				$record = $this->records[$i];
+				$record = $this->store->getCurrent($this->records[$i]);
 				$tuple = self::extractKeyTuple($fields, $record);
 
 				if ($tuple === null) {
@@ -413,7 +413,7 @@ abstract class LoadBranch
 			$this->recordIndexCounts[$indexKey] = $total;
 		}
 
-		return $this->recordIndexes[$indexKey][KeyTuple::encode($values)] ?? [];
+		return array_map($this->store->getCurrent(...), $this->recordIndexes[$indexKey][KeyTuple::encode($values)] ?? []);
 	}
 
 	public function getChild(string $name): RelationLoadBranch
