@@ -39,7 +39,7 @@ final class RecordVersionRollbackTest extends TestCase
 		try {
 			$store->atomic(static function () use ($store, $items, $existing, &$newlyCreated): void {
 				$updated = $store->ingest($items, ['code' => 'a', 'id' => 1, 'price' => 200]);
-				self::assertTrue($updated->sameRow($existing));
+				self::assertSame($updated->getIdentity(), $existing->getIdentity());
 				self::assertSame(100, $existing->get('price'));
 				self::assertSame(200, $updated->get('price'));
 
@@ -48,8 +48,8 @@ final class RecordVersionRollbackTest extends TestCase
 				self::assertTrue($newlyCreated->hasKey());
 				self::assertSame(2, $newlyCreated->get('id'));
 
-				$store->remove($existing);
-				self::assertTrue($store->getCurrent($existing)->isDeleted());
+				$store->remove($existing, rememberDeletion: true);
+				self::assertTrue($store->isDeleted($existing));
 
 				throw new RuntimeException('abort');
 			});
@@ -58,7 +58,7 @@ final class RecordVersionRollbackTest extends TestCase
 			self::assertSame('abort', $error->getMessage());
 		}
 
-		self::assertFalse($existing->isDeleted());
+		self::assertFalse($store->isDeleted($existing));
 		self::assertSame(100, $refPrice->record->get($refPrice->getFieldName()));
 		self::assertSame($existing, $store->query(new RecordSlice($items, ['code'], ['a']))->getOne());
 		self::assertSame($existing, $store->find($items->getKey(1)));
@@ -160,13 +160,37 @@ final class RecordVersionRollbackTest extends TestCase
 		self::assertTrue($first->ref('id')->equals($latest->ref('id')));
 		self::assertFalse($first->ref('id')->equals($latest->ref('owner')));
 
-		$store->remove($first);
+		$store->remove($first, rememberDeletion: true);
 		$replacement = $store->ingest($items, ['id' => 1, 'code' => 'c']);
-		self::assertTrue($store->getCurrent($latest)->isDeleted());
-		self::assertFalse($first->isDeleted());
+		self::assertTrue($store->isDeleted($latest));
+		self::assertTrue($store->isDeleted($first));
+		self::assertFalse($store->isDeleted($replacement));
+		self::assertSame($first, $store->getCurrent($first));
+		self::assertSame('a', $first->get('code'));
+		$reference = $first->ref('code');
+		self::assertSame($reference, $reference->resolve(store: $store));
+		self::assertSame('c', $replacement->ref('code')->resolve(store: $store));
+		$store->remove($first);
+		self::assertTrue($store->isDeleted($first));
 		self::assertSame($replacement, $store->find($first->getKey()));
 		$this->expectException(LogicException::class);
 		$store->ingest($items, ['owner' => 1], $first);
+	}
+
+	public function testIdentityIsIndependentOfVersionAndKeyInstance(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('price', 'int');
+		$items = $definitions->build()->getCollection('items');
+		$first = new Record($items, $items->getKey(1), ['price' => 10]);
+		$second = new Record($items, $items->getKey(1), ['price' => 15]);
+
+		self::assertNotSame($first->getKey(), $second->getKey());
+		self::assertSame($first->getIdentity(), $second->getIdentity());
+		self::assertNotSame($first->getFields(), $second->getFields());
+		self::assertNotSame($first->getIdentity(), (new Record($items, $items->getKey('1')))->getIdentity());
 	}
 
 	public function testKeylessRowsRemainSeparateEvenWithAnAlternateUniqueTuple(): void
@@ -181,7 +205,7 @@ final class RecordVersionRollbackTest extends TestCase
 		$first = $store->ingest($links, $row);
 		$second = $store->ingest($links, $row);
 		self::assertNull($first->getKey());
-		self::assertFalse($first->sameRow($second));
+		self::assertNotSame($first->getIdentity(), $second->getIdentity());
 		self::assertFalse($first->ref('target')->equals($second->ref('target')));
 		self::assertNull($store->findUnique($links, $row));
 		self::assertTrue($store->query($links)->isEmpty());

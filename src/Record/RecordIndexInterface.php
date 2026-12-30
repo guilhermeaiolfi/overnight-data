@@ -11,6 +11,8 @@ use ON\Data\Key;
 /** Read-only navigation over confirmed logical fields. */
 interface RecordIndexInterface
 {
+	public function isDeleted(Record $record): bool;
+
 	public function find(Key $key): ?Record;
 
 	/** @param array<string, mixed> $values */

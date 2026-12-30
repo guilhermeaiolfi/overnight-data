@@ -600,7 +600,7 @@ final class RelationOutputProcessor
 			if ($child->getSelection()->isVisible()) {
 				$items = [];
 				foreach (is_array($value) && array_is_list($value) ? $value : ($value === null ? [] : [$value]) as $target) {
-					$identity = is_array($target) ? $target['identity'] : $target->getIdentityHash();
+					$identity = is_array($target) ? $target['identity'] : $target->getIdentity();
 					$items[$identity] ??= $target;
 				}
 				$promoted[$name] = [

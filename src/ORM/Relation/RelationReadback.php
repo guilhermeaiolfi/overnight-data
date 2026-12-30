@@ -62,7 +62,7 @@ final class RelationReadback
 					}
 					$id = spl_object_id($relation);
 					$this->batches[$id] ??= ['relation' => $relation, 'keys' => []];
-					$this->batches[$id]['keys'][$owner->getIdentityHash()] = $key->getValues();
+					$this->batches[$id]['keys'][$owner->getIdentity()] = $key->getValues();
 
 					break 2;
 				}
@@ -85,7 +85,7 @@ final class RelationReadback
 				foreach ($query->fetchRepresentations() as $root) {
 					$binding = $root->getRelation($name);
 					if ($binding !== null) {
-						$this->memberships[$root->getRootRecord()->getIdentityHash()][$name] = [
+						$this->memberships[$root->getRootRecord()->getIdentity()][$name] = [
 							'members' => $binding->getMembers(),
 							'coverage' => $binding->getCoverage(),
 						];
@@ -98,7 +98,7 @@ final class RelationReadback
 	/** @return Membership|null */
 	public function getMembership(Record $owner, RelationInterface $relation): ?array
 	{
-		$id = $owner->getIdentityHash();
+		$id = $owner->getIdentity();
 		$membership = $this->memberships[$id][$relation->getName()] ?? null;
 		if ($membership !== null) {
 			return $membership;

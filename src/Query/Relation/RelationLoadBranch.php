@@ -277,10 +277,10 @@ final class RelationLoadBranch extends LoadBranch
 			$this->assertOwner($owner);
 		}
 		$record = $this->placeRecord($this->getCollection(), $fields) ?? throw new RelationLoaderException("Missing identity on {$this->getLabel()}.");
-		$key = $record->getIdentityHash();
+		$key = $record->getIdentity();
 		$this->pending[$key] = $record;
 		if ($owner !== null) {
-			$this->owners[$key][$owner->getIdentityHash()] = $owner;
+			$this->owners[$key][$owner->getIdentity()] = $owner;
 		}
 
 		return $record;
@@ -462,11 +462,11 @@ final class RelationLoadBranch extends LoadBranch
 		// The parent index only appends. A shared target can recur in every SQL chunk.
 		$matches = $this->getParent()->findRecordsByKey($keys->getLeftFields(), $tuple);
 		$count = count($matches);
-		for ($i = $this->matchedCounts[$target->getIdentityHash()] ?? 0; $i < $count; ++$i) {
+		for ($i = $this->matchedCounts[$target->getIdentity()] ?? 0; $i < $count; ++$i) {
 			$this->attach($matches[$i], $target);
 		}
 		if ($count > 1) {
-			$this->matchedCounts[$target->getIdentityHash()] = $count;
+			$this->matchedCounts[$target->getIdentity()] = $count;
 		}
 	}
 
@@ -507,7 +507,7 @@ final class RelationLoadBranch extends LoadBranch
 
 	private function isPending(Record $record): bool
 	{
-		return $this->owns($record, $record->collection) && isset($this->pending[$record->getIdentityHash()]);
+		return $this->owns($record, $record->collection) && isset($this->pending[$record->getIdentity()]);
 	}
 
 	private function assertOwner(Record $owner): void
@@ -520,7 +520,7 @@ final class RelationLoadBranch extends LoadBranch
 
 	private function attach(Record $owner, Record $target): void
 	{
-		$id = $target->getIdentityHash();
+		$id = $target->getIdentity();
 		$this->members ??= new WeakMap();
 		$members = $this->members[$owner->getKey() ?? $owner] ??= new ArrayObject();
 		if (isset($members[$id])) {
@@ -551,7 +551,7 @@ final class RelationLoadBranch extends LoadBranch
 			if (! $this->getParent()->contains($owner)) {
 				throw new RelationLoaderException("Foreign owner for '{$this->getLabel()}'.");
 			}
-			$this->ownerCoverage[$owner->getIdentityHash()] = $coverage;
+			$this->ownerCoverage[$owner->getIdentity()] = $coverage;
 		}
 	}
 
@@ -562,7 +562,7 @@ final class RelationLoadBranch extends LoadBranch
 
 	private function resolveLinkCoverage(Record $owner): RelationCoverage
 	{
-		$id = $owner->getIdentityHash();
+		$id = $owner->getIdentity();
 		$reported = $this->ownerCoverage[$id] ?? $this->coverage
 			?? ($this->loader instanceof MatchesByKeyInterface ? RelationCoverage::Full : RelationCoverage::Unknown);
 		if ($reported !== RelationCoverage::Full) {

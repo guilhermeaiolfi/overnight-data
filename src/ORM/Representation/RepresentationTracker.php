@@ -15,7 +15,6 @@ use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
-use function spl_object_id;
 use function sprintf;
 use WeakMap;
 
@@ -45,7 +44,7 @@ final class RepresentationTracker
 	 * @param array<array-key, mixed> $properties Mapped values to compare with subsequent edits.
 	 * @param array<string, FieldNode> $fieldBindings Paths available through this context.
 	 */
-	public function attach(
+	public function prepare(
 		object $dto,
 		RepresentationSchema $schema,
 		array $sources,
@@ -55,19 +54,24 @@ final class RepresentationTracker
 	): TrackedRepresentation {
 		$tracked = new TrackedRepresentation($schema, $sources, $properties, $fieldBindings, $computed);
 		$previous = $this->representations[$dto] ?? null;
-		if ($previous !== null && ! $previous->getRootRecord()->sameRow($tracked->getRootRecord())) {
+		if ($previous !== null && $previous->getRootRecord()->getIdentity() !== $tracked->getRootRecord()->getIdentity()) {
 			throw new LogicException(sprintf(
 				"A tracked object cannot be reassigned from '%s' to '%s'.",
 				$previous->getRootRecord()->getKey()?->getDebugString() ?? $previous->getRootRecord()->collection->getName(),
 				$tracked->getRootRecord()->getKey()?->getDebugString() ?? $tracked->getRootRecord()->collection->getName(),
 			));
 		}
-		if (($state = $this->activeSavepoint()) !== null && ! isset($state[$dto])) {
-			$state[$dto] = ['prev' => $previous ?? false];
-		}
-		$this->installAttachment($dto, $tracked);
 
 		return $tracked;
+	}
+
+	/** @internal Install a validated attachment without running user code. */
+	public function attach(object $dto, TrackedRepresentation $tracked): void
+	{
+		foreach ($this->getSavepoints() as $state) {
+			$state[$dto] ??= ['prev' => $this->representations[$dto] ?? false];
+		}
+		$this->installAttachment($dto, $tracked);
 	}
 
 	/**
@@ -84,7 +88,7 @@ final class RepresentationTracker
 			$tracked->schema,
 		);
 		if ($next !== $tracked->representation) {
-			if (($state = $this->activeSavepoint()) !== null) {
+			foreach ($this->getSavepoints() as $state) {
 				$saved = $state[$tracked] ?? [];
 				$saved['representation'] ??= $tracked->representation;
 				$state[$tracked] = $saved;
@@ -117,12 +121,12 @@ final class RepresentationTracker
 		if ($this->byOwner === null) {
 			$this->byOwner = [];
 			foreach ($this->representations as $dto => $tracked) {
-				$this->byOwner[$tracked->getRootRecord()->getIdentityHash()] ??= new WeakMap();
-				$this->byOwner[$tracked->getRootRecord()->getIdentityHash()][$dto] = true;
+				$this->byOwner[$tracked->getRootRecord()->getIdentity()] ??= new WeakMap();
+				$this->byOwner[$tracked->getRootRecord()->getIdentity()][$dto] = true;
 			}
 		}
 
-		foreach ($this->byOwner[$owner->getIdentityHash()] ?? [] as $dto => $_) {
+		foreach ($this->byOwner[$owner->getIdentity()] ?? [] as $dto => $_) {
 			$tracked = $this->representations[$dto];
 			if (! $tracked->ignored) {
 				yield $dto => $tracked;
@@ -151,7 +155,7 @@ final class RepresentationTracker
 		array $mappedItems = [],
 	): void {
 		$tracked = $this->representations[$dto];
-		if (($state = $this->activeSavepoint()) !== null) {
+		foreach ($this->getSavepoints() as $state) {
 			$saved = $state[$tracked] ?? [];
 			$saved['relations'][$relation] ??= $tracked->relationBaselines[$relation] ?? false;
 			$state[$tracked] = $saved;
@@ -187,7 +191,7 @@ final class RepresentationTracker
 		if ($tracked === null || $tracked->ignored) {
 			return;
 		}
-		if (($state = $this->activeSavepoint()) !== null) {
+		foreach ($this->getSavepoints() as $state) {
 			$saved = $state[$tracked] ?? [];
 			$saved['ignored'] ??= $tracked->ignored;
 			$state[$tracked] = $saved;
@@ -205,60 +209,42 @@ final class RepresentationTracker
 		}
 	}
 
-	/** @return WeakMap<object, array<string, mixed>>|null */
-	private function activeSavepoint(): ?WeakMap
+	/** @return iterable<WeakMap<object, array<string, mixed>>> */
+	private function getSavepoints(): iterable
 	{
-		if ($this->store === null || ! $this->store->inAtomic()) {
-			return null;
+		if (! $this->store?->inAtomic()) {
+			return [];
 		}
 
-		return $this->store->savepoint(
-			'projection:' . spl_object_id($this),
-			static fn (): WeakMap => new WeakMap(),
-			static function (WeakMap $parent, WeakMap $child): void {
-				foreach ($child as $key => $entry) {
-					$existing = $parent[$key] ?? [];
-					if (isset($entry['prev']) && ! isset($existing['prev'])) {
-						$existing['prev'] = $entry['prev'];
-					}
-					if (isset($entry['ignored']) && ! isset($existing['ignored'])) {
-						$existing['ignored'] = $entry['ignored'];
-					}
-					if (isset($entry['representation']) && ! isset($existing['representation'])) {
-						$existing['representation'] = $entry['representation'];
-					}
-					if (isset($entry['relations'])) {
-						$existing['relations'] = ($existing['relations'] ?? []) + $entry['relations'];
-					}
-					$parent[$key] = $existing;
-				}
-			},
-			function (WeakMap $state): void {
-				foreach ($state as $key => $entry) {
-					if (isset($entry['representation'])) {
-						assert($key instanceof TrackedRepresentation);
-						$key->representation = $entry['representation'];
-					}
-					if (isset($entry['relations'])) {
-						assert($key instanceof TrackedRepresentation);
-						foreach ($entry['relations'] as $relation => $previous) {
-							if ($previous === false) {
-								unset($key->relationBaselines[$relation]);
-							} else {
-								$key->relationBaselines[$relation] = $previous;
-							}
-						}
-					}
-					if (isset($entry['ignored'])) {
-						assert($key instanceof TrackedRepresentation);
-						$key->ignored = $entry['ignored'];
-					}
-					if (isset($entry['prev'])) {
-						$this->installAttachment($key, $entry['prev'] === false ? null : $entry['prev']);
+		return $this->store->getSavepoints($this, $this->restore(...));
+	}
+
+	/** @param WeakMap<object, array<string, mixed>> $state */
+	private function restore(WeakMap $state): void
+	{
+		foreach ($state as $key => $entry) {
+			if (isset($entry['representation'])) {
+				assert($key instanceof TrackedRepresentation);
+				$key->representation = $entry['representation'];
+			}
+			if (isset($entry['relations'])) {
+				assert($key instanceof TrackedRepresentation);
+				foreach ($entry['relations'] as $relation => $previous) {
+					if ($previous === false) {
+						unset($key->relationBaselines[$relation]);
+					} else {
+						$key->relationBaselines[$relation] = $previous;
 					}
 				}
-			},
-		);
+			}
+			if (isset($entry['ignored'])) {
+				assert($key instanceof TrackedRepresentation);
+				$key->ignored = $entry['ignored'];
+			}
+			if (isset($entry['prev'])) {
+				$this->installAttachment($key, $entry['prev'] === false ? null : $entry['prev']);
+			}
+		}
 	}
 
 	/** @return array<array-key, array{Record, Record}> Occurrence and destination by occurrence identity. */
@@ -269,7 +255,7 @@ final class RepresentationTracker
 			$tracked = is_object($item) ? $this->getTracked($item) : null;
 			$occurrence = $tracked?->getOccurrence();
 			if ($occurrence !== null) {
-				$occurrences[$occurrence->getIdentityHash()] = [$occurrence, $tracked->getRootRecord()];
+				$occurrences[$occurrence->getIdentity()] = [$occurrence, $tracked->getRootRecord()];
 			}
 		}
 

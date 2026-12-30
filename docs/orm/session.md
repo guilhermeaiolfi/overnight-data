@@ -44,7 +44,18 @@ Records use definition fields, including renamed keys. With `field('itemId', 'in
 
 Use `getValue()` for a single field. The stored identity is the ordered field map. The physical column map is derived from the definition. Serialization, equality and hashing still use the collection name and typed field values. Sessions reject keys from another registry. The record store partitions all indexes and slice coverage by collection instance, even for collections with equal names. Record identities and SQL relation correlation share the same strict logical key normalization after driver value conversion, requiring non-null scalars and distinguishing `16` from `'16'`.
 
-A `Record` is an immutable observation. Later reads and writes can replace the version in the store. To read the latest managed version, call `$store->find($key)`. Compare observations with `$first->sameRow($second)` when you care about row identity. Use `===` to check for the exact same version.
+A `Record` is an immutable observation. Later reads and writes can replace the version in the store. To read the latest managed version, call `$store->find($key)`. Compare `$first->getIdentity() === $second->getIdentity()` for row identity and `$first === $second` for the exact version. Identity is local to the collection instance. Keyless rows and pending inserts match only themselves. Use `getKey()` for a database key.
+
+Use `$store->isDeleted($record)` to check whether this store has confirmed a deletion. A transaction can see the deletion while the session still sees the original row. Rollback discards that change. Both calls below affect only the in-memory store.
+
+~~~php
+$store->remove($record);                         // Forget the row. It may still exist in the database.
+$store->remove($record, rememberDeletion: true); // Record a confirmed deletion.
+~~~
+
+Both forms remove the row from all indexes. The default invalidates complete coverage for affected slices. Remembering a confirmed deletion preserves that coverage, even when the slice becomes empty.
+
+After deletion, `$record->get('name')` still reads the observed value if it was loaded. If a new row reuses the primary key, `$store->find($key)` returns the new row. The old observation stays deleted in that store, and its field references cannot resolve against the replacement.
 
 A complete alternate unique tuple can locate an existing row for a partial update. An observation without a complete primary key stays local until you pass it to `$store->ingest($collection, $remainingFields, $partial)` with the missing components. If that key already exists, only fields supplied in the completion call update the managed row. Collections without a primary key stay outside the store even when they declare a unique index. This includes unkeyed through rows.
 
@@ -96,7 +107,7 @@ The record stores only `firstName`. A field alias preserves the field's write pe
 | Veto a write or react to a commit | Register `ReportHook::BeforeCommit` or `ReportHook::Committed`. Check the [outcome contract](#what-a-successful-flush-means) before moving external effects. |
 | Restore or permanently delete a soft-deleted record, or persist audit events through `Auditable` | Use `SoftDeletes::restore()` and `forceDelete()` for a separate flush, or stage a keyed `perform()` in the current session. Mandatory audit entries run before commit. Best-effort entries run after commit. See the [working example](../behaviors.md#runnable-standalone-example). |
 
-A child can use the provisional primary key of a new parent. A rollback must leave the public projections unchanged. Releasing a savepoint is insufficient to publish changes.
+A child can use the provisional primary key of a new parent. Each flush uses a private copy of the record store. Before SQL commit, the session applies the ordered write results to that copy and checks the indexes. If a check fails or a hook vetoes the transaction, the session discards the copy and keeps the pending edits for retry. After SQL commit is confirmed, the session swaps in the new state before running `BeforeReconciliation`. At that point a lookup sees the committed row, while the DTO still holds its earlier projection.
 
 Collections can declare a schema-qualified table such as `crm.posts`. With the `app_` prefix, ON\Database addresses the table as `crm.app_posts`. Column expressions use the query alias or `app_posts` for an unaliased target. [SQLite coverage](../../tests/Database/Query/SchemaQualifiedTableTest.php) exercises reads, scoped writes and bulk operations with a homonymous table in another schema.
 
@@ -117,13 +128,13 @@ For flat projections, `$intent->create('company')` can link a direct relation. A
 | Confirmed rollback on transactional tables | Keep the pending batch available for a corrected attempt. |
 | Indeterminate transaction | Block further flushes in this session. Inspect the database before deciding what to retry in another session. |
 | Confirmed commit, then a hook fails | Report a post-commit error. Never replay the committed batch. |
-| Publication or reconciliation fails after commit | Discard the session and reload confirmed state. |
+| Reconciliation fails after commit | Discard the session and reload confirmed state. |
 
 ### What a successful flush means
 
 The session returns `true` on success, including when synchronization produced no changes. In that empty case the session skips the transaction, calls `Finished(false, null, [])` and skips both `BeforeCommit` and `Committed`. Code that must run on every attempt belongs in `FinishHook::Finished`. A forced rollback after execution returns `false` when the rollback is confirmed. A veto or a database error raises an exception.
 
-Use `ReportHook::BeforeCommit` for a check that can still veto the writes. After commit and successful reconciliation, independent `AfterReconciliation` and `Committed` observers all get a chance to run, even if an earlier observer throws. A failed cache invalidation, for example, must not prevent a second observer from receiving confirmation. The caller receives a `PostCommitException` with the first hook error as its cause. If publication or reconciliation itself fails, the session skips both points and reports `reconciled === false`. Discard that session. In either case the database has already committed.
+Use `ReportHook::BeforeCommit` for a check that can still veto the writes. After commit and successful reconciliation, independent `AfterReconciliation` and `Committed` observers all get a chance to run, even if an earlier observer throws. A failed cache invalidation, for example, must not prevent a second observer from receiving confirmation. The caller receives a `PostCommitException` with the first hook error as its cause. If reconciliation itself fails, the session skips both points and reports `reconciled === false`. Discard that session. In either case the database has already committed.
 
 Schedule changes to managed rows from `ExecutionHook::After` so the next round runs before final checks. Reserve `BeforeCommit` for checks and independent transactional effects such as inserting an audit entry. A handler can issue SQL on the connection. Doing so against managed rows can invalidate checks already made by other handlers and leave staged values stale. The session does not replay validations or discover arbitrary SQL effects. On confirmed rollback it discards the staged changes.
 
@@ -131,7 +142,7 @@ Calling `flush()` recursively on the same session raises a `LogicException`, inc
 
 For a creation, correcting the key on the input DTO after a failed insert changes the next attempt. An explicit `identity()` must still agree with that DTO. The key of an existing record stays fixed. Synchronization and planning resolve previously unknown related records through the same attempt-local lookup. See the [identity tests](../../tests/ORM/Persistence/AttemptIdentityTest.php).
 
-From the start of the transaction through `BeforeReconciliation`, hooks can inspect transaction-visible data through ordinary queries. Writable query hydration, `adopt()` and `loadRelation()` raise `LogicException` in this interval. `load()` can attach a DTO using values already present on its confirmed record. `identify()` resolves already-known rows and rejects unknown keys until the store unlocks after `BeforeReconciliation`. Use the original creation intent to refer to a new row, or queue deferred work on unloaded rows in `AfterReconciliation` or `Committed`. See the [isolation tests](../../tests/ORM/Persistence/FlushIsolationTest.php).
+From the start of the transaction through `BeforeReconciliation`, hooks can inspect transaction-visible data through ordinary queries. Writable query hydration, `adopt()` and `loadRelation()` raise `LogicException` in this interval. `load()` can attach a DTO using values already present on its confirmed record. `identify()` resolves already-known rows and rejects unknown keys until the store unlocks after `BeforeReconciliation`. During the transaction, use the original creation intent to refer to a new row. Queue deferred work on unloaded rows in `AfterReconciliation` or `Committed`. See the [isolation tests](../../tests/ORM/Persistence/FlushIsolationTest.php).
 
 After a confirmed rollback the captured intents are editable again by `RolledBack`, `Failed` and `Finished` handlers. After commit, `AfterReconciliation` and `Committed` can attach projections from the published state. Mutating internal records or projection baselines directly bypasses session guarantees.
 
@@ -246,15 +257,17 @@ Use the [relation metadata keys](../definition-extension-guide.md#relation-loade
 
 ## Atomic record operations
 
-`RecordStore::query($collection)->where('field', $value)->getAll()` returns matches in the same order as `RecordStore::query($collection)->getAll()`. `where()` uses exact canonical scalar equality, hits unique or secondary indexes, and tracks slice coverage; `filter()` runs a PHP predicate in memory (slower scan) and always reports `RelationCoverage::Unknown`. Updating an existing record preserves its place, even when it leaves a matching slice and later returns. Evicting and reattaching it puts it at the end. Rollback restores the original order. Query selections retain their own ordering and pagination.
+`RecordStore::query($collection)->where('field', $value)->getAll()` returns matches in the same order as `RecordStore::query($collection)->getAll()`. `where()` uses exact canonical scalar equality, hits unique or secondary indexes, and tracks slice coverage; `filter()` runs a PHP predicate in memory (slower scan) and always reports `RelationCoverage::Unknown`. Updating an existing record preserves its place, even when it leaves a matching slice and later returns. Forgetting and reattaching it puts it at the end. Rollback restores the original order. Query selections retain their own ordering and pagination.
 
 `RecordStore::atomic($operation)` returns the callback result. If the callback throws, the store restores membership, key and secondary indexes, coverage and the previous versions in the store. Versions retained by a caller keep the values they observed, even if the operation rolled back. An inner failure can be caught and retried. A successful inner operation remains subject to outer rollback.
 
-This scope covers store operations only. It does not undo direct object edits, projection tracking or database writes. Session hydration coordinates projection tracking separately. Flush publication and atomic store operations cannot overlap.
+Session hydration also restores attachments on failure. Direct DTO edits and database writes remain the caller's responsibility. Flush and atomic store operations cannot overlap.
+
+The store shares arrays until the first change to each collection's rows or indexes. A single `load()` or flat `adopt()` prepares the row and the attachment directly. Graph reads use an atomic scope. Run `composer bench:store` with PDO SQLite to measure first-write allocations, 10,000 sequential loads and a writable fetch into a populated session.
 
 ## Selection baselines
 
-A writable session fetch loads logical values and keys into the store before mapping, inside a savepoint. If the stored code is `'007'`, a constructor may display `'REF-007'` or a typed property may hold `7`. The record keeps `'007'` in both cases, even if the query omits the primary key. Sync compares each object with its own mapped baseline, so an unchanged object produces no update.
+A writable session fetch loads logical values and keys into the store before mapping, inside an atomic read. If the stored code is `'007'`, a constructor may display `'REF-007'` or a typed property may hold `7`. The record keeps `'007'` in both cases, even if the query omits the primary key. Sync compares each object with its own mapped baseline, so an unchanged object produces no update.
 
 The store combines fields from selected sources and relation loaders by declared identity as rows arrive. Each supplied field replaces its previous value, including when the new value is null. Omitted fields keep their values. Aliases for the same field within one source row must agree. A failed fetch, mapping or attachment restores the previous values, indexes, slices and attachments.
 

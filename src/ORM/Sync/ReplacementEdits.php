@@ -27,7 +27,7 @@ final class ReplacementEdits
 		private readonly int $phase,
 	) {
 		foreach ($targets as $target) {
-			$this->targets[$target->getIdentityHash()] = $target;
+			$this->targets[$target->getIdentity()] = $target;
 		}
 	}
 
@@ -47,7 +47,7 @@ final class ReplacementEdits
 
 	private function edit(Record $record, bool $present): void
 	{
-		$id = $record->getIdentityHash();
+		$id = $record->getIdentity();
 		if (isset($this->edits[$id]) && $this->edits[$id] !== $present) {
 			throw new RuntimeException("Conflicting relation intents on '{$this->relation->getName()}' after replacement.");
 		}

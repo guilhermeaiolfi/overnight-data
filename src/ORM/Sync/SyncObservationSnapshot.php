@@ -83,13 +83,13 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 	public function recordReplacement(Record $owner, string $relation, array $targets): void
 	{
 		$this->assertOpen();
-		$this->replacements[$owner->getIdentityHash()][$relation] = $targets;
+		$this->replacements[$owner->getIdentity()][$relation] = $targets;
 	}
 
 	/** @return list<Record>|null */
 	public function replacementOrder(Record $owner, string $relation): ?array
 	{
-		return $this->replacements[$owner->getIdentityHash()][$relation] ?? null;
+		return $this->replacements[$owner->getIdentity()][$relation] ?? null;
 	}
 
 	public function observedScalars(object $dto): bool

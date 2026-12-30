@@ -86,7 +86,7 @@ final class Auditable extends Behavior implements WriteBehaviorInterface
 					$record = $command->getRecord();
 					$identity = [];
 					if ($record !== null) {
-						$id = $record->getIdentityHash();
+						$id = $record->getIdentity();
 						$identity = $this->outcomeIdentity($outcome, $identities[$id] ?? []);
 						$identities[$id] = $identity;
 					}

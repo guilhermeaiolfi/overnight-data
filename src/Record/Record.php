@@ -25,7 +25,6 @@ final readonly class Record
 		public CollectionInterface $collection,
 		?Key $key = null,
 		array $initialFields = [],
-		private bool $deleted = false,
 	) {
 		if ($key !== null && $key->getCollection() !== $collection) {
 			throw new InvalidArgumentException('Record key belongs to another collection.');
@@ -55,23 +54,20 @@ final readonly class Record
 		return $this->key !== null;
 	}
 
-	/** @internal Keyless occurrences and pending inputs can only match themselves. */
-	public function getIdentityHash(): string|int
+	/**
+	 * Compare with === while both observations are alive. Keyed versions share
+	 * a collection-scoped identity. Keyless occurrences match only themselves.
+	 */
+	public function getIdentity(): string|int
 	{
 		return $this->key === null ? spl_object_id($this) : spl_object_id($this->collection) . ':' . $this->key->getHash();
-	}
-
-	public function sameRow(?self $other): bool
-	{
-		return $this === $other || ($this->key !== null && $other?->key !== null
-			&& $this->collection === $other->collection && $this->key->equals($other->key));
 	}
 
 	/** @param iterable<Record> $records */
 	public function isIn(iterable $records): bool
 	{
 		foreach ($records as $record) {
-			if ($this->sameRow($record)) {
+			if ($this->getIdentity() === $record->getIdentity()) {
 				return true;
 			}
 		}
@@ -128,17 +124,12 @@ final readonly class Record
 		return KeyTuple::extract($fields, $this->fields);
 	}
 
-	public function isDeleted(): bool
-	{
-		return $this->deleted;
-	}
-
 	/** @param array<string, mixed> $values */
 	public function withValues(array $values): self
 	{
 		foreach ($values as $name => $value) {
 			if (! $this->has($name) || $this->fields[$name] !== $value) {
-				return new self($this->collection, $this->key, array_replace($this->fields, $values), $this->deleted);
+				return new self($this->collection, $this->key, array_replace($this->fields, $values));
 			}
 		}
 
@@ -155,11 +146,6 @@ final readonly class Record
 			}
 		}
 
-		return new self($this->collection, $this->key, $next, $this->deleted);
-	}
-
-	public function asDeleted(): self
-	{
-		return new self($this->collection, $this->key, $this->fields, true);
+		return new self($this->collection, $this->key, $next);
 	}
 }

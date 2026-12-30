@@ -221,7 +221,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 				return false;
 			}
 			if ($nextVal instanceof ValueRef) {
-				if (! $nextVal->record->sameRow($owner)) {
+				if ($nextVal->record->getIdentity() !== $owner->getIdentity()) {
 					$differsFromOwner = true;
 				}
 			} elseif ($nextVal !== $ownerVal) {
@@ -241,7 +241,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$seen = [];
 		$unique = [];
 		foreach ($records as $record) {
-			$rowId = $record->getIdentityHash();
+			$rowId = $record->getIdentity();
 			if (! isset($seen[$rowId])) {
 				$seen[$rowId] = true;
 				$unique[] = $record;

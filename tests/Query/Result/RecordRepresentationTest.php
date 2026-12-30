@@ -138,7 +138,8 @@ final class RecordRepresentationTest extends TestCase
 		$child = $store->ingest($collection, ['id' => 2, 'price' => 20]);
 		$tracker = new RepresentationTracker($store);
 		$dto = new stdClass();
-		$tracked = $tracker->attach($dto, $schema, ['' => $record], ['id' => 1, 'price' => 10], computed: ['display' => 10]);
+		$tracked = $tracker->prepare($dto, $schema, ['' => $record], ['id' => 1, 'price' => 10], computed: ['display' => 10]);
+		$tracker->attach($dto, $tracked);
 
 		try {
 			$store->atomic(function () use ($store, $tracker, $dto, $tracked, $child): void {

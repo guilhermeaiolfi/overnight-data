@@ -173,7 +173,7 @@ final class FieldGenerators
 		}
 		$record = $cmd->getRecord();
 		$original = $record?->getFields() ?? [];
-		$provisional = $record === null ? [] : ($workingValues[$record->getIdentityHash()] ?? []);
+		$provisional = $record === null ? [] : ($workingValues[$record->getIdentity()] ?? []);
 		$current = array_replace($original, $provisional, $changes);
 		$references = [];
 		foreach ($current as $logical => $value) {

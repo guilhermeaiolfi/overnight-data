@@ -89,7 +89,7 @@ final class LoadRuntime
 		}
 		$query = $ref->getQuery();
 
-		return $store->atomic(static function () use ($ref, $values, $fields, $query, $executor, $store): array {
+		$load = static function () use ($ref, $values, $fields, $query, $executor, $store): array {
 			$runtime = new self($query, $executor, $query->getRepresentationSchema(), $store);
 			if ($query !== $runtime->rootQuery) {
 				$ref = SourceMap::of($query, $runtime->rootQuery)->remap($ref);
@@ -114,7 +114,9 @@ final class LoadRuntime
 				$runtime->clearInputs();
 				$runtime->rootBranch->releaseSelections();
 			}
-		});
+		};
+
+		return $store->inAtomic() ? $load() : $store->atomic($load);
 	}
 
 	public function fetchAll(): array

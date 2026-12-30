@@ -49,6 +49,9 @@ final class RelationDispatcher
 	): array {
 		$loader = LoaderResolver::getLoaderClass($relation);
 		if ($loader !== null && is_a($loader, RecordNavigatorInterface::class, true)) {
+			if ($recordStore->isDeleted($owner)) {
+				return ['members' => [], 'coverage' => RelationCoverage::Unknown];
+			}
 			$navigator = $services->resolve($loader);
 			if (! $navigator instanceof RecordNavigatorInterface) {
 				throw new RuntimeException("Loader for '{$relation->getName()}' must resolve to a record navigator.");

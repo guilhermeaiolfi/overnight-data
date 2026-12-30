@@ -181,6 +181,13 @@ final class LinkNavigationTest extends TestCase
 		self::assertSame(['members' => [$index->getCurrent($post)], 'coverage' => Coverage::Partial], $index->follow($author, $inverse->resolveSchema()));
 		$index->markCoverage(new RecordSlice($posts, ['area', 'writer'], ['BR', 9]), Coverage::Full);
 		self::assertSame(['members' => [$index->getCurrent($post)], 'coverage' => Coverage::Full], $index->follow($author, $inverse->resolveSchema()));
+		$index->transaction(static function (RecordStore $working) use ($index, $author, $inverse): void {
+			$working->remove($author, rememberDeletion: true);
+			self::assertSame(['members' => [], 'coverage' => Coverage::Unknown], $working->follow($author, $inverse->resolveSchema()));
+			self::assertSame(Coverage::Full, $index->follow($author, $inverse->resolveSchema())['coverage']);
+		});
+		self::assertSame(Coverage::Unknown, $index->follow($author, $inverse->resolveSchema())['coverage']);
+
 		$this->expectException(LogicException::class);
 		$index->follow($author, $link);
 	}

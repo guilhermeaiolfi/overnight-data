@@ -73,10 +73,10 @@ final class FlushExecutor
 	}
 
 	/**
-	 * @param ?Closure(): void $onCommitted Consumes the confirmed batch before publication.
+	 * @param ?Closure(): void $onCommitted Consumes the confirmed batch before observers run.
 	 * @param ?Closure(): void $onDiscarded Releases a batch that did not commit, before failure hooks.
 	 * @param ?Closure(PublishedRecordChanges): void $onReconcile Reconciles representations after record publication.
-	 * @param ?Closure(Throwable): void $onReconciliationFailed Handles publication or reconciliation failure after commit.
+	 * @param ?Closure(Throwable): void $onReconciliationFailed Handles reconciliation failure after commit.
 	 */
 	public function execute(
 		Attempt $attempt,
@@ -93,26 +93,19 @@ final class FlushExecutor
 		}
 		$this->secondaryErrors = [];
 
-		$publication = new RecordPublication($this->database, $attempt, $this->storage);
-		$executor = new CommandExecutor($this->database, $attempt, $publication, $this->access, $this->storage);
-		/** @var WeakMap<Command, FieldGenerators> $generators */
-		$generators = new WeakMap();
 		$rollback = $forceRollback ? new RuntimeException('Forced rollback.') : null;
 		$callbackStarted = false;
 		$stage = 'execution';
-		$lockedRecords = null;
 
 		try {
 			$this->assertIdleConnection();
-			$attempt->setReferenceResolver($publication->resolve(...));
-			$records = $attempt->recordStore;
-			if ($records !== null) {
-				$records->lock();
-				$lockedRecords = $records;
-			}
-
-			$this->database->transaction(function () use ($attempt, $hooks, $services, $publication, $executor, $generators, $rollback, &$callbackStarted, &$stage): void {
+			$execute = function (?RecordStore $working) use ($attempt, $hooks, $services, $rollback, &$callbackStarted, &$stage): array {
 				$callbackStarted = true;
+				$publication = new RecordPublication($this->database, $attempt, $this->storage, $working);
+				$attempt->setReferenceResolver($publication->resolve(...));
+				$executor = new CommandExecutor($this->database, $attempt, $publication, $this->access, $this->storage);
+				/** @var WeakMap<Command, FieldGenerators> $generators */
+				$generators = new WeakMap();
 				/** @var WeakMap<Command, true> $executed */
 				$executed = new WeakMap();
 				$stage = 'planning';
@@ -152,6 +145,9 @@ final class FlushExecutor
 					$pending = $this->prepareRound($attempt, $hooks, $generators, $publication->getWorkingValues());
 				}
 
+				$stage = 'execution';
+				$fields = $publication->apply();
+
 				$stage = 'before_commit';
 				$handlers = $hooks?->handlersForAttempt(ReportHook::BeforeCommit, $attempt->participatingCollections()) ?? [];
 				if ($handlers !== []) {
@@ -165,7 +161,14 @@ final class FlushExecutor
 				}
 
 				$stage = 'commit';
-			});
+
+				return $fields;
+			};
+
+			$transaction = fn (?RecordStore $working): array => $this->database->transaction(static fn () => $execute($working));
+			$publishedFields = $attempt->recordStore === null
+				? $transaction(null)
+				: $attempt->recordStore->transaction($transaction);
 		} catch (Throwable $e) {
 			$this->indeterminate = $callbackStarted && $e instanceof TransactionException && $e->indeterminate;
 			$rolledBack = $callbackStarted && ! $this->indeterminate;
@@ -173,9 +176,6 @@ final class FlushExecutor
 				$this->secondaryErrors[] = $e->rollbackFailure;
 			}
 			if (! $this->indeterminate) {
-				$lockedRecords?->unlock();
-				$lockedRecords = null;
-
 				try {
 					$onDiscarded?->__invoke();
 				} catch (Throwable $secondary) {
@@ -183,12 +183,15 @@ final class FlushExecutor
 				}
 			}
 
+			$guard = $this->indeterminate ? $attempt->recordStore : null;
+			$guard?->lock();
+
 			try {
 				if ($hooks !== null) {
 					$this->dispatchFailureLifecycle($hooks, $attempt, $e, $stage, $rolledBack);
 				}
 			} finally {
-				$lockedRecords?->unlock();
+				$guard?->unlock();
 			}
 
 			if ($rolledBack && $e === $rollback) {
@@ -200,22 +203,22 @@ final class FlushExecutor
 			$attempt->setReferenceResolver(null);
 		}
 
-		return $this->completeCommit($attempt, $publication, $hooks, $onCommitted, $onReconcile, $onReconciliationFailed, $lockedRecords);
+		return $this->completeCommit($attempt, $publishedFields, $hooks, $onCommitted, $onReconcile, $onReconciliationFailed);
 	}
 
 	/**
+	 * @param array<array-key, array<string, true>> $publishedFields
 	 * @param ?Closure(): void $onCommitted
 	 * @param ?Closure(PublishedRecordChanges): void $onReconcile
 	 * @param ?Closure(Throwable): void $onReconciliationFailed
 	 */
 	private function completeCommit(
 		Attempt $attempt,
-		RecordPublication $publication,
+		array $publishedFields,
 		?HookRegistry $hooks,
 		?Closure $onCommitted,
 		?Closure $onReconcile,
 		?Closure $onReconciliationFailed,
-		?RecordStore $lockedRecords,
 	): bool {
 		$postCommitError = null;
 		$observerErrors = [];
@@ -223,6 +226,8 @@ final class FlushExecutor
 		$cols = $attempt->participatingCollections();
 
 		try {
+			$attempt->recordStore?->lock();
+
 			try {
 				$onCommitted?->__invoke();
 				if ($hooks !== null) {
@@ -230,10 +235,9 @@ final class FlushExecutor
 					$observerErrors = HookDispatcher::dispatchBestEffort($handlers, [$attempt->getOutcomes()], $attempt);
 				}
 			} finally {
-				$lockedRecords?->unlock();
+				$attempt->recordStore?->unlock();
 			}
 
-			$publishedFields = $publication->publish();
 			$onReconcile?->__invoke(new PublishedRecordChanges($publishedFields, $attempt->appliedUnlinks(), $attempt));
 			$reconciled = true;
 		} catch (Throwable $e) {
@@ -309,7 +313,7 @@ final class FlushExecutor
 		$vals = [];
 		foreach ($cmd->values->getAll() as $k => $v) {
 			$vals[$k] = $v instanceof ValueRef
-				? 'ref:' . $v->record->getIdentityHash() . ':' . $v->getFieldName()
+				? 'ref:' . $v->record->getIdentity() . ':' . $v->getFieldName()
 				: (is_object($v) ? 'obj:' . spl_object_id($v) : get_debug_type($v) . ':' . var_export($v, true));
 		}
 
