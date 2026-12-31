@@ -46,8 +46,8 @@ use ON\Data\ORM\Planning\NestedCreations;
 use ON\Data\ORM\Reconciliation\PublishedRecordChanges;
 use ON\Data\ORM\Reconciliation\Reconciler;
 use ON\Data\ORM\Reconciliation\ReconciliationReport;
-use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
+use ON\Data\ORM\Relation\RelationNavigator;
 use ON\Data\ORM\Relation\RelationReadback;
 use ON\Data\ORM\Representation\RepresentationAttacher;
 use ON\Data\ORM\Representation\RepresentationTracker;
@@ -314,7 +314,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			if ($coverage === RelationCoverage::Unknown) {
 				continue;
 			}
-			$link = RelationDispatcher::sliceLink($relation, $step);
+			$link = RelationNavigator::sliceLink($relation, $step);
 			if ($link === null) {
 				continue;
 			}
@@ -711,7 +711,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$this->bindCollection($relation->getCollection());
 		}
 
-		return RelationDispatcher::navigate($relation, $this->recordStore->getCurrent($owner), $this->recordStore, $this->services);
+		return RelationNavigator::navigate($relation, $this->recordStore->getCurrent($owner), $this->recordStore, $this->services);
 	}
 
 	public function ignore(object $dto): void

@@ -7,21 +7,17 @@ namespace ON\Data\ORM\Relation;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationSchema;
-use ON\Data\ORM\Hook\Planning;
-use ON\Data\ORM\Planning\Attempt;
-use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
 use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordNavigatorInterface;
-use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Support\ServiceResolverInterface;
 use RuntimeException;
-use function sprintf;
 
-final class RelationDispatcher
+/** Navigates relation membership in a RecordIndexInterface and resolves navigable key-slice links. */
+final class RelationNavigator
 {
 	/** @return array{members: list<Record>, coverage: RelationCoverage} */
 	public static function navigate(
@@ -46,28 +42,6 @@ final class RelationDispatcher
 		return $recordStore->followPath($owner, self::keyNavigationPath($relation));
 	}
 
-	/**
-	 * Structural links whose membership can be derived from and written back to RecordStore key slices.
-	 *
-	 * @return list<RelationSchema>
-	 */
-	public static function keyNavigationPath(RelationInterface $relation): array
-	{
-		$path = $relation->getRelationPath();
-		$nav = $path->navigationPath();
-		if ($nav === []) {
-			return [];
-		}
-		foreach ($path->steps as $step) {
-			$loader = LoaderResolver::getLoaderClass($step);
-			if ($loader === null || ! is_a($loader, MatchesByKeyInterface::class, true)) {
-				return [];
-			}
-		}
-
-		return $nav;
-	}
-
 	/** Structural target-side link for one step when its loader guarantees key-based membership. */
 	public static function sliceLink(RelationInterface $relation, int $step): ?RelationSchema
 	{
@@ -82,21 +56,25 @@ final class RelationDispatcher
 		return $loader !== null && is_a($loader, MatchesByKeyInterface::class, true) ? $link : null;
 	}
 
-	public static function plan(
-		RelationInterface $relation,
-		RelationMutation $mutation,
-		RecordStore $recordStore,
-		Attempt $attempt,
-		?ServiceResolverInterface $services = null,
-	): void {
-		$planner = RelationMetadataResolver::plannerFor($relation, $services)
-			?? throw new RuntimeException(sprintf(
-				"Relation '%s.%s' (%s) is read-only or has no configured planner.",
-				$relation->getRelationPath()->getSource()->getName(),
-				$relation->getName(),
-				$relation::class,
-			));
+	/**
+	 * Structural links whose membership can be derived from and written back to RecordStore key slices.
+	 *
+	 * @return list<RelationSchema>
+	 */
+	private static function keyNavigationPath(RelationInterface $relation): array
+	{
+		$path = $relation->getRelationPath();
+		$nav = $path->navigationPath();
+		if ($nav === []) {
+			return [];
+		}
+		foreach ($path->steps as $step) {
+			$loader = LoaderResolver::getLoaderClass($step);
+			if ($loader === null || ! is_a($loader, MatchesByKeyInterface::class, true)) {
+				return [];
+			}
+		}
 
-		Planning::relation($planner, $relation, $mutation, $recordStore, $attempt);
+		return $nav;
 	}
 }
