@@ -96,7 +96,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 	private ?Registry $registry;
 	private readonly Reconciler $reconciler;
-	private RepresentationAttacher $attacher;
+	private readonly RepresentationAttacher $attacher;
 	private ReconciliationReport $lastReconciliation;
 
 	/**
@@ -234,63 +234,21 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		}
 	}
 
+	/** @internal Implements WritableQuerySessionInterface for SelectQuery::writable(). */
 	public function assertWritable(RepresentationSchema $schema): void
 	{
-		$this->attacher->recordStore->assertUnlocked('Cannot publish reads to the Session while flush writes are unpublished.');
+		$this->recordStore->assertUnlocked('Cannot publish reads to the Session while flush writes are unpublished.');
+		$this->assertCanWrite();
 		$this->bindCollection($schema->getCollection());
 	}
 
+	/** @internal Implements WritableQuerySessionInterface for SelectQuery::writable(). */
 	public function track(WeakMap $bindings): void
 	{
-		// Include selected children even when their owner DTO omits the property.
-		$views = iterator_to_array($bindings, false);
-		$seen = $records = $relationBindings = [];
-		for ($i = 0; isset($views[$i]); ++$i) {
-			$view = $views[$i];
-			$id = spl_object_id($view);
-			if (isset($seen[$id])) {
-				continue;
-			}
-			$seen[$id] = true;
-			foreach ($view->getSources() as $record) {
-				$records[spl_object_id($record)] = $record;
-			}
-			$schema = $view->getSchema();
-			$owner = $view->getRootRecord();
-			foreach ($view->getRelations() as $path => $binding) {
-				array_push($views, ...$binding->getChildren());
-				foreach ($binding->getSteps() as $step) {
-					foreach ($step['members'] as $member) {
-						$records[spl_object_id($member)] = $member;
-					}
-				}
-				if (! $schema->hasRelation($path)) {
-					continue;
-				}
-				$relationBindings[] = [$schema->getRelation($path)->getDefinition(), $binding, $owner];
-			}
-		}
-
-		$this->read(function () use ($bindings, $records, $relationBindings): void {
-			$this->ingestRecords($records);
-			foreach ($relationBindings as [$relation, $binding, $owner]) {
-				RelationNavigator::reconcileBinding($relation, $binding, $this->attacher->recordStore, $owner, $this->bindCollection(...));
-			}
-			$this->attacher->attachQuery($bindings);
-		});
-	}
-
-	/** @param iterable<Record> $records */
-	private function ingestRecords(iterable $records): void
-	{
-		$store = $this->attacher->recordStore;
-		foreach ($records as $record) {
-			if (! $record->hasKey()) {
-				continue;
-			}
-			$collection = $this->bindCollection($record->collection);
-			$store->ingest($collection, $record->getFields(), $record);
-		}
+		$this->assertCanWrite();
+		$prepared = $this->attacher->prepareQuery($bindings);
+		$this->recordStore->ingestAll($prepared['records'], $prepared['slices']);
+		$this->attacher->attachPrepared($prepared['attachments']);
 	}
 
 	/**
@@ -309,34 +267,11 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$schema->assertWritable();
 		$colDef = $this->bindCollection($schema->getCollection());
 		$normalizedKey = $identity !== null ? $this->normalizeKey($colDef, $identity) : null;
-		$adopt = fn () => $this->attacher->adopt($representation, $schema, $normalizedKey);
-		if (count($schema->getSources()) === 1 && $schema->getRelations() === []) {
-			$adopt();
-		} else {
-			$this->read($adopt);
-		}
+		$prepared = $this->attacher->prepareAdopt($representation, $schema, $normalizedKey);
+		$this->recordStore->ingestAll($prepared['records'], confirm: false);
+		$this->attacher->attachPrepared($prepared['attachments']);
 
 		return $this;
-	}
-
-	/** Run a managed read against isolated rows and collect only its new or changed attachments. */
-	public function read(Closure $operation): mixed
-	{
-		$this->assertCanWrite();
-		$outer = $this->attacher;
-		$pending = new RepresentationTracker($outer->tracker);
-		$result = $outer->recordStore->transaction(function (RecordStore $store) use ($operation, $outer, $pending) {
-			$this->attacher = new RepresentationAttacher($store, $pending, $this->gateway, $this->bindCollection(...));
-
-			try {
-				return $operation($store);
-			} finally {
-				$this->attacher = $outer;
-			}
-		});
-		$outer->tracker->merge($pending);
-
-		return $result;
 	}
 
 	public function on(HookPointInterface $point, Closure $handler): static
@@ -374,7 +309,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$this->bindCollection($collection);
 		$key = $this->normalizeKey($collection, $identity);
 
-		return new EntityRef($this->attacher->recordStore->identify($key), $this);
+		return new EntityRef($this->recordStore->identify($key), $this);
 	}
 
 	/**
@@ -582,16 +517,15 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		}
 
 		$fields = FieldValues::fromPhp($collection, $row, $this->gateway);
-		$store = $this->attacher->recordStore;
 		if ($dto === null) {
-			return $store->ingest($collection, $fields);
+			return $this->recordStore->ingest($collection, $fields);
 		}
 
 		// Validate against this observation before publishing any fields or indexes.
-		$source = $store->findUnique($collection, $fields)?->withValues($fields) ?? new Record($collection, initialFields: $fields);
+		$source = $this->recordStore->findUnique($collection, $fields)?->withValues($fields) ?? new Record($collection, initialFields: $fields);
 		$view = $this->attacher->prepareRecord($dto, $schema, $source, $row);
-		$record = $store->ingest($collection, $fields, $source);
-		$this->attacher->tracker->attach($dto, $view->withBindings(sources: [$schema->getRepresentedSourceKey() => $record]));
+		$record = $this->recordStore->ingest($collection, $fields, $source);
+		$this->representations->attach($dto, $view->withBindings(sources: [$schema->getRepresentedSourceKey() => $record]));
 
 		return $record;
 	}
@@ -612,11 +546,11 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		?string $orderSpec = null,
 	): array {
 		$this->assertCanWrite();
-		$this->attacher->recordStore->assertUnlocked('Cannot publish reads to the Session while flush writes are unpublished.');
+		$this->recordStore->assertUnlocked('Cannot publish reads to the Session while flush writes are unpublished.');
 		$this->bindCollection($relation->getRelationPath()->getSource());
 		$this->bindCollection(RelationTarget::requireFixed($relation)->getCollection());
 
-		$ownerRecord = $ownerDto === null ? null : $this->attacher->tracker->getRecord($ownerDto);
+		$ownerRecord = $ownerDto === null ? null : $this->representations->getRecord($ownerDto);
 		if ($ownerDto !== null && $ownerRecord === null) {
 			throw new RuntimeException('Owner DTO must be tracked before calling loadRelation().');
 		}
@@ -635,33 +569,48 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$ownerRecord?->getKey(),
 		);
 
-		return $this->read(function (RecordStore $store) use ($relation, $result, $ownerDto, $dtoCoverage, $filtered, $orderSpec): array {
-			$binding = $result['binding'];
-			$this->ingestRecords($result['records']);
-			RelationNavigator::reconcileBinding($relation, $binding, $store, bindCollection: $this->bindCollection(...));
-			$loaded = array_map($store->getCurrent(...), $binding->getMembers());
-
-			if ($ownerDto !== null) {
-				$coverage = $filtered ? RelationCoverage::Partial : $binding->getCoverage();
-				if ($dtoCoverage !== null && $dtoCoverage !== RelationCoverage::Full) {
-					$coverage = $dtoCoverage;
-				}
-				$trackedOwner = $this->attacher->tracker->getRepresentation($ownerDto);
-				$storesRecords = $trackedOwner === null || ! $trackedOwner->getSchema()->hasRelation($relation->getName());
-				$this->attacher->tracker->trackRelation(
-					$ownerDto,
-					$relation->getName(),
-					$coverage,
-					$loaded,
-					singular: ! $binding->isMany(),
-					filtered: $filtered,
-					orderSpec: $orderSpec,
-					storesRecords: $storesRecords,
-				);
+		$binding = $result['binding'];
+		$batchByIdentity = [];
+		foreach ($result['records'] as $record) {
+			if (! $record->hasKey()) {
+				continue;
 			}
+			$this->bindCollection($record->collection);
+			$identity = $record->getIdentity();
+			$batchByIdentity[$identity] = isset($batchByIdentity[$identity])
+				? $batchByIdentity[$identity]->withValues($record->getFields())
+				: $record;
+		}
+		$slices = RelationNavigator::collectSlices(
+			$relation,
+			$binding,
+			$this->recordStore,
+			bindCollection: $this->bindCollection(...),
+			batchByIdentity: $batchByIdentity,
+		);
+		$this->recordStore->ingestAll($result['records'], $slices);
+		$loaded = array_map($this->recordStore->getCurrent(...), $binding->getMembers());
 
-			return $loaded;
-		});
+		if ($ownerDto !== null) {
+			$coverage = $filtered ? RelationCoverage::Partial : $binding->getCoverage();
+			if ($dtoCoverage !== null && $dtoCoverage !== RelationCoverage::Full) {
+				$coverage = $dtoCoverage;
+			}
+			$trackedOwner = $this->representations->getRepresentation($ownerDto);
+			$storesRecords = $trackedOwner === null || ! $trackedOwner->getSchema()->hasRelation($relation->getName());
+			$this->representations->trackRelation(
+				$ownerDto,
+				$relation->getName(),
+				$coverage,
+				$loaded,
+				singular: ! $binding->isMany(),
+				filtered: $filtered,
+				orderSpec: $orderSpec,
+				storesRecords: $storesRecords,
+			);
+		}
+
+		return $loaded;
 	}
 
 	/** @return array{members: list<Record>, coverage: RelationCoverage} */
@@ -679,7 +628,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	public function ignore(object $dto): void
 	{
 		$this->assertCanWrite();
-		$this->attacher->tracker->ignore($dto);
+		$this->representations->ignore($dto);
 	}
 
 	/**
@@ -824,7 +773,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			throw new LogicException('A flush is already in progress on this Session.');
 		}
 
-		if ($this->recordStore->inAtomic() || $this->attacher->recordStore !== $this->recordStore) {
+		if ($this->recordStore->inAtomic()) {
 			throw new LogicException('Cannot flush during an atomic record operation.');
 		}
 		$this->flushInProgress = true;
@@ -1088,7 +1037,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 		$key = $this->normalizeKey($targetCol, $target);
 
-		return $this->attacher->recordStore->identify($key);
+		return $this->recordStore->identify($key);
 	}
 
 	/**

@@ -48,6 +48,58 @@ final class RelationNavigator
 	}
 
 	/**
+	 * Translate observed per-step relation slices into validated RecordSlice entries
+	 * before mutating RecordStore.
+	 *
+	 * @param ?Closure(CollectionInterface): CollectionInterface $bindCollection
+	 * @param array<int|string, Record> $batchByIdentity
+	 * @return list<array{slice: RecordSlice, coverage: RelationCoverage, members: list<Record>}>
+	 */
+	public static function collectSlices(
+		RelationInterface $relation,
+		RelationBinding $binding,
+		RecordStore $store,
+		?Record $owner = null,
+		?Closure $bindCollection = null,
+		array $batchByIdentity = [],
+	): array {
+		$steps = $binding->getSteps();
+		if ($steps === [] && $owner !== null) {
+			$steps = [[
+				'step' => 0,
+				'owner' => $owner,
+				'members' => $binding->getMembers(),
+				'coverage' => $binding->getCoverage(),
+			]];
+		}
+		$slices = [];
+		foreach ($steps as ['step' => $step, 'owner' => $stepOwner, 'members' => $members, 'coverage' => $coverage]) {
+			if ($coverage === RelationCoverage::Unknown) {
+				continue;
+			}
+			$link = self::sliceLink($relation, $step);
+			if ($link === null) {
+				continue;
+			}
+			$left = $link->keys->getLeftFields();
+			$tuple = ($batchByIdentity[$stepOwner->getIdentity()] ?? null)?->getScalarTuple($left)
+				?? $stepOwner->getScalarTuple($left)
+				?? $store->getCurrent($stepOwner)->getScalarTuple($left);
+			if ($tuple === null) {
+				continue;
+			}
+			$bindCollection?->__invoke($link->target);
+			$slices[] = [
+				'slice' => new RecordSlice($link->target, $link->keys->getRightFields(), $tuple),
+				'coverage' => $coverage,
+				'members' => $members,
+			];
+		}
+
+		return $slices;
+	}
+
+	/**
 	 * Reconcile observed per-step relation slices into a RecordStore.
 	 *
 	 * @param ?Closure(CollectionInterface): CollectionInterface $bindCollection
@@ -59,34 +111,8 @@ final class RelationNavigator
 		?Record $owner = null,
 		?Closure $bindCollection = null,
 	): void {
-		$steps = $binding->getSteps();
-		if ($steps === [] && $owner !== null) {
-			$steps = [[
-				'step' => 0,
-				'owner' => $owner,
-				'members' => $binding->getMembers(),
-				'coverage' => $binding->getCoverage(),
-			]];
-		}
-		foreach ($steps as ['step' => $step, 'owner' => $stepOwner, 'members' => $members, 'coverage' => $coverage]) {
-			if ($coverage === RelationCoverage::Unknown) {
-				continue;
-			}
-			$link = self::sliceLink($relation, $step);
-			if ($link === null) {
-				continue;
-			}
-			$left = $link->keys->getLeftFields();
-			$tuple = $store->getCurrent($stepOwner)->getScalarTuple($left) ?? $stepOwner->getScalarTuple($left);
-			if ($tuple === null) {
-				continue;
-			}
-			$bindCollection?->__invoke($link->target);
-			$store->reconcileRead(
-				new RecordSlice($link->target, $link->keys->getRightFields(), $tuple),
-				$coverage,
-				$members,
-			);
+		foreach (self::collectSlices($relation, $binding, $store, $owner, $bindCollection) as ['slice' => $slice, 'coverage' => $coverage, 'members' => $members]) {
+			$store->reconcileRead($slice, $coverage, $members);
 		}
 	}
 

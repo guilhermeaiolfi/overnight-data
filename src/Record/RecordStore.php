@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Record;
 
 use function array_diff;
+use function array_key_exists;
 use function array_key_last;
 use function array_values;
 use Closure;
@@ -288,20 +289,18 @@ final class RecordStore implements RecordIndexInterface
 	 */
 	public function ingest(CollectionInterface $collection, array $confirmedFields, ?Record $targetRecord = null): Record
 	{
-		if ($targetRecord !== null && $targetRecord->collection !== $collection) {
-			throw new LogicException('Target record belongs to another collection.');
-		}
-		// Completing a partial key can reveal a newer managed row. Only the
-		// fields confirmed by this call may override that row.
-		if ($targetRecord !== null && ! $targetRecord->hasKey() && $collection->hasPrimaryKey()) {
-			$targetRecord = $targetRecord->withValues($confirmedFields);
-		}
-		$target = $targetRecord === null ? null : $this->getCurrent($targetRecord);
-		if ($target !== null && $this->isDeleted($target)) {
-			throw new LogicException("Cannot ingest into a deleted Record on '{$collection->getName()}'.");
-		}
-		$matched = $this->findUnique($collection, $confirmedFields);
 		if ($this->locked) {
+			if ($targetRecord !== null && $targetRecord->collection !== $collection) {
+				throw new LogicException('Target record belongs to another collection.');
+			}
+			if ($targetRecord !== null && ! $targetRecord->hasKey() && $collection->hasPrimaryKey()) {
+				$targetRecord = $targetRecord->withValues($confirmedFields);
+			}
+			$target = $targetRecord === null ? null : $this->getCurrent($targetRecord);
+			if ($target !== null && $this->isDeleted($target)) {
+				throw new LogicException("Cannot ingest into a deleted Record on '{$collection->getName()}'.");
+			}
+			$matched = $this->findUnique($collection, $confirmedFields);
 			// Attaching a projection to known values must not publish or replace a record.
 			$record = $target ?? $matched;
 			if ($record === null || $record->collection !== $collection || ! $this->contains($record)) {
@@ -316,20 +315,146 @@ final class RecordStore implements RecordIndexInterface
 			return $record;
 		}
 
-		if ($target !== null && $matched !== null && $target->getIdentity() !== $matched->getIdentity()) {
-			throw new RuntimeException("Identity collision on '{$collection->getName()}': confirmed row matches a different managed Record.");
-		}
-
-		$record = ($matched ?? $target)?->withValues($confirmedFields) ?? new Record($collection, initialFields: $confirmedFields);
+		[$record, $uniqueEntries] = $this->resolveIngest($collection, $confirmedFields, $targetRecord);
 		$key = $record->getKey();
 		if ($key !== null && $this->find($key) !== $record) {
-			$this->index($record);
+			$collectionId = $this->collectionId($collection);
+			$row = $key->getHash();
+			$position = $this->state->positions[$collectionId][$row] ?? $this->state->nextPosition++;
+			$this->deindex($record, $row);
+			$this->writeIndex($record, $uniqueEntries, $position);
 		}
 		if ($this->state->unconfirmed !== []) {
 			unset($this->state->unconfirmed[$record->getIdentity()]);
 		}
 
 		return $record;
+	}
+
+	/**
+	 * Atomically ingest a batch of identified records and reconcile observed slices
+	 * without cloning StoreState. Validates every record and unique constraint before mutating.
+	 *
+	 * @param iterable<Record> $records
+	 * @param iterable<array{slice: RecordSlice, coverage: RelationCoverage, members: list<Record>}> $slices
+	 */
+	public function ingestAll(iterable $records, iterable $slices = [], bool $confirm = true): void
+	{
+		$this->assertUnlocked('Cannot publish reads to RecordStore while it is locked.');
+
+		$batch = [];
+		foreach ($records as $record) {
+			if ($record->hasKey()) {
+				$batch[] = $record;
+			}
+		}
+		$sliceBatch = [];
+		foreach ($slices as $entry) {
+			$sliceBatch[] = $entry;
+		}
+		if ($batch === [] && $sliceBatch === []) {
+			return;
+		}
+		if (count($batch) === 1 && $sliceBatch === []) {
+			$incoming = $batch[0];
+			if ($confirm) {
+				$this->ingest($incoming->collection, $incoming->getFields(), $incoming);
+
+				return;
+			}
+			[$record, $uniqueEntries] = $this->resolveIngest($incoming->collection, [], $incoming);
+			$key = $record->getKey();
+			if ($key !== null && $this->find($key) === null) {
+				$this->writeIndex($record, $uniqueEntries, $this->state->nextPosition++);
+				$this->state->unconfirmed[$record->getIdentity()] = true;
+			}
+
+			return;
+		}
+
+		/** @var array<int, array<string, Record>> $stagedRecords */
+		$stagedRecords = [];
+		/** @var array<int, array<string, array<string, ?Key>>> $stagedUnique */
+		$stagedUnique = [];
+		/** @var array<int, array<string, array<string, string>>> $stagedUniqueByRow */
+		$stagedUniqueByRow = [];
+		/** @var array<string, array{int, string}> $order */
+		$order = [];
+		/** @var array<string, true> $newlyRegistered */
+		$newlyRegistered = [];
+
+		foreach ($batch as $incoming) {
+			$collection = $incoming->collection;
+			$fields = $confirm ? $incoming->getFields() : [];
+			[$record, $uniqueEntries] = $this->resolveIngest($collection, $fields, $incoming, $stagedRecords, $stagedUnique);
+			$key = $record->getKey();
+			if ($key === null) {
+				continue;
+			}
+			$collectionId = spl_object_id($collection);
+			$row = $key->getHash();
+			$slot = $collectionId . ':' . $row;
+			$existing = $stagedRecords[$collectionId][$row] ?? $this->state->records[$collectionId][$row] ?? null;
+			if ($existing === $record) {
+				if ($confirm && isset($this->state->unconfirmed[$record->getIdentity()])) {
+					$order[$slot] ??= [$collectionId, $row];
+					$stagedRecords[$collectionId][$row] = $record;
+					$stagedUniqueByRow[$collectionId][$row] ??= $uniqueEntries;
+				}
+
+				continue;
+			}
+
+			$previousUnique = $stagedUniqueByRow[$collectionId][$row] ?? $this->state->uniqueKeysByRow[$collectionId][$row] ?? [];
+			foreach ($previousUnique as $spec => $encoded) {
+				$owner = $this->lookupUnique($collectionId, $spec, $encoded, $stagedUnique);
+				if ($owner !== null && $owner->equals($key)) {
+					$stagedUnique[$collectionId][$spec][$encoded] = null;
+				}
+			}
+			foreach ($uniqueEntries as $spec => $encoded) {
+				$stagedUnique[$collectionId][$spec][$encoded] = $key;
+			}
+
+			if (! isset($order[$slot])) {
+				$order[$slot] = [$collectionId, $row];
+				if ($existing === null) {
+					$newlyRegistered[$slot] = true;
+				}
+			}
+			$stagedRecords[$collectionId][$row] = $record;
+			$stagedUniqueByRow[$collectionId][$row] = $uniqueEntries;
+		}
+
+		// Apply phase: infallible — every record, key, and unique constraint is already verified.
+		/** @var array<string, int> $savedPositions */
+		$savedPositions = [];
+		foreach ($order as $slot => [$collectionId, $row]) {
+			$current = $this->state->records[$collectionId][$row] ?? null;
+			if ($current !== null && $current !== $stagedRecords[$collectionId][$row]) {
+				$savedPositions[$slot] = $this->state->positions[$collectionId][$row];
+				$this->deindex($current, $row);
+			}
+		}
+
+		foreach ($order as $slot => [$collectionId, $row]) {
+			$record = $stagedRecords[$collectionId][$row];
+			if (($this->state->records[$collectionId][$row] ?? null) !== $record) {
+				$position = $savedPositions[$slot] ?? $this->state->nextPosition++;
+				$this->writeIndex($record, $stagedUniqueByRow[$collectionId][$row], $position);
+			}
+			if ($confirm) {
+				if ($this->state->unconfirmed !== []) {
+					unset($this->state->unconfirmed[$record->getIdentity()]);
+				}
+			} elseif (isset($newlyRegistered[$slot])) {
+				$this->state->unconfirmed[$record->getIdentity()] = true;
+			}
+		}
+
+		foreach ($sliceBatch as ['slice' => $slice, 'coverage' => $coverage, 'members' => $members]) {
+			$this->reconcileRead($slice, $coverage, $members);
+		}
 	}
 
 	/**
@@ -580,11 +705,72 @@ final class RecordStore implements RecordIndexInterface
 		return $entries;
 	}
 
-	private function validateUniqueEntries(Record $record, array $entries): void
+	/**
+	 * @param array<string, mixed> $confirmedFields
+	 * @param array<int, array<string, Record>>|null $stagedRecords
+	 * @param array<int, array<string, array<string, ?Key>>>|null $stagedUnique
+	 * @return array{Record, array<string, string>}
+	 */
+	private function resolveIngest(
+		CollectionInterface $collection,
+		array $confirmedFields,
+		?Record $targetRecord,
+		?array $stagedRecords = null,
+		?array $stagedUnique = null,
+	): array {
+		if ($targetRecord !== null && $targetRecord->collection !== $collection) {
+			throw new LogicException('Target record belongs to another collection.');
+		}
+		// Completing a partial key can reveal a newer managed row. Only the
+		// fields confirmed by this call may override that row.
+		if ($targetRecord !== null && ! $targetRecord->hasKey() && $collection->hasPrimaryKey()) {
+			$targetRecord = $targetRecord->withValues($confirmedFields);
+		}
+		$target = null;
+		if ($targetRecord !== null) {
+			if ($this->isDeleted($targetRecord)) {
+				throw new LogicException("Cannot ingest into a deleted Record on '{$collection->getName()}'.");
+			}
+			$key = $targetRecord->getKey();
+			if ($key !== null) {
+				$target = $stagedRecords[spl_object_id($collection)][$key->getHash()] ?? $this->find($key) ?? $targetRecord;
+			} else {
+				$target = $targetRecord;
+			}
+		}
+		$matched = $this->findByAnyUniqueKey($collection, self::uniqueEntries($collection, $confirmedFields), $stagedRecords, $stagedUnique);
+		if ($target !== null && $matched !== null && $target->getIdentity() !== $matched->getIdentity()) {
+			throw new RuntimeException("Identity collision on '{$collection->getName()}': confirmed row matches a different managed Record.");
+		}
+
+		$record = ($matched ?? $target)?->withValues($confirmedFields) ?? new Record($collection, initialFields: $confirmedFields);
+		$uniqueEntries = $record->hasKey() ? self::uniqueEntries($collection, $record->getFields()) : [];
+		if ($record->hasKey()) {
+			$this->validateUniqueEntries($record, $uniqueEntries, $stagedUnique);
+		}
+
+		return [$record, $uniqueEntries];
+	}
+
+	/** @param array<int, array<string, array<string, ?Key>>>|null $stagedUnique */
+	private function lookupUnique(int $collectionId, string $spec, string $encoded, ?array $stagedUnique): ?Key
+	{
+		if ($stagedUnique !== null && isset($stagedUnique[$collectionId][$spec]) && array_key_exists($encoded, $stagedUnique[$collectionId][$spec])) {
+			return $stagedUnique[$collectionId][$spec][$encoded];
+		}
+
+		return $this->state->uniqueIndexes[$collectionId][$spec][$encoded] ?? null;
+	}
+
+	/**
+	 * @param array<string, string> $entries
+	 * @param array<int, array<string, array<string, ?Key>>>|null $stagedUnique
+	 */
+	private function validateUniqueEntries(Record $record, array $entries, ?array $stagedUnique = null): void
 	{
 		$id = spl_object_id($record->collection);
 		foreach ($entries as $spec => $encoded) {
-			$existing = $this->state->uniqueIndexes[$id][$spec][$encoded] ?? null;
+			$existing = $this->lookupUnique($id, $spec, $encoded, $stagedUnique);
 			if ($existing !== null && ! $existing->equals($record->getKey())) {
 				$fields = str_replace("\0", ', ', $spec);
 
@@ -593,12 +779,21 @@ final class RecordStore implements RecordIndexInterface
 		}
 	}
 
-	private function findByAnyUniqueKey(CollectionInterface $collection, array $entries): ?Record
-	{
+	/**
+	 * @param array<string, string> $entries
+	 * @param array<int, array<string, Record>>|null $stagedRecords
+	 * @param array<int, array<string, array<string, ?Key>>>|null $stagedUnique
+	 */
+	private function findByAnyUniqueKey(
+		CollectionInterface $collection,
+		array $entries,
+		?array $stagedRecords = null,
+		?array $stagedUnique = null,
+	): ?Record {
 		$found = null;
 		$id = spl_object_id($collection);
 		foreach ($entries as $spec => $encoded) {
-			$candidate = $this->state->uniqueIndexes[$id][$spec][$encoded] ?? null;
+			$candidate = $this->lookupUnique($id, $spec, $encoded, $stagedUnique);
 			if ($candidate !== null) {
 				if ($found !== null && ! $found->equals($candidate)) {
 					throw new RuntimeException("Ambiguous unique key match on '{$collection->getName()}'.");
@@ -607,7 +802,7 @@ final class RecordStore implements RecordIndexInterface
 			}
 		}
 
-		return $found === null ? null : $this->find($found);
+		return $found === null ? null : ($stagedRecords[$id][$found->getHash()] ?? $this->find($found));
 	}
 
 	private function index(Record $record): void
@@ -621,6 +816,16 @@ final class RecordStore implements RecordIndexInterface
 		// A changed tuple keeps its place in the collection.
 		$position = $this->state->positions[$collectionId][$row] ?? $this->state->nextPosition++;
 		$this->deindex($record, $row);
+		$this->writeIndex($record, $uniqueEntries, $position);
+	}
+
+	/** @param array<string, string> $uniqueEntries */
+	private function writeIndex(Record $record, array $uniqueEntries, int $position): void
+	{
+		$col = $record->collection;
+		$collectionId = $this->collectionId($col);
+		$key = $record->getKey() ?? throw new LogicException('Only identified rows can enter RecordStore.');
+		$row = $key->getHash();
 		$this->state->records[$collectionId][$row] = $record;
 		$this->seedDeclaredIndexes($col);
 
@@ -639,7 +844,7 @@ final class RecordStore implements RecordIndexInterface
 			if ($last !== null && $last > $position) {
 				$this->state->unorderedSlices[$collectionId][$spec][$encoded] = true;
 			}
-			$this->state->secondaryIndexes[$collectionId][$spec][$encoded][$position] = $record->getKey();
+			$this->state->secondaryIndexes[$collectionId][$spec][$encoded][$position] = $key;
 			$secondaryEntries[$spec] = $encoded;
 		}
 

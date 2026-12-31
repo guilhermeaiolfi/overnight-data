@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Query;
 
+use Closure;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Database\QueryExecutorInterface;
@@ -223,6 +224,38 @@ final class WritableQueryExportTest extends TestCase
 		self::assertSame($record, $session->recordStore->find($users->getKey(1)));
 	}
 
+	public function testIndependentFetchInsideFailingConstructorSurvivesOuterFailure(): void
+	{
+		$users = $this->makeRegistry()->getCollection('users');
+		$session = $this->session();
+		$innerQuery = (new SelectQuery($users, new WritableExportRecordingExecutor(fetchOneRow: ['id' => 2, 'name' => 'Grace'])))
+			->to(stdClass::class)
+			->writable($session);
+		$inner = null;
+		ConstructorFetchAndFailDto::$onConstruct = static function () use ($innerQuery, &$inner): void {
+			$inner = $innerQuery->fetchOne();
+
+			throw new RuntimeException('Constructor failed after independent read');
+		};
+
+		try {
+			(new SelectQuery($users, new WritableExportRecordingExecutor(fetchOneRow: ['id' => 1, 'name' => 'Ada'])))
+				->to(ConstructorFetchAndFailDto::class)
+				->writable($session)
+				->fetchOne();
+			self::fail('Outer constructor must fail.');
+		} catch (RuntimeException $error) {
+			self::assertSame('Constructor failed after independent read', $error->getPrevious()?->getMessage());
+		} finally {
+			ConstructorFetchAndFailDto::$onConstruct = null;
+		}
+
+		self::assertNotNull($inner);
+		self::assertNotNull($session->representations->getRecord($inner));
+		self::assertNotNull($session->recordStore->find($users->getKey(2)));
+		self::assertNull($session->recordStore->find($users->getKey(1)));
+	}
+
 	public function testWritableFetchOneReturningNullDoesNotTrack(): void
 	{
 		$session = $this->session();
@@ -359,5 +392,20 @@ final class WritableExportRecordingExecutor implements QueryExecutorInterface
 	public function iterate(SelectQuery $query): iterable
 	{
 		yield from $this->fetchAllRows;
+	}
+}
+
+final class ConstructorFetchAndFailDto
+{
+	/** @var ?Closure(): void */
+	public static ?Closure $onConstruct = null;
+
+	public function __construct(
+		public int $id,
+		public string $name,
+	) {
+		if (self::$onConstruct !== null) {
+			(self::$onConstruct)();
+		}
 	}
 }
