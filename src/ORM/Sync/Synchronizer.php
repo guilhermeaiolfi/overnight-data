@@ -25,7 +25,6 @@ use function json_encode;
 use const JSON_THROW_ON_ERROR;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
@@ -838,7 +837,8 @@ final class Synchronizer
 					}
 				}
 
-				$onOwner = $relDef instanceof AbstractRelation && $relDef->foreignKeyOnOwner() === true;
+				$path = $relDef?->getRelationPath();
+				$onOwner = $path !== null && count($path->steps) === 1 && $path->fixedStep()?->referenceSide === ReferenceSide::SOURCE;
 				if ($meta['coverage'] !== RelationCoverage::Unknown
 					&& (! $meta['singular'] || ! $onOwner || $currentMembers === [])
 				) {
@@ -1322,13 +1322,14 @@ final class Synchronizer
 				$targets = $delta->targets;
 			}
 
-			$onOwner = $relDef instanceof AbstractRelation ? $relDef->foreignKeyOnOwner() : null;
-			if ($onOwner === null) {
+			$path = $relDef->getRelationPath();
+			$link = count($path->steps) === 1 ? $path->fixedStep() : null;
+			if ($link === null) {
 				continue;
 			}
+			$onOwner = $link->referenceSide === ReferenceSide::SOURCE;
 
-			$keys = RelationTarget::requireFixed($relDef)->getKeyPairing();
-			$fk = ($onOwner ? $keys : $keys->reverse())->getMap();
+			$fk = ($onOwner ? $link->keys : $link->keys->reverse())->getMap();
 			foreach ($targets as $target) {
 				$child = $onOwner ? $owner : $target;
 				$parent = $onOwner ? $target : $owner;

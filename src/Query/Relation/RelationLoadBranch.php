@@ -19,7 +19,6 @@ use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
 use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\DeferredRelationNode;
 use ON\Data\Schema\FieldNode;
@@ -30,9 +29,6 @@ use WeakMap;
 final class RelationLoadBranch extends LoadBranch
 {
 	private ?RelationCoverage $coverage = null;
-
-	/** Coverage of the underlying key slice is independent of public membership. */
-	private ?RelationCoverage $sliceCoverage = null;
 
 	private ?self $next;
 	private readonly ?RelationSchema $link;
@@ -168,35 +164,46 @@ final class RelationLoadBranch extends LoadBranch
 		return $this->sourceKey;
 	}
 
-	public function observeSlices(RelationCoverage $coverage): void
+	/**
+	 * Collect confirmed per-step structural membership for $owner along this relation chain,
+	 * including intermediate links whose later step yields no visible destination.
+	 *
+	 * @return list<array{step: int, owner: Record, members: list<Record>, coverage: RelationCoverage}>
+	 */
+	public function getStepObservations(Record $owner): array
 	{
-		$this->sliceCoverage = $coverage === RelationCoverage::Full ? $this->selection->getCoverage() : $coverage;
+		$observations = [];
+		$this->getFirst()->collectStepObservations($owner, $observations);
+
+		return $observations;
 	}
 
-	/** @return list<array{slice: RecordSlice, coverage: RelationCoverage, members: list<Record>}> */
-	public function getSlices(Record $owner): array
+	/**
+	 * @param list<array{step: int, owner: Record, members: list<Record>, coverage: RelationCoverage}> $observations
+	 */
+	private function collectStepObservations(Record $owner, array &$observations): void
 	{
-		$slices = [];
-		if ($this->sliceCoverage !== null) {
-			$keys = $this->getKeys();
-			$tuple = $owner->getScalarTuple($keys->getLeftFields());
-			if ($tuple !== null) {
-				// Several owners may share this tuple but expose different DTO members.
-				$fields = $keys->getRightFields();
-				$slices[] = [
-					'slice' => new RecordSlice($this->getCollection(), $fields, $tuple),
-					'coverage' => $this->sliceCoverage,
-					'members' => $this->findRecordsByKey($fields, $tuple),
-				];
-			}
+		$members = $this->getLinkedRecords($owner);
+		$observations[] = [
+			'step' => $this->step,
+			'owner' => $owner,
+			'members' => $members,
+			'coverage' => $this->resolveOwnCoverage($owner),
+		];
+		if ($this->next === null) {
+			return;
 		}
-		if ($this->next !== null) {
-			foreach ($this->getLinkedRecords($owner) as $member) {
-				array_push($slices, ...$this->next->getSlices($member));
-			}
+		foreach ($members as $member) {
+			$this->next->collectStepObservations($member, $observations);
 		}
+	}
 
-		return $slices;
+	private function resolveOwnCoverage(Record $owner): RelationCoverage
+	{
+		$reported = $this->ownerCoverage[$owner->getIdentity()] ?? $this->coverage
+			?? ($this->loader instanceof MatchesByKeyInterface ? RelationCoverage::Full : RelationCoverage::Unknown);
+
+		return $reported === RelationCoverage::Full ? $this->selection->getCoverage() : $reported;
 	}
 
 	/** @return list<Record> */
@@ -397,8 +404,12 @@ final class RelationLoadBranch extends LoadBranch
 		return isset($this->projections[$record->getKey() ?? $record]) ? ($this->projections[$record->getKey() ?? $record])() : null;
 	}
 
-	/** Fold the ordered links only when the public projection needs them. */
-	public function getMembers(Record $owner): Record|array|null
+	/**
+	 * Fold the ordered links only when the public projection needs them.
+	 *
+	 * @return list<Record|array{target: Record, identity: string, sources: array<string, Record>, expressions: array}>
+	 */
+	public function getMembers(Record $owner): array
 	{
 		$first = $this->getFirst();
 		$items = [];
@@ -406,9 +417,10 @@ final class RelationLoadBranch extends LoadBranch
 			$items = $first->getLinkedRecords($owner);
 		} else {
 			$first->collect($owner, $items);
+			$items = array_values($items);
 		}
 
-		return $this->returnsMany() ? array_values($items) : (reset($items) ?: null);
+		return $this->returnsMany() ? $items : ($items === [] ? [] : [$items[0]]);
 	}
 
 	private function collect(Record $owner, array &$items, array $sources = [], ?string $identity = null, array $expressions = []): void

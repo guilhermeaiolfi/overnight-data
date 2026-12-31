@@ -16,7 +16,6 @@ use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
-use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RepresentationSchema;
@@ -27,6 +26,7 @@ use RuntimeException;
 use stdClass;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 use Tests\ON\Data\Support\StubQueryRowProjector;
+use WeakMap;
 use WeakReference;
 
 final class SelectQueryFetchIsolationTest extends TestCase
@@ -230,9 +230,9 @@ final class SelectQueryFetchIsolationTest extends TestCase
 				$this->preparation = $schema;
 			}
 
-			public function track(array $objects, RepresentationBuilder $builder): void
+			public function track(WeakMap $bindings): void
 			{
-				$this->attachedSchema = $builder->getSchema();
+				$this->attachedSchema = iterator_to_array($bindings, false)[0]->getSchema();
 			}
 		};
 		$harness = $this->database();

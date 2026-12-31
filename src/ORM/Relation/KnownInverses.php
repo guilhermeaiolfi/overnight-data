@@ -10,8 +10,8 @@ use function array_keys;
 use function array_values;
 use function count;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\FixedTargetRelationInterface;
+use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Hook\HookRegistry;
@@ -62,11 +62,11 @@ final class KnownInverses
 					continue;
 				}
 				$relation = $owner->collection->getRelation($delta->relation);
-				$onOwner = self::eligibleForeignKeySide($relation);
-				if ($onOwner === null) {
+				$side = self::eligibleForeignKeySide($relation);
+				if ($side === null) {
 					continue;
 				}
-				foreach (self::inverseLinks($relation, $onOwner, $owner, $delta, $command, $recordStore, $attempt) as [$inverse, $name, $action, $target]) {
+				foreach (self::inverseLinks($relation, $side, $owner, $delta, $command, $recordStore, $attempt) as [$inverse, $name, $action, $target]) {
 					$ownerId = $inverse->getIdentity();
 					if (self::contains($explicit[$ownerId][$name] ?? [], $action, $target)) {
 						continue;
@@ -93,21 +93,22 @@ final class KnownInverses
 
 	private static function inverseLinks(
 		RelationInterface $relation,
-		bool $onOwner,
+		ReferenceSide $side,
 		Record $owner,
 		RelationLink|RelationReplace $delta,
 		Command $command,
 		RecordStore $recordStore,
 		Attempt $attempt,
 	): iterable {
+		$onOwner = $side === ReferenceSide::SOURCE;
 		$keys = RelationTarget::requireFixed($relation)->getKeyPairing();
 		$fk = ($onOwner ? $keys : $keys->reverse())->getMap();
 		$targetCollection = RelationTarget::requireFixed($relation)->getCollection();
 		$parents = $onOwner ? $targetCollection : $owner->collection;
 		$children = $onOwner ? $owner->collection : $targetCollection;
-		$hasMany = self::matching($parents, $children, false, $fk);
+		$hasMany = self::matching($parents, $children, ReferenceSide::TARGET, $fk);
 		$belongsTo = ! $onOwner
-			? self::matching($children, $parents, true, $fk)
+			? self::matching($children, $parents, ReferenceSide::SOURCE, $fk)
 			: [];
 
 		if ($onOwner) {
@@ -208,13 +209,13 @@ final class KnownInverses
 			: null;
 	}
 
-	private static function matching(CollectionInterface $owner, CollectionInterface $target, bool $onOwner, array $fk): array
+	private static function matching(CollectionInterface $owner, CollectionInterface $target, ReferenceSide $side, array $fk): array
 	{
 		$names = [];
 		foreach ($owner->getRelations() as $candidate) {
-			if ($candidate instanceof FixedTargetRelationInterface && self::eligibleForeignKeySide($candidate) === $onOwner
+			if ($candidate instanceof FixedTargetRelationInterface && self::eligibleForeignKeySide($candidate) === $side
 				&& $candidate->getCollection() === $target
-				&& ($onOwner ? $candidate->getKeyPairing() : $candidate->getKeyPairing()->reverse())->getMap() == $fk
+				&& ($side === ReferenceSide::SOURCE ? $candidate->getKeyPairing() : $candidate->getKeyPairing()->reverse())->getMap() == $fk
 			) {
 				$names[] = $candidate->getName();
 			}
@@ -223,19 +224,20 @@ final class KnownInverses
 		return $names;
 	}
 
-	private static function eligibleForeignKeySide(RelationInterface $relation): ?bool
+	private static function eligibleForeignKeySide(RelationInterface $relation): ?ReferenceSide
 	{
-		if (! $relation instanceof AbstractRelation || $relation->getWhere() !== []) {
+		if ($relation->getWhere() !== []) {
 			return null;
 		}
 
 		try {
 			$loader = LoaderResolver::getLoaderClass($relation);
-			if ($loader === null || ! is_a($loader, MatchesByKeyInterface::class, true) || count($relation->getRelationPath()->navigationPath()) !== 1) {
+			$nav = $relation->getRelationPath()->navigationPath();
+			if ($loader === null || ! is_a($loader, MatchesByKeyInterface::class, true) || count($nav) !== 1) {
 				return null;
 			}
 
-			return $relation->foreignKeyOnOwner();
+			return $nav[0]->referenceSide;
 		} catch (RelationLoaderException) {
 			// Loader validation belongs to reads. An invalid loader cannot establish an inverse link.
 			return null;

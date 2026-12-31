@@ -15,6 +15,7 @@ use function count;
 use DateTimeImmutable;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\HookRegistry;
@@ -23,7 +24,7 @@ use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Relation\KnownInverses;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
-use ON\Data\ORM\Relation\RelationDispatcher;
+use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
@@ -559,7 +560,7 @@ final class Attempt
 						$replacements[] = [$rel, $mutation, $delta->submissionPhase];
 					} else {
 						$this->plannedRelations[] = [$rel, $mutation];
-						RelationDispatcher::plan($rel, $mutation, $recordStore, $this, $services);
+						$this->planRelation($rel, $mutation, $recordStore, $services);
 					}
 				}
 			}
@@ -568,7 +569,7 @@ final class Attempt
 		usort($replacements, static fn (array $a, array $b): int => $a[2] <=> $b[2]);
 		foreach ($replacements as [$relation, $mutation]) {
 			$this->plannedRelations[] = [$relation, $mutation];
-			RelationDispatcher::plan($relation, $mutation, $recordStore, $this, $services);
+			$this->planRelation($relation, $mutation, $recordStore, $services);
 		}
 
 		$roundEnd = count($this->plan->getCommands());
@@ -582,6 +583,23 @@ final class Attempt
 		}
 
 		return $round;
+	}
+
+	private function planRelation(
+		RelationInterface $relation,
+		RelationMutation $mutation,
+		RecordStore $recordStore,
+		?ServiceResolverInterface $services,
+	): void {
+		$planner = RelationMetadataResolver::plannerFor($relation, $services)
+			?? throw new RuntimeException(sprintf(
+				"Relation '%s.%s' (%s) is read-only or has no configured planner.",
+				$relation->getRelationPath()->getSource()->getName(),
+				$relation->getName(),
+				$relation::class,
+			));
+
+		Planning::relation($planner, $relation, $mutation, $recordStore, $this);
 	}
 
 	/** @internal Planeja os ChangeSets agendados em ExecutionHook::After. */

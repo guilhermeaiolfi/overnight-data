@@ -25,8 +25,6 @@ final class HasManyLoader extends AbstractLoader implements MatchesByKeyInterfac
 			throw RelationLoaderException::joinedLoadingNotImplemented($relationRef);
 		}
 
-		$load->observeSlices($this->resolveSliceCoverage($load));
-
 		return $this->fetchMany($load, $this->newQuery($load));
 	}
 

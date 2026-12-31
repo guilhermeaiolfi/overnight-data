@@ -413,7 +413,7 @@ final class SessionRelationMetadataTest extends TestCase
 		self::assertSame([], $second->children);
 		self::assertSame(RelationCoverage::Full, $session->representations->getRepresentation($first)->getRelation('children')->getCoverage());
 		self::assertSame(RelationCoverage::Partial, $session->representations->getRepresentation($second)->getRelation('children')->getCoverage());
-		self::assertSame(RelationCoverage::Partial, $session->query($owners)->fetchRelationByKey('children', [20])['coverage']);
+		self::assertSame(RelationCoverage::Partial, $session->query($owners)->fetchRelationByKey('children', [20])['binding']->getCoverage());
 		$session->load($registry->getCollection('children'), ['id' => 1, 'ownerId' => 10]);
 		$nav = $session->navigate($owners->getRelation('children'), $session->representations->getRecord($first));
 		self::assertSame([2], array_map(static fn ($row) => $row->get('id'), $nav['members']));
@@ -434,7 +434,7 @@ final class SessionRelationMetadataTest extends TestCase
 		$owner = $query->to(stdClass::class)->writable($session)->fetchOne(10);
 		self::assertInstanceOf(stdClass::class, $owner);
 		self::assertSame(RelationCoverage::Unknown, $session->representations->getRepresentation($owner)->getRelation('children')->getCoverage());
-		self::assertSame(RelationCoverage::Unknown, $session->query($registry->getCollection('owners'))->fetchRelationByKey('children', [10])['coverage']);
+		self::assertSame(RelationCoverage::Unknown, $session->query($registry->getCollection('owners'))->fetchRelationByKey('children', [10])['binding']->getCoverage());
 		[$member] = $owner->children;
 		self::assertSame(1, $member->id);
 

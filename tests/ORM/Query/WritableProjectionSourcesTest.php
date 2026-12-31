@@ -11,17 +11,15 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
-use ON\Data\Mapper\MappingNode;
-use ON\Data\Mapper\MappingOptions;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\HasManyLoader;
-use ON\Data\Query\Relation\RootLoadBranch;
 use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationNode;
@@ -32,6 +30,7 @@ use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
+use WeakMap;
 
 final class WritableProjectionSourcesTest extends TestCase
 {
@@ -454,17 +453,19 @@ final class WritableProjectionSourcesTest extends TestCase
 		self::assertSame(['id' => 3], $session->recordStore->find($users->getKey(3))->getFields());
 	}
 
-	public function testSharedKeySliceIsIndependentOfIndividualDtoMembership(): void
+	public function testSharedKeySlicesMergeWithoutEvictingConfirmedRecords(): void
 	{
 		[$users, $session] = $this->usersWithManagers();
 		$query = $session->query($users)->select('id');
 		$query->where($query->id->lt(3))->orderBy($query->id->asc());
-		$query->selectedManager->select('id')->separate();
+		$query->manager->select('id')->directReports->select('id');
 		[$first, $second] = $query->to(stdClass::class)->writable($session)->fetchAll();
 
-		self::assertSame(3, $first->selectedManager->id);
-		self::assertNull($second->selectedManager);
-		self::assertNotNull($session->recordStore->find($users->getKey(3)));
+		self::assertSame(3, $first->manager->id);
+		self::assertSame(3, $second->manager->id);
+		$slice = $session->recordStore->query(new RecordSlice($users, ['manager_id'], [3]));
+		self::assertSame(RelationCoverage::Full, $slice->getCoverage());
+		self::assertEqualsCanonicalizing([1, 2], array_map(static fn (Record $record): int => $record->get('id'), $slice->getAll()));
 	}
 
 	public function testSelfJoinSelectingTheSameRowBindsOneSharedRecordWithBothFieldSets(): void
@@ -673,12 +674,13 @@ final class WritableProjectionSourcesTest extends TestCase
 		array $sourceRow,
 		Session $session,
 	): RecordRepresentation {
-		$root = new RootLoadBranch(new SelectQuery($schema->getCollection()), managed: true);
-		$gateway = ConversionGateway::createDefault();
-		$builder = new RepresentationBuilder($gateway, $schema);
-		[$row] = iterator_to_array($builder->bindFlat($root, [$sourceRow]));
-		$builder->onMapped(single: true)(MappingNode::root($row, $object::class, new MappingOptions($gateway)), $object);
-		$session->track([$object], $builder);
+		$builder = new RepresentationBuilder(ConversionGateway::createDefault());
+		$roots = [];
+		iterator_to_array($builder->buildFlat($schema, [$sourceRow], $roots));
+		/** @var WeakMap<object, RecordRepresentation> $bindings */
+		$bindings = new WeakMap();
+		$bindings[$object] = $roots[0];
+		$session->track($bindings);
 		$tracked = $session->representations->getRepresentation($object);
 		self::assertInstanceOf(RecordRepresentation::class, $tracked);
 
@@ -741,8 +743,8 @@ final class WritableProjectionSourcesTest extends TestCase
 			->outerKey('id');
 		$definitions->getCollection('users')->hasMany('reports', 'users')
 			->innerKey('id')->outerKey('manager_id')->metadata('query.loader', ReportsWithExtraRow::class);
-		$definitions->getCollection('users')->belongsTo('selectedManager', 'users')
-			->innerKey('manager_id')->outerKey('id')->metadata('query.loader', FirstUsersManager::class);
+		$definitions->getCollection('users')->hasMany('directReports', 'users')
+			->innerKey('id')->outerKey('manager_id');
 		$registry = $definitions->build();
 
 		return $registry;
@@ -795,21 +797,5 @@ final class ReportsWithExtraRow extends AbstractLoader
 	{
 		parent::load($load);
 		$load->put(['id' => 3, 'manager_id' => 9, 'name' => 'Unrelated']);
-	}
-}
-
-final class FirstUsersManager extends AbstractLoader
-{
-	public function fetch(Load $load): ?Closure
-	{
-		$load->setRows([['id' => 3]]);
-		$load->observeSlices(RelationCoverage::Full);
-
-		return null;
-	}
-
-	public function load(Load $load): void
-	{
-		$load->put(['id' => 3], owner: $load->getOwners()[0]);
 	}
 }

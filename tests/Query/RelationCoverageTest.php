@@ -242,10 +242,11 @@ final class RelationCoverageTest extends TestCase
 		$query = $this->query('users', ScopeContext::fromSet($scopeSet));
 
 		$result = $query->fetchRelationByKey('posts', [1]);
+		$binding = $result['binding'];
 
-		self::assertSame([10, 20], array_map(static fn (Record $post) => $post->get('id'), $result['members']));
-		self::assertSame($this->registry->getCollection('posts'), $result['members'][0]->collection);
-		self::assertSame(RelationCoverage::Full, $result['coverage']);
+		self::assertSame([10, 20], array_map(static fn (Record $post) => $post->get('id'), $binding->getMembers()));
+		self::assertSame($this->registry->getCollection('posts'), $binding->getMembers()[0]->collection);
+		self::assertSame(RelationCoverage::Full, $binding->getCoverage());
 		self::assertFalse($query->hasSelectedRelations());
 
 		$this->expectException(AccessDeniedException::class);

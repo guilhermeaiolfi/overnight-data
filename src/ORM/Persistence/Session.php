@@ -44,8 +44,8 @@ use ON\Data\ORM\Planning\NestedCreations;
 use ON\Data\ORM\Reconciliation\PublishedRecordChanges;
 use ON\Data\ORM\Reconciliation\Reconciler;
 use ON\Data\ORM\Reconciliation\ReconciliationReport;
-use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
+use ON\Data\ORM\Relation\RelationNavigator;
 use ON\Data\ORM\Representation\RepresentationAttacher;
 use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Support\FieldValues;
@@ -61,7 +61,6 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationHandle;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\WriteIntent;
-use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
@@ -241,16 +240,48 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$this->bindCollection($schema->getCollection());
 	}
 
-	public function track(array $objects, RepresentationBuilder $builder): void
+	public function track(WeakMap $bindings): void
 	{
-		$this->read(function () use ($objects, $builder): void {
-			$this->mergeRecords($builder->getRecords(), $builder->getSlices());
-			$this->attacher->attachQuery($objects, $builder);
+		// Include selected children even when their owner DTO omits the property.
+		$views = iterator_to_array($bindings, false);
+		$seen = $records = $relationBindings = [];
+		for ($i = 0; isset($views[$i]); ++$i) {
+			$view = $views[$i];
+			$id = spl_object_id($view);
+			if (isset($seen[$id])) {
+				continue;
+			}
+			$seen[$id] = true;
+			foreach ($view->getSources() as $record) {
+				$records[spl_object_id($record)] = $record;
+			}
+			$schema = $view->getSchema();
+			$owner = $view->getRootRecord();
+			foreach ($view->getRelations() as $path => $binding) {
+				array_push($views, ...$binding->getChildren());
+				foreach ($binding->getSteps() as $step) {
+					foreach ($step['members'] as $member) {
+						$records[spl_object_id($member)] = $member;
+					}
+				}
+				if (! $schema->hasRelation($path)) {
+					continue;
+				}
+				$relationBindings[] = [$schema->getRelation($path)->getDefinition(), $binding, $owner];
+			}
+		}
+
+		$this->read(function () use ($bindings, $records, $relationBindings): void {
+			$this->ingestRecords($records);
+			foreach ($relationBindings as [$relation, $binding, $owner]) {
+				RelationNavigator::reconcileBinding($relation, $binding, $this->attacher->recordStore, $owner, $this->bindCollection(...));
+			}
+			$this->attacher->attachQuery($bindings);
 		});
 	}
 
 	/** @param iterable<Record> $records */
-	private function mergeRecords(iterable $records, array $slices): void
+	private function ingestRecords(iterable $records): void
 	{
 		$store = $this->attacher->recordStore;
 		foreach ($records as $record) {
@@ -259,10 +290,6 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			}
 			$collection = $this->bindCollection($record->collection);
 			$store->ingest($collection, $record->getFields(), $record);
-		}
-		foreach ($slices as ['slice' => $slice, 'coverage' => $coverage, 'members' => $members]) {
-			$this->bindCollection($slice->getCollection());
-			$store->reconcileRead($slice, $coverage, $members);
 		}
 	}
 
@@ -609,11 +636,13 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		);
 
 		return $this->read(function (RecordStore $store) use ($relation, $result, $ownerDto, $dtoCoverage, $filtered, $orderSpec): array {
-			$this->mergeRecords($result['records'], $result['slices']);
-			$loaded = array_map($store->getCurrent(...), $result['members']);
+			$binding = $result['binding'];
+			$this->ingestRecords($result['records']);
+			RelationNavigator::reconcileBinding($relation, $binding, $store, bindCollection: $this->bindCollection(...));
+			$loaded = array_map($store->getCurrent(...), $binding->getMembers());
 
 			if ($ownerDto !== null) {
-				$coverage = $filtered ? RelationCoverage::Partial : $result['coverage'];
+				$coverage = $filtered ? RelationCoverage::Partial : $binding->getCoverage();
 				if ($dtoCoverage !== null && $dtoCoverage !== RelationCoverage::Full) {
 					$coverage = $dtoCoverage;
 				}
@@ -624,7 +653,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 					$relation->getName(),
 					$coverage,
 					$loaded,
-					singular: $relation->getCardinality() === RelationCardinality::SINGLE,
+					singular: ! $binding->isMany(),
 					filtered: $filtered,
 					orderSpec: $orderSpec,
 					storesRecords: $storesRecords,
@@ -644,7 +673,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$this->bindCollection($relation->getCollection());
 		}
 
-		return RelationDispatcher::navigate($relation, $this->recordStore->getCurrent($owner), $this->recordStore, $this->services);
+		return RelationNavigator::navigate($relation, $this->recordStore->getCurrent($owner), $this->recordStore, $this->services);
 	}
 
 	public function ignore(object $dto): void

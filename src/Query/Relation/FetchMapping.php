@@ -304,8 +304,9 @@ final class FetchMapping
 	 * Read a planned scalar. An absent optional child projects null, while an
 	 * omitted executor column supplies no value, even for a nullable field.
 	 * @param array<int|string, Record|array<string, mixed>> $sources Occurrence-specific fields.
+	 * @param array<string, mixed>|null $extras
 	 */
-	public function readValue(LoadBranch $branch, Record $record, array $sources, RepresentationNodeInterface $node, mixed &$value): bool
+	public function readValue(LoadBranch $branch, Record $record, array $sources, RepresentationNodeInterface $node, mixed &$value, ?array $extras = null): bool
 	{
 		if ($node instanceof FieldNode && isset($sources[$node->getSourcePathKey()])) {
 			return self::readField($sources[$node->getSourcePathKey()], $node->getFieldName(), $value);
@@ -313,6 +314,15 @@ final class FetchMapping
 
 		$alias = $this->getColumns($branch)->getProjectionAlias($node->getPath());
 		if ($alias !== null) {
+			if ($extras !== null) {
+				if (! array_key_exists($alias, $extras)) {
+					return false;
+				}
+				$value = $extras[$alias];
+
+				return true;
+			}
+
 			return $branch->readProjection($record, $alias, $value);
 		}
 
@@ -325,26 +335,30 @@ final class FetchMapping
 	 * absent columns from explicit nulls and preventing record-reuse leakage on sparse rows.
 	 *
 	 * @param array<int|string, Record|array<string, mixed>> $sources
-	 * @param array<string, mixed>|null $rowFields
+	 * @param array<string, mixed>|null $extras
 	 */
 	public function readInput(
 		LoadBranch $branch,
 		Record $record,
 		array $sources,
-		?array $rowFields,
-		string $representedKey,
 		FieldNode $input,
 		mixed &$value,
+		?array $extras = null,
 	): bool {
 		$sourceKey = $input->getSourcePathKey();
 		$fieldName = $input->getFieldName();
 
-		if ($rowFields !== null && $sourceKey === $representedKey) {
-			return self::readField($rowFields, $fieldName, $value);
-		}
-
 		$alias = $this->getColumns($branch)->getPrivateAlias($sourceKey, $fieldName);
 		if ($alias !== null) {
+			if ($extras !== null) {
+				if (! array_key_exists($alias, $extras)) {
+					return false;
+				}
+				$value = $extras[$alias];
+
+				return true;
+			}
+
 			return $branch->readProjection($record, $alias, $value);
 		}
 		if (isset($sources[$sourceKey])) {
@@ -374,17 +388,14 @@ final class FetchMapping
 		// Only to-one paths are delegated to loaded children during planning.
 		foreach ($path as $segment) {
 			$branch = $branch->getChild($segment);
-			$record = $branch->getMembers($record);
-			if ($record === null) {
+			$members = $branch->getMembers($record);
+			if ($members === []) {
 				$value = null;
 
 				return true;
 			}
-			if (is_array($record) && isset($record['target'])) {
-				$record = $record['target'];
-			} elseif (is_array($record)) {
-				return false;
-			}
+			$first = $members[0];
+			$record = is_array($first) ? $first['target'] : $first;
 		}
 
 		return self::readField($record, $field, $value);

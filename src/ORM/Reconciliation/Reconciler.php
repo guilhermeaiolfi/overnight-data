@@ -18,7 +18,7 @@ use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Policy\RejectUnknownKeysPolicy;
 use ON\Data\Mapper\PropertySnapshot;
-use ON\Data\ORM\Relation\RelationDispatcher;
+use ON\Data\ORM\Relation\RelationNavigator;
 use ON\Data\ORM\Representation\RepresentationAttacher;
 use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Sync\SyncObservationInterface;
@@ -382,7 +382,7 @@ final class Reconciler
 
 			$nav = $publication->getMembership($rec, $relDef);
 			if ($nav === null) {
-				$nav = RelationDispatcher::navigate($relDef, $rec, $this->records, $this->services);
+				$nav = RelationNavigator::navigate($relDef, $rec, $this->records, $this->services);
 			} else {
 				$nav['members'] = array_map($this->records->getCurrent(...), $nav['members']);
 				if ($meta['coverage'] === RelationCoverage::Full) {

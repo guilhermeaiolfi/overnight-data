@@ -4,15 +4,22 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Reconciliation;
 
+use function array_chunk;
+use function array_filter;
+use function array_values;
+use function count;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
-use ON\Data\ORM\Relation\RelationDispatcher;
+use ON\Data\ORM\Relation\RelationNavigator;
 use ON\Data\ORM\Sync\SyncObservationSnapshot;
+use ON\Data\Query\Exception\RelationLoaderException;
+use function ON\Data\Query\x;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
+use function spl_object_id;
 
 /**
  * Changes confirmed by one attempt and published before DTO reconciliation.
@@ -60,7 +67,13 @@ final readonly class PublishedRecordChanges
 				$relation = $owner->collection->getRelation($name);
 				$path = $relation->getRelationPath();
 				$keyless = array_filter($path->membershipCollections(), static fn (CollectionInterface $member) => ! $member->hasPrimaryKey());
-				$links = $path->navigationPath();
+
+				try {
+					$links = RelationNavigator::keyNavigationPath($relation);
+				} catch (RelationLoaderException) {
+					// Loader validation belongs to reads.
+					$links = [];
+				}
 				$singular = count($links) === 1 && $links[0]->cardinality->isSingle() && $links[0]->referenceSide === ReferenceSide::TARGET;
 				if (! $keyless && ! $singular && $mutation->action !== 'replace') {
 					continue;
@@ -74,7 +87,7 @@ final readonly class PublishedRecordChanges
 					continue;
 				}
 				// A singular inverse needs a complete baseline before its next mutation.
-				if (! $singular && ! $observations?->observes($mutation->owner, $name)) {
+				if (! $singular && ! $observations?->observes($mutation->owner, $name) && ! $observations?->observes($owner, $name)) {
 					continue;
 				}
 				$batches[$id] ??= ['relation' => $relation, 'keys' => []];
@@ -84,12 +97,51 @@ final readonly class PublishedRecordChanges
 
 		$memberships = [];
 		foreach ($batches as ['relation' => $relation, 'keys' => $keys]) {
-			foreach (RelationDispatcher::verify($relation, $keys, $attempt, $store) as $identity => $membership) {
+			foreach (self::verify($relation, $keys, $attempt, $store) as $identity => $membership) {
 				$memberships[$identity][$relation->getName()] = $membership;
 			}
 		}
 
 		return new self($attempt->getChangedFields(), $attempt->appliedUnlinks(), $memberships, $uncertain, $attempt);
+	}
+
+	/**
+	 * Read scoped endpoints once across projections and merge eligible slices before commit.
+	 *
+	 * @param array<string|int, array<string, scalar>> $keys
+	 * @return iterable<array-key, array{members: list<Record>, coverage: RelationCoverage}>
+	 */
+	private static function verify(RelationInterface $relation, array $keys, Attempt $attempt, RecordStore $store): iterable
+	{
+		$collection = $relation->getRelationPath()->getSource();
+		$name = $relation->getName();
+		foreach (array_chunk($keys, 100, true) as $chunk) {
+			$query = $attempt->query($collection);
+			$query->where(x()->inKeys($query, $collection->getPrimaryKey(), array_values($chunk), canonical: true));
+			$query->getSelections()->clear();
+			$selection = $query->relation($name)->separate();
+			$selection->select($selection->all());
+			$observed = $query->fetchMembership($name);
+			foreach ($chunk as $identity => $_) {
+				// A hidden owner is not an empty relation.
+				$binding = $observed[$identity] ?? null;
+				if ($binding === null) {
+					yield $identity => ['members' => [], 'coverage' => RelationCoverage::Unknown];
+
+					continue;
+				}
+				foreach ($binding->getSteps() as $step) {
+					foreach ($step['members'] as $record) {
+						if ($record->hasKey()) {
+							$store->ingest($record->collection, $record->getFields(), $record);
+						}
+					}
+				}
+				RelationNavigator::reconcileBinding($relation, $binding, $store);
+
+				yield $identity => ['members' => $binding->getMembers(), 'coverage' => $binding->getCoverage()];
+			}
+		}
 	}
 
 	/** @return array{members: list<Record>, coverage: RelationCoverage}|null */
