@@ -100,25 +100,25 @@ final class RelationObservationTest extends TestCase
 		$session->relation($user, 'company')->set(6);
 		$attempts = 0;
 		$session->on(RelationHook::Planned, static function (RelationMutationInterface $mutation, RelationObservation $scope) use (&$attempts): void {
-			self::assertSame('unset', $scope->getMetadata($mutation, 'audit.move', 'unset'));
-			$scope->metadata($mutation, 'audit.move', ++$attempts);
+			self::assertSame('unset', $scope->getMetadata('audit.move', 'unset', subject: $mutation));
+			$scope->metadata('audit.move', ++$attempts, subject: $mutation);
 		});
 		$session->forCollection('companies')->on(PlanHook::Plan, static function (ChangeSet $change, Planning $scope) use ($user): void {
 			if ($change->getRecord()->getKey()->getValue() !== 6) {
 				return;
 			}
 			$primary = $scope->primaryCommandFor($user);
-			$scope->metadata($primary, 'audit.reason', 'transfer');
-			$scope->metadata($primary->source, 'audit.note', null);
+			$scope->metadata('audit.reason', 'transfer', subject: $primary);
+			$scope->metadata('audit.note', null, subject: $primary->source);
 			$scope->replacePrimaryCommand($primary->source, Command::fromChangeSet($primary->source));
 		});
 		$seen = [];
 		$session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $scope) use (&$seen): void {
 			$command = $outcome->command;
 			[$mutation] = $scope->getMutations($command);
-			self::assertSame('transfer', $scope->getMetadata($command, 'audit.reason'));
-			self::assertNull($scope->getMetadata($command->source, 'audit.note', 'unset'));
-			$seen[] = $scope->getMetadata($mutation, 'audit.move');
+			self::assertSame('transfer', $scope->getMetadata('audit.reason', subject: $command));
+			self::assertNull($scope->getMetadata('audit.note', 'unset', subject: $command->source));
+			$seen[] = $scope->getMetadata('audit.move', subject: $mutation);
 			if (count($seen) === 1) {
 				throw new RuntimeException('retry');
 			}
@@ -209,6 +209,11 @@ final class RelationObservationTest extends TestCase
 		$user = $session->load($this->registry->getCollection('users'), ['id' => 1, 'companyId' => 5, 'kind' => 'company']);
 		$original = $session->load($this->registry->getCollection('companies'), ['id' => 5]);
 		$session->relation($user, 'company')->set(6);
+		$session->on(RelationHook::Planned, static function (RelationMutationInterface $mutation, RelationObservation $scope): void {
+			if ($scope->getMetadata('round') === 'scheduled') {
+				$scope->metadata('round', 'observed');
+			}
+		});
 		$observed = [];
 		$session->forCollection('companies')->on(PlanHook::Plan, static function (ChangeSet $change) use (&$observed): void {
 			$observed[] = [$change->getRecord()->getKey()->getValue(), $change->getRelations()[0]::class];
@@ -217,11 +222,13 @@ final class RelationObservationTest extends TestCase
 			if ($after->getCurrent($user)->get('companyId') === 6) {
 				$change = ChangeSet::relational($user);
 				$next = $change->link('company', $original);
-				$after->metadata($next, 'round', 2);
+				$after->metadata('round', 2, subject: $next);
+				$after->metadata('round', 'scheduled');
 				$after->schedule($change);
 			} else {
 				[$next] = $after->getMutations($outcome->command);
-				self::assertSame(2, $after->getMetadata($next, 'round'));
+				self::assertSame(2, $after->getMetadata('round', subject: $next));
+				self::assertSame('observed', $after->getMetadata('round'));
 			}
 		});
 

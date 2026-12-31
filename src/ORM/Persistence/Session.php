@@ -32,9 +32,10 @@ use ON\Data\ORM\Hook\CollectionHooks;
 use ON\Data\ORM\Hook\FailureHook;
 use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\FlushHook;
-use ON\Data\ORM\Hook\HookDispatcher;
+use ON\Data\ORM\Hook\FlushStatus;
 use ON\Data\ORM\Hook\HookPointInterface;
 use ON\Data\ORM\Hook\HookRegistry;
+use ON\Data\ORM\Hook\HookScope;
 use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Hook\TransactionQueryExecutor;
@@ -860,7 +861,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 			$stage = 'before_flush';
 			$beforeHandlers = $hooks->handlersFor(FlushHook::Before);
-			HookDispatcher::dispatch($beforeHandlers, [$attempt->getNow()], $attempt);
+			HookScope::dispatch($beforeHandlers, $attempt->getNow(), $attempt);
 
 			$stage = 'sync';
 			// Single atomic capture of this attempt's batch, isolating any later writes.
@@ -895,7 +896,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 				$hooks->installFor($name);
 			}
 			$syncHandlers = $hooks->handlersForAttempt(SyncHook::After, $syncCollections);
-			HookDispatcher::dispatch($syncHandlers, [$changeSets], $attempt);
+			HookScope::dispatch($syncHandlers, $changeSets, $attempt);
 
 			if ($changeSets === []) {
 				$evidence->acceptEquivalent($this->representations);
@@ -905,7 +906,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 					}
 				}
 				$finishHandlers = $hooks->handlersForAttempt(FinishHook::Finished, $attempt->participatingCollections());
-				HookDispatcher::dispatchBestEffort($finishHandlers, [false, null, $attempt->getOutcomes()], $attempt);
+				FlushStatus::notify($finishHandlers, false, $attempt);
 
 				return true;
 			}
@@ -918,8 +919,8 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 				$this->releasePendingBatch($batch);
 			}
 			$cols = $attempt->participatingCollections();
-			HookDispatcher::dispatchBestEffort($hooks->handlersForAttempt(FailureHook::Failed, $cols), [$e, $stage, $attempt->getOutcomes()], $attempt);
-			HookDispatcher::dispatchBestEffort($hooks->handlersForAttempt(FinishHook::Finished, $cols), [false, $e, $attempt->getOutcomes()], $attempt);
+			FlushStatus::notify($hooks->handlersForAttempt(FailureHook::Failed, $cols), $e, $attempt, $stage);
+			FlushStatus::notify($hooks->handlersForAttempt(FinishHook::Finished, $cols), false, $attempt, $stage, $e);
 
 			throw $e;
 		}

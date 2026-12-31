@@ -10,6 +10,7 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Hook\FinishHook;
+use ON\Data\ORM\Hook\FlushStatus;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
@@ -19,7 +20,6 @@ use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
-use Throwable;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class SessionSaveApiSmokeTest extends TestCase
@@ -238,8 +238,8 @@ final class SessionSaveApiSmokeTest extends TestCase
 
 		self::assertSame(['name' => 'Updated without sync'], $harness->fetchRow('SELECT name FROM users WHERE id = 1'));
 		$finished = [];
-		$session->on(FinishHook::Finished, static function (bool $committed, ?Throwable $error, array $outcomes) use (&$finished): void {
-			$finished[] = [$committed, $error, $outcomes];
+		$session->on(FinishHook::Finished, static function (bool $committed, FlushStatus $status) use (&$finished): void {
+			$finished[] = [$committed, $status->getError(), $status->getOutcomes()];
 		});
 		self::assertTrue($session->flush());
 		self::assertSame([[false, null, []]], $finished);

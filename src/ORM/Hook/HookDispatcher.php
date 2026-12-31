@@ -17,48 +17,40 @@ use Throwable;
  * - Without progress, offers one opportunity with $attempt->isStalled() === true;
  *   if progress occurs, returns to the normal cycle. A confirmed stall raises the supplied reason, if any.
  */
-final class HookDispatcher
+enum HookDispatcher
 {
-	/**
-	 * @param list<Closure> $handlers
-	 * @param list<mixed> $args
-	 * @param ?Closure(): string $stateFingerprint
-	 */
-	public static function dispatch(
-		array $handlers,
-		array $args,
-		Attempt $attempt,
-		?Closure $stateFingerprint = null,
-	): void {
-		self::run($handlers, $args, $attempt, $stateFingerprint);
-	}
+	/** Stop on the first thrown error. */
+	case FailFast;
+	/** Let observers cooperate in rounds, collecting their errors in order. */
+	case CollectErrors;
+	/** Run each handler and its continuations independently, even after a failure. */
+	case Independent;
 
 	/**
-	 * Dispatch observers in cooperative rounds and collect failures in order.
-	 *
 	 * @internal
 	 * @param list<Closure> $handlers
 	 * @param list<mixed> $args
-	 * @return list<Throwable>
-	 */
-	public static function dispatchObservers(array $handlers, array $args, Attempt $attempt): array
-	{
-		return self::run($handlers, $args, $attempt, collectErrors: true);
-	}
-
-	/**
-	 * @param list<Closure> $handlers
-	 * @param list<mixed> $args
 	 * @param ?Closure(): string $stateFingerprint
 	 * @return list<Throwable>
 	 */
-	private static function run(
+	public function dispatch(
 		array $handlers,
 		array $args,
 		Attempt $attempt,
 		?Closure $stateFingerprint = null,
-		bool $collectErrors = false,
 	): array {
+		if ($this === self::Independent) {
+			$errors = [];
+			foreach ($handlers as $handler) {
+				try {
+					self::FailFast->dispatch([$handler], $args, $attempt, $stateFingerprint);
+				} catch (Throwable $error) {
+					$errors[] = $error;
+				}
+			}
+
+			return $errors;
+		}
 		if ($handlers === []) {
 			return [];
 		}
@@ -84,7 +76,7 @@ final class HookDispatcher
 					try {
 						$result = $handler(...$args);
 					} catch (Throwable $error) {
-						if (! $collectErrors) {
+						if ($this === self::FailFast) {
 							throw $error;
 						}
 						$errors[] = $error;
@@ -133,28 +125,6 @@ final class HookDispatcher
 			}
 		} finally {
 			$attempt->markStalled(false);
-		}
-
-		return $errors;
-	}
-
-	/**
-	 * Run cleanup handlers (e.g. FinishHook::Finished), ensuring all run
-	 * even if one throws, and returning any secondary errors.
-	 *
-	 * @param list<Closure> $handlers
-	 * @param list<mixed> $args
-	 * @return list<Throwable>
-	 */
-	public static function dispatchBestEffort(array $handlers, array $args, Attempt $attempt): array
-	{
-		$errors = [];
-		foreach ($handlers as $handler) {
-			try {
-				self::dispatch([$handler], $args, $attempt);
-			} catch (Throwable $e) {
-				$errors[] = $e;
-			}
 		}
 
 		return $errors;
