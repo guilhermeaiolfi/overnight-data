@@ -59,6 +59,7 @@ final class OperationDefinitionCompiler
 			$definitions->metadata(DefinitionMetadata::REGISTRY_BEHAVIORS, $pending);
 		}
 
+		// Filtered defaults override registry-provided defaults in either declaration order.
 		foreach ($this->globals as $rule) {
 			$definitions->on(CollectionHook::Define, static function (Collection $collection) use ($rule): void {
 				$name = $collection->getName();
@@ -135,6 +136,7 @@ final class OperationDefinitionCompiler
 			$collection->metadata(DefinitionMetadata::BEHAVIORS, $behaviors);
 		}
 		foreach (array_diff_key($behaviors, $previous) as $class => $options) {
+			BehaviorSet::validateCollection($class, $this->registryBehaviors);
 			$class::define($collection->getDefinitions(), $collection, $options);
 		}
 	}

@@ -19,6 +19,7 @@ use ON\Data\Operation\Action;
 use ON\Data\Operation\Middleware;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Operation\OperationHook;
+use ON\Data\ORM\Hook\FlushHook;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\Support\SimpleContainer;
@@ -107,6 +108,7 @@ final class BehaviorResolver
 	public function hasForCollection(CollectionInterface $collection, string $behavior): bool
 	{
 		return self::has($collection, $behavior)
+			|| self::hasOnRegistry($collection->getRegistry(), $behavior)
 			|| isset($this->runtime->getCollections()[$collection->getName()][$behavior])
 			|| isset($this->runtime->getRegistrations()[$behavior]);
 	}
@@ -153,21 +155,16 @@ final class BehaviorResolver
 	{
 		$collection->assertBuilt(self::class);
 		$handlers = [];
-		$registrations = [
-			$this->registryRegistrations($collection->getRegistry()),
-			$this->collectionRegistrations($collection),
-		];
-		foreach ($registrations as $entries) {
-			foreach ($entries as $class => $options) {
-				$methods = Subscriptions::for($class)->operations[$point->name] ?? [];
-				if ($methods === []) {
-					continue;
-				}
-				$service = $this->resolve($class);
-				$binding = new Binding($collection, $options, $user);
-				foreach ($methods as $method) {
-					$handlers[] = [$service->{$method}(...), $binding];
-				}
+		$global = $this->registryRegistrations($collection->getRegistry());
+		foreach ($global + $this->collectionRegistrations($collection, $global) as $class => $options) {
+			$methods = Subscriptions::for($class)->operations[$point->name] ?? [];
+			if ($methods === []) {
+				continue;
+			}
+			$service = $this->resolve($class);
+			$binding = new Binding($collection, $options, $user);
+			foreach ($methods as $method) {
+				$handlers[] = [$service->{$method}(...), $binding];
 			}
 		}
 
@@ -184,31 +181,57 @@ final class BehaviorResolver
 		$hooks = $base->forAttempt(function (string $name, HooksInterface $hooks) use ($runtime, $user, $collection): void {
 			$owner = $collection($name);
 			if ($owner !== null) {
-				$this->install($hooks, $this->collectionRegistrations($owner), $owner, $user, $runtime);
+				$global = $this->registryRegistrations($owner->getRegistry()) + $this->runtime->getFlushRegistrations();
+				$this->install($hooks, $this->collectionRegistrations($owner, $global), $owner, $user, $runtime);
 			}
 		});
 		$global = $registry === null ? [] : $this->registryRegistrations($registry);
-		$this->install($hooks, $global + $this->activeRegistrations($this->runtime->getFlushRegistrations()), null, $user, $runtime);
+		$flush = $this->activeRegistrations($this->runtime->getFlushRegistrations());
+		$this->install($hooks, $this->authorized ? $global + $flush : array_replace($global, $flush), null, $user, $runtime);
 
 		return $hooks;
 	}
 
-	private function install(HooksInterface $hooks, array $registrations, ?CollectionInterface $collection, mixed $user, Closure $runtime): void
+	/**
+	 * @internal A before-flush handler bound the session's first registry.
+	 * @return list<Closure> Newly subscribed handlers for the current phase.
+	 */
+	public function bindRegistry(HookRegistry $hooks, Registry $registry, Closure $runtime, mixed $user): array
 	{
+		$global = $this->registryRegistrations($registry);
+		$flush = $this->runtime->getFlushRegistrations();
+		if ($this->authorized) {
+			foreach (array_intersect_key($global, $flush) as $class => $options) {
+				if ($options !== $flush[$class]) {
+					throw new LogicException("Bind the registry before flushing to use compiled options for '{$class}'.");
+				}
+			}
+		}
+
+		return $this->install($hooks, array_diff_key($global, $flush), null, $user, $runtime);
+	}
+
+	/** @return list<Closure> Before-flush handlers added by this group. */
+	private function install(HooksInterface $hooks, array $registrations, ?CollectionInterface $collection, mixed $user, Closure $runtime): array
+	{
+		$before = [];
 		foreach ($registrations as $class => $options) {
 			$points = Subscriptions::for($class)->writes;
 			if ($points === []) {
 				continue;
 			}
-			if ($collection !== null) {
-				Subscriptions::assertCollection($class);
-			}
 			$service = $this->resolve($class);
 			$binding = new Binding($collection, $options, $user, $runtime);
 			foreach ($points as [$point, $method]) {
-				$hooks->on($point, $binding->wrap($service->{$method}(...)));
+				$handler = $binding->wrap($service->{$method}(...));
+				$hooks->on($point, $handler);
+				if ($point === FlushHook::Before) {
+					$before[] = $handler;
+				}
 			}
 		}
+
+		return $before;
 	}
 
 	private function resolve(string $class): Behavior
@@ -230,14 +253,19 @@ final class BehaviorResolver
 	}
 
 	/** @return array<class-string, array<string, mixed>> */
-	private function collectionRegistrations(CollectionInterface $collection): array
+	private function collectionRegistrations(CollectionInterface $collection, array $session = []): array
 	{
 		$collection->assertBuilt(self::class);
 		$compiled = BehaviorSet::registrations($collection->getMetadata(DefinitionMetadata::BEHAVIORS, []));
 		$local = $this->runtime->getCollections()[$collection->getName()] ?? [];
 		$entries = $this->authorized ? $compiled + $local : array_replace($compiled, $local);
 
-		return $this->activeRegistrations(array_replace($this->runtime->getRegistrations(), $entries));
+		$active = $this->activeRegistrations(array_replace($this->runtime->getRegistrations(), $entries));
+		foreach ($active as $class => $_) {
+			BehaviorSet::validateCollection($class, $session);
+		}
+
+		return $active;
 	}
 
 	/**

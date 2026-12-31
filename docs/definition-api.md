@@ -130,7 +130,9 @@ final class TrackPublished extends Behavior
 
 Register `CollectionHook::Define` before the collection phase. It runs once per collection, including collections added later by other behaviors and relation contributors. Local declarations and exclusions take precedence. The callback lives only in memory. To preserve it across a source snapshot, register it inside a behavior's `define()` as above. Registry restoration skips the entire build.
 
-Definition-level behavior subscriptions stay active on the registry. A behavior that expands itself **only** into collection defaults can call `$definitions->without(self::class)` during `define()` before subscribing to `CollectionHook::Define`. The [built-in behaviors](../src/Behavior/AppliesToCollections.php) use this pattern to avoid duplicate runtime subscriptions. Explicit `only` or `except` filters select collection registrations directly.
+Definition-level behavior subscriptions stay active on the registry. A behavior that expands itself into collection defaults calls `$definitions->without(self::class)` during `define()` before subscribing to `CollectionHook::Define`. The [built-in behaviors](../src/Behavior/AppliesToCollections.php) use this pattern. Keeping the same class registered on both the registry and a collection is an error.
+
+Direct collection declarations and exclusions take precedence over filtered `only` or `except` rules. Filtered rules take precedence over defaults supplied through `CollectionHook::Define`, regardless of declaration order. Among matching filtered rules for a class, the last rule supplies its options. `Definitions::without()` removes the registry declaration and leaves filtered rules intact.
 
 At runtime, inject dependencies through the behavior constructor. Pass a `Psr\Container\ContainerInterface` to the runtime or use the standalone `ON\Data\Support\SimpleContainer`. Its `instance()` method shares an object and `factory()` creates a fresh object on each lookup. To defer database setup until a handler calls `get()`, supply a closure to `DataRuntimeProvider`.
 

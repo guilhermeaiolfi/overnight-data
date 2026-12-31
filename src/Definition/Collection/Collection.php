@@ -343,7 +343,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 			return $this;
 		}
 
-		BehaviorSet::validate($behavior);
+		BehaviorSet::validateCollection($behavior);
 
 		/** @var array<string, array<string, mixed>|null> $pending */
 		$pending = $this->getArray('pendingBehaviors');

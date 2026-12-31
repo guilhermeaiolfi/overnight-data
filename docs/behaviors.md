@@ -51,11 +51,13 @@ Here `ApplicationGenerators` and `RecordRevisions` extend `Behavior`. `RequestMe
 
 - `with()` makes a behavior available on every collection. It accepts a class with options or a nested bundle. Repeating a class updates its options in place. A bundle cycle raises `LogicException`.
 - `replace()` preserves the position of a global registration. It rejects a missing original or a collision with another entry. `without()` removes a global entry. Neither changes the sealed registry.
-- `forFlush()` installs persistence handlers once per attempt, including `FlushHook::Before`. This also works on an empty session with no registry. Command and relation events still fire for each subject.
+- `forFlush()` installs persistence handlers once per attempt, including `FlushHook::Before`. This also works on an empty session with no registry. Command and relation events still fire for each subject. Trusted runtimes can override the options of a registry-wide subscription with `forFlush()`. Authorized runtimes keep the compiled options.
 - `forCollection()` targets one collection. Local runtime options override compiled options on trusted runtimes. Compiled collection options take precedence over global defaults.
 - Configure replacements before `forUser()`. Authorized runtimes allow additions only and keep compiled behavior options. Trusted maintenance code can use `withoutBehaviors()` to suppress all handlers or pass individual classes to disable, including those contributed by bundles.
 
 A schema bundle can group classes such as `Timestamps` and `SoftDeletes`. Pass it to `$definitions->use($bundle, only: ['posts'])` or `$collection->use($bundle)`. Each declaration expands into plain class names and options before caching. Set options inside the bundle and select collections on the definition. Runtime-only hooks cannot contribute schema.
+
+Pass bundles containing `forFlush()` to `$definitions->use($bundle)` without filters. These entries become registry-wide declarations. Collection targets cannot subscribe to `FlushHook::Before` because the participating collections are still unknown. Choose one target per behavior class. Mixing a session-wide subscription with a per-collection subscription for the same class raises an exception at build time or when the runtime resolves the conflicting registrations.
 
 ## Construction and hook lifetimes
 
@@ -63,7 +65,9 @@ Pass any PSR-11 `Psr\Container\ContainerInterface` to `DataRuntime::fromDatabase
 
 Without an application container the runtime creates a `SimpleContainer`. It constructs classes with no required arguments. For built-ins with dependencies, `BuiltinBehaviors::container()` returns a `SimpleContainer` with factories already configured. Tenant-scoped operations need a `TenantResolverInterface` at runtime. You can build and cache the registry before configuring any services.
 
-A collection subscription is installed when the collection first participates, including collections added by later planning rounds. A report or finish handler then runs once for each participating collection it was installed on. For one notification across the entire attempt, use `$runtime->getBehaviors()->forFlush(MyTrace::class)` or declare a registry-wide behavior on the definitions. Registry handlers require a registry bound when the flush starts. For one-off callbacks use `$session->on()` or `$session->forCollection($name)->on()`.
+A collection subscription is installed when the collection first participates, including collections added by later planning rounds. A report or finish handler then runs once for each participating collection it was installed on. For one notification across the entire attempt, use `$runtime->getBehaviors()->forFlush(MyTrace::class)` or declare a registry-wide behavior on the definitions. For one-off callbacks use `$session->on()` or `$session->forCollection($name)->on()`.
+
+Pass the registry to `session($registry)` to run registry handlers even on empty flushes. If a before-flush callback binds the first collection, the newly discovered registry handlers join the same attempt before synchronization. A handler already installed by `forFlush()` runs only once. On an authorized runtime, conflicting compiled options discovered after that handler ran abort the attempt. Bind the registry up front in that case.
 
 The container owns instance lifetime. `SimpleContainer::shared()` resolves a factory lazily and reuses the result until container configuration changes. `instance()` supplies an explicit instance and `factory()` resolves on each lookup. `BuiltinBehaviors::register()` uses shared factories and preserves explicit bindings. Hook discovery caches method names by class. Each write registration resolves its service once when installed, so processing more rows in that collection requires no further lookups for those handlers.
 

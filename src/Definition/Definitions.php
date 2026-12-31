@@ -316,21 +316,23 @@ class Definitions implements CollectionLookupInterface
 	public function use(string|BehaviorSet|BehaviorBundleInterface $behavior, array $options = [], array $only = [], array $except = []): static
 	{
 		if (! is_string($behavior)) {
-			foreach (BehaviorSet::from($behavior)->getDeclarations($options) as $class => $values) {
+			$set = BehaviorSet::from($behavior);
+			foreach ($set->getDeclarations($options, registry: $only === [] && $except === []) as $class => $values) {
 				$this->use($class, $values, $only, $except);
 			}
 
 			return $this;
 		}
 
-		BehaviorSet::validate($behavior);
 		if ($only === [] && $except === []) {
+			BehaviorSet::validate($behavior);
 			$pending = $this->getPendingRegistryBehaviors();
 			$pending[$behavior] = $options;
 
 			return $this->set('pendingRegistryBehaviors', $pending);
 		}
 
+		BehaviorSet::validateCollection($behavior);
 		$pending = $this->getPendingGlobalBehaviors();
 		$pending[] = [
 			'behavior' => $behavior,
@@ -400,7 +402,7 @@ class Definitions implements CollectionLookupInterface
 			}
 
 			$behavior = $rule['behavior'];
-			BehaviorSet::validate($behavior);
+			BehaviorSet::validateCollection($behavior);
 			/** @var class-string<Behavior> $behavior */
 			/** @var array<string, mixed> $options */
 			$options = $rule['options'];

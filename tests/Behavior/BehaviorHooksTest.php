@@ -9,6 +9,7 @@ use DateTimeImmutable;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\BehaviorBundleInterface;
 use ON\Data\Behavior\BehaviorSet;
 use ON\Data\Behavior\On;
 use ON\Data\Behavior\SoftDeletes;
@@ -52,6 +53,139 @@ final class BehaviorHooksTest extends TestCase
 		self::assertTrue($registry->getCollection('comments')->hasField('deleted_at'));
 	}
 
+	public function testSpecificDefaultsWinEvenWhenTheUnfilteredDeclarationComesLast(): void
+	{
+		$definitions = new Definitions();
+		$definitions->use(SoftDeletes::class, ['field' => 'removed'], except: ['logs']);
+		$definitions->use(SoftDeletes::class, ['field' => 'archived'], only: ['posts']);
+		$definitions->use(SoftDeletes::class);
+		$definitions->collection('posts');
+		$definitions->collection('notes');
+		$definitions->collection('logs');
+		$definitions->collection('local')->use(SoftDeletes::class, ['field' => 'gone']);
+		$registry = Definitions::fromArray($definitions->toArray())->build();
+		foreach (['posts' => 'archived', 'notes' => 'removed', 'logs' => 'deleted_at', 'local' => 'gone'] as $name => $field) {
+			self::assertTrue($registry->getCollection($name)->hasField($field));
+		}
+	}
+
+	public function testFlushBundleBindsOnFirstWriteDuringBeforeFlush(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE notes (id INTEGER PRIMARY KEY)');
+		$definitions = new Definitions();
+		$definitions->use(new class () implements BehaviorBundleInterface {
+			public function compose(BehaviorSet $behaviors): BehaviorSet
+			{
+				return $behaviors->forFlush(FlushTrace::class);
+			}
+		});
+		$definitions->collection('notes')->primaryKey('id')->field('id', 'int');
+		$notes = Registry::fromArray($definitions->build()->toArray())->getCollection('notes');
+		$trace = new FlushTrace();
+		$runtime = DataRuntime::fromDatabase($db, container: new SimpleContainer([FlushTrace::class => $trace]));
+		$session = $runtime->session();
+		$session->on(FlushHook::Before, static function () use ($session, $notes): void {
+			static $id = 0;
+			$session->create(['id' => ++$id], $notes);
+		});
+		self::assertTrue($session->flush());
+		self::assertTrue($session->flush());
+		self::assertSame(['start', 'notes', 'finish', 'start', 'notes', 'finish'], $trace->events);
+		self::assertSame([1, 2], array_column($db->fetchAll('SELECT id FROM notes ORDER BY id'), 'id'));
+	}
+
+	public function testFlushOptionsRespectTrustedAndAuthorizedRuntimes(): void
+	{
+		$definitions = new Definitions();
+		$definitions->use(FlushTrace::class, ['event' => 'compiled']);
+		$registry = $definitions->build();
+		$trace = new FlushTrace();
+		$runtime = DataRuntime::fromDatabase(Database::sqliteMemory(), container: new SimpleContainer([FlushTrace::class => $trace]));
+		$behaviors = $runtime->getBehaviors()->forFlush(FlushTrace::class, ['event' => 'runtime']);
+		$runtime->session($registry, behaviors: $behaviors)->flush();
+		$runtime->forUser(null)->session($registry, behaviors: $behaviors)->flush();
+		self::assertSame(['runtime', 'finish', 'compiled', 'finish'], $trace->events);
+	}
+
+	public function testLateRegistryDoesNotReplayAnAlreadyInstalledFlushSubscriber(): void
+	{
+		$definitions = new Definitions();
+		$definitions->use(FlushTrace::class, ['event' => 'compiled']);
+		$definitions->collection('notes')->primaryKey('id')->field('id', 'int');
+		$notes = $definitions->build()->getCollection('notes');
+		$trace = new FlushTrace();
+		$runtime = DataRuntime::fromDatabase(Database::sqliteMemory(), container: new SimpleContainer([FlushTrace::class => $trace]));
+		$behaviors = $runtime->getBehaviors()->forFlush(FlushTrace::class, ['event' => 'runtime']);
+		$session = $runtime->session(behaviors: $behaviors);
+		$session->on(FlushHook::Before, static function () use ($session, $notes): void {
+			$session->query($notes);
+		});
+		self::assertTrue($session->flush());
+		self::assertSame(['runtime', 'finish'], $trace->events);
+
+		$session = $runtime->forUser(null)->session(behaviors: $behaviors);
+		$session->on(FlushHook::Before, static function () use ($session, $notes): void {
+			$session->query($notes);
+		});
+		$this->expectException(LogicException::class);
+		$this->expectExceptionMessage('Bind the registry before flushing');
+		$session->flush();
+	}
+
+	public function testAmbiguousTargetsFailBeforeDispatch(): void
+	{
+		$definitions = new Definitions();
+		$definitions->use(Labels::class);
+		$definitions->collection('notes')->use(Labels::class);
+		$this->expectException(InvalidArgumentException::class);
+		$this->expectExceptionMessage('both session-wide and per collection');
+		$definitions->build();
+	}
+
+	public function testRuntimeCollectionCannotDuplicateARegistryHandlerOnReadsOrWrites(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE notes (id INTEGER PRIMARY KEY)');
+		$definitions = new Definitions();
+		$definitions->use(Labels::class);
+		$definitions->collection('notes')->primaryKey('id')->field('id', 'int');
+		$registry = $definitions->build();
+		$notes = $registry->getCollection('notes');
+		$runtime = DataRuntime::fromDatabase($db, behaviors: BehaviorSet::empty()->with(Labels::class));
+
+		try {
+			$runtime->query($notes, permission: LabelPermission::Browse)->fetchAll();
+			self::fail('Overlapping registrations must be rejected before permission mapping.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('both session-wide and per collection', $error->getMessage());
+		}
+		$session = $runtime->session($registry);
+		$session->create(['id' => 1], $notes);
+		$this->expectException(InvalidArgumentException::class);
+		$this->expectExceptionMessage('both session-wide and per collection');
+		$session->flush();
+	}
+
+	public function testInvalidCollectionTargetsFailDuringAuthoring(): void
+	{
+		$bundle = BehaviorSet::empty()->forFlush(FlushTrace::class);
+		foreach ([FlushTrace::class, $bundle] as $registration) {
+			$definitions = new Definitions();
+			foreach ([
+				static fn () => $definitions->collection('notes')->use($registration),
+				static fn () => $definitions->use($registration, only: ['notes']),
+			] as $declare) {
+				try {
+					$declare();
+					self::fail('A before-flush subscription needs a session-wide target.');
+				} catch (InvalidArgumentException $error) {
+					self::assertStringContainsString('definitions', $error->getMessage());
+				}
+			}
+		}
+	}
+
 	public function testInvalidAttributeFailsBeforeTheServiceIsResolved(): void
 	{
 		$invalid = new class () extends Behavior {
@@ -61,9 +195,18 @@ final class BehaviorHooksTest extends TestCase
 				return $scope->next();
 			}
 		};
-		$this->expectException(InvalidArgumentException::class);
-		$this->expectExceptionMessage('public instance method');
-		BehaviorSet::empty()->with($invalid::class);
+		foreach ([
+			static fn () => BehaviorSet::empty()->with($invalid::class),
+			static fn () => BehaviorSet::empty()->forFlush($invalid::class),
+			static fn () => (new Definitions())->use($invalid::class),
+		] as $declare) {
+			try {
+				$declare();
+				self::fail('The invalid hook was accepted.');
+			} catch (InvalidArgumentException $error) {
+				self::assertStringContainsString('public instance method', $error->getMessage());
+			}
+		}
 	}
 
 	public function testRegistrySubscriptionRunsOnceAcrossCollectionsAndOnEmptyFlushes(): void
@@ -194,7 +337,7 @@ final class FlushTrace extends Behavior
 	{
 		TestCase::assertNull($scope->getMetadata('started'));
 		$scope->metadata('started', true);
-		$this->events[] = 'start';
+		$this->events[] = $scope->getOptions()['event'] ?? 'start';
 		if ($this->fail) {
 			throw new RuntimeException('before');
 		}

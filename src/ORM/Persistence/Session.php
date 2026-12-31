@@ -840,19 +840,25 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 			$stage = 'before_flush';
 			$runtime = null;
+			$trusted = function () use (&$runtime): DataRuntime {
+				return $runtime ??= DataRuntime::fromDatabase($this->database, $this->gateway, container: $this->container)
+					->withoutBehaviors();
+			};
+			$registry = $this->registry;
 			$hooks = $this->execution->behaviors->forAttempt(
 				$hooks,
 				fn (string $name) => $this->registry?->resolveCollection($name),
-				function () use (&$runtime): DataRuntime {
-					return $runtime ??= DataRuntime::fromDatabase($this->database, $this->gateway, container: $this->container)
-						->withoutBehaviors();
-				},
+				$trusted,
 				$this->execution->user,
-				$this->registry,
+				$registry,
 			);
 
 			$beforeHandlers = $hooks->handlersFor(FlushHook::Before);
 			HookDispatcher::dispatch($beforeHandlers, $attempt->getNow(), new HookScope($attempt->metadata));
+			if ($registry === null && $this->registry !== null) {
+				$added = $this->execution->behaviors->bindRegistry($hooks, $this->registry, $trusted, $this->execution->user);
+				HookDispatcher::dispatch($added, $attempt->getNow(), new HookScope($attempt->metadata));
+			}
 
 			$stage = 'sync';
 			// Single atomic capture of this attempt's batch, isolating any later writes.
