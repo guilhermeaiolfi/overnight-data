@@ -7,11 +7,9 @@ namespace ON\Data\Query\Schema;
 use InvalidArgumentException;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
-use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\StarExpression;
-use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Join;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\LoadBranch;
@@ -190,8 +188,8 @@ final class QueryRepresentationSchemaCompiler
 				continue;
 			}
 
-			$value = $expression instanceof AliasedExpression ? $expression->getExpression() : $expression;
-			if ($value instanceof ValueExpressionInterface && $path !== '') {
+			$value = $selection->getValueExpression();
+			if ($value !== null && $path !== '') {
 				$schema->insert(new ExpressionNode($path, $value, $level));
 			}
 		}

@@ -29,7 +29,7 @@ final class CountQueryBuilder
 
 		if ($countQuery->getGroups() !== [] || $countQuery->getHavingConditions() !== []) {
 			// Count groups after HAVING: SELECT 1 ... GROUP BY/HAVING, then outer COUNT(*).
-			$countQuery->getSelections()->addAll([x()->literal(1)->as(self::ROW_LITERAL_ALIAS)]);
+			$countQuery->select(x()->literal(1)->as(self::ROW_LITERAL_ALIAS));
 			$executable = new SelectQuery($countQuery->as(self::DERIVED_ALIAS), $executor);
 			$executable->select(x()->count($executable->all())->as(self::AGGREGATE_ALIAS));
 		} else {
@@ -41,12 +41,10 @@ final class CountQueryBuilder
 
 			if (count($primaryKeyFields) === 1) {
 				// Single PK: COUNT(DISTINCT pk) so joins do not inflate the total.
-				$countQuery->getSelections()->addAll([
-					$primaryKeyFields[0]->countDistinct()->as(self::AGGREGATE_ALIAS),
-				]);
+				$countQuery->select($primaryKeyFields[0]->countDistinct()->as(self::AGGREGATE_ALIAS));
 			} else {
 				// Composite PK: GROUP BY every PK column, then outer COUNT(*).
-				$countQuery->getSelections()->addAll([x()->literal(1)->as(self::ROW_LITERAL_ALIAS)]);
+				$countQuery->select(x()->literal(1)->as(self::ROW_LITERAL_ALIAS));
 				$countQuery->groupBy(...$primaryKeyFields);
 				$executable = new SelectQuery($countQuery->as(self::DERIVED_ALIAS), $executor);
 				$executable->select(x()->count($executable->all())->as(self::AGGREGATE_ALIAS));

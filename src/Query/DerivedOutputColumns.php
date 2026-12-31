@@ -11,7 +11,6 @@ use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\StarExpression;
-use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\ObjectNode;
@@ -66,33 +65,14 @@ final class DerivedOutputColumns
 			return [$expression->getPath()];
 		}
 
-		if ($expression instanceof AliasedExpression) {
-			return [$expression->getAlias()];
-		}
+		$sql = $selection->getSqlExpression();
 
-		if ($expression instanceof StarExpression) {
-			return self::namesForStar($expression);
-		}
-
-		$name = self::expressionOutputName($expression);
-
-		return $name === null ? [] : [$name];
-	}
-
-	/**
-	 * Single output column name for a non-star expression (SQL AS / field() key).
-	 */
-	public static function expressionOutputName(ValueExpressionInterface $expression): ?string
-	{
-		if ($expression instanceof AliasedExpression) {
-			return $expression->getAlias();
-		}
-
-		if ($expression instanceof FieldRef || $expression instanceof SourceFieldExpression) {
-			return $expression->getName();
-		}
-
-		return null;
+		return match (true) {
+			$sql instanceof StarExpression => self::namesForStar($sql),
+			$sql instanceof AliasedExpression => [$selection->getSelectionKey()],
+			$sql instanceof FieldRef, $sql instanceof SourceFieldExpression => [$sql->getName()],
+			default => [],
+		};
 	}
 
 	/**

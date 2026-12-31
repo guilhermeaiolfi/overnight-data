@@ -11,6 +11,7 @@ use ON\Data\Query\Expression\AggregateExpression;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
+use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Record\Record;
@@ -285,18 +286,13 @@ final class FetchMapping
 		foreach ($this->queries as $queryId => $query) {
 			$expressions = $this->expressionsByQuery[$queryId] ?? [];
 
-			$query->getSelections()->clear();
-			if ($expressions === []) {
-				continue;
-			}
-
 			$selects = [];
 
 			foreach ($expressions as $alias => $expression) {
-				$selects[] = $expression->as($alias);
+				$selects[] = new SelectionItem($expression->as($alias));
 			}
 
-			$query->getSelections()->addAll($selects);
+			$query->getSelections()->replace(...$selects);
 		}
 	}
 

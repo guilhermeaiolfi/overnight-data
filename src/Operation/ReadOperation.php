@@ -206,7 +206,7 @@ final class ReadOperation
 				if ($source instanceof RelationRef && $selections->hasNamedExpression($name) && $selections->getNamedExpression($name) !== $field) {
 					throw new InvalidSchemaException("Representation schema already contains path '{$name}'.");
 				}
-				$selections->add($source instanceof RelationRef ? $field->as($name) : $field);
+				$selections->add($item->withExpression($source instanceof RelationRef ? $field->as($name) : $field));
 			}
 		}
 	}

@@ -6,11 +6,11 @@ namespace ON\Data\Query\Relation\Loader;
 
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Query\DerivedSelectQuery;
-use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Join;
+use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use function ON\Data\Query\x;
@@ -41,10 +41,7 @@ final class PartitionedRelationQuery
 		$query = $source->getQuery();
 		$query->getSelections()->clearDefault();
 		foreach ($query->getSelections()->getAll() as $selection) {
-			$expression = $selection->getExpression();
-			if ($expression instanceof AliasedExpression) {
-				$expression = $expression->getExpression();
-			}
+			$expression = $selection->getValueExpression();
 			$this->columns[$selection->getSelectionKey()] = $expression instanceof FieldRef || $expression instanceof SourceFieldExpression
 				? $expression->getField()
 				: null;
@@ -60,9 +57,7 @@ final class PartitionedRelationQuery
 	public function first(array $orderBy): SelectQuery
 	{
 		$inner = $this->source->getQuery();
-		$inner->getSelections()->add(
-			x()->fn()->rowNumber()->over($this->partition, $orderBy)->as(self::RANK_ALIAS),
-		);
+		$inner->getSelections()->add(new SelectionItem(x()->fn()->rowNumber()->over($this->partition, $orderBy)->as(self::RANK_ALIAS)));
 		$ranked = $inner->as($this->alias);
 
 		return $this->outerQuery($ranked)->where($ranked->field(self::RANK_ALIAS)->eq(1));
@@ -91,7 +86,7 @@ final class PartitionedRelationQuery
 			$rank = x()->fn()->rowNumber();
 		}
 
-		$inner->getSelections()->add($rank->over($partition, $orderBy)->as(self::RANK_ALIAS));
+		$inner->getSelections()->add(new SelectionItem($rank->over($partition, $orderBy)->as(self::RANK_ALIAS)));
 		$ranked = $inner->as($this->alias);
 		$outer = $this->outerQuery($ranked);
 		$position = $ranked->field(self::RANK_ALIAS);
@@ -133,9 +128,7 @@ final class PartitionedRelationQuery
 		foreach ($inner->getCollection()->getPrimaryKey() as $field) {
 			$identity[] = $inner->field($field);
 		}
-		$inner->getSelections()->add(
-			x()->fn()->rowNumber()->over($identity, $orderBy)->as(self::MEMBERSHIP_RANK_ALIAS),
-		);
+		$inner->getSelections()->add(new SelectionItem(x()->fn()->rowNumber()->over($identity, $orderBy)->as(self::MEMBERSHIP_RANK_ALIAS)));
 
 		$aliases = [];
 		foreach ($orderBy as $index => $sort) {
@@ -163,7 +156,7 @@ final class PartitionedRelationQuery
 				}
 			}
 		}
-		$selections->add($expression->as($alias));
+		$selections->add(new SelectionItem($expression->as($alias)));
 
 		return $alias;
 	}
@@ -171,10 +164,11 @@ final class PartitionedRelationQuery
 	private function outerQuery(DerivedSelectQuery $ranked): SelectQuery
 	{
 		$outer = $ranked->getInnerQuery()->related($ranked);
-		$outer->getSelections()->clear();
+		$items = [];
 		foreach ($this->columns as $alias => $field) {
-			$outer->getSelections()->add((new SourceFieldExpression($ranked, $alias, $field))->as($alias));
+			$items[] = new SelectionItem((new SourceFieldExpression($ranked, $alias, $field))->as($alias));
 		}
+		$outer->getSelections()->replace(...$items);
 
 		return $outer;
 	}

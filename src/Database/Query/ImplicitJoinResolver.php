@@ -16,7 +16,6 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
-use ON\Data\Schema\RepresentationNodeInterface;
 
 /**
  * Resolves relation references used by the prepared statement on a translation copy.
@@ -63,10 +62,7 @@ final class ImplicitJoinResolver
 		$inspect = SourceMap::inspecting($observe, $nested);
 		foreach ($working->getSelections()->getAll() as $item) {
 			$item->assertSource($working);
-			$expression = $item->getExpression();
-			if ($expression instanceof RepresentationNodeInterface) {
-				throw UnsupportedQueryException::forQuery($query, "Selection '{$expression->getPath()}' requires query preparation before SQL translation.");
-			}
+			$expression = $item->getSqlExpression();
 			if ($expression instanceof StarExpression) {
 				$observe($expression->getSource());
 			} else {
@@ -139,8 +135,7 @@ final class ImplicitJoinResolver
 			$join->rebind($map);
 		}
 
-		$target->getSelections()->clear();
-		$target->getSelections()->merge($working->getSelections()->projectTo($map));
+		$target->getSelections()->rebindFrom($working->getSelections(), $map);
 		foreach ([$working->getConditionList(), $scopes] as $list) {
 			foreach ($list->rebind($map)->getItems() as $index => $item) {
 				if ($list === $scopes) {

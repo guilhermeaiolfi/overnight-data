@@ -6,17 +6,18 @@ namespace ON\Data\Query\Tag;
 
 use BackedEnum;
 use InvalidArgumentException;
+use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Relation\RelationRef;
+use ON\Data\Query\Schema\SchemaQueryBuilder;
 use ON\Data\Query\Selection\Selection;
+use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\SelectionInterface;
-use ON\Data\Schema\ValueNodeInterface;
 use ON\Database\Query\Tag\TagSet;
 
 trait SelectionTaggableTrait
@@ -88,18 +89,18 @@ trait SelectionTaggableTrait
 	 * explicitly replace the default star even when it contributes no items.
 	 *
 	 * @param list<string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|DeferredRef|SelectionInterface|Selection> $expressions
-	 * @return array{list<array{list<ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode>, TagSet, array<string, mixed>}>, list<RelationRef>, bool}
+	 * @return array{list<SelectionItem>, list<RelationRef>, bool}
 	 */
-	private function selectionBatches(array $expressions): array
+	private function selectionItems(array $expressions): array
 	{
 		[$activeTags, $activeMeta] = $this->resolveActiveSelectionContext();
-		$batches = [];
+		$items = [];
 		$bareRelations = [];
 		$explicit = false;
 		foreach ($expressions as $entry) {
 			$tags = $activeTags;
 			$meta = $activeMeta;
-			$items = [];
+			$alias = $ownTags = null;
 			if ($entry instanceof Selection) {
 				if ($entry->getSource() !== $this) {
 					throw new InvalidArgumentException('Selection wrapper belongs to a different query level.');
@@ -110,18 +111,34 @@ trait SelectionTaggableTrait
 				}
 				$meta = array_merge($meta, $entry->getMeta());
 				$alias = $entry->getAlias();
-				foreach ($entry->getItems() as $child) {
-					$this->expandSelectionItem($child, $alias, $alias === null && $ownTags === null, $items, $bareRelations, $explicit);
-				}
-			} else {
-				$this->expandSelectionItem($entry, null, true, $items, $bareRelations, $explicit);
 			}
-			if ($items !== []) {
-				$batches[] = [$items, $tags, $meta];
+
+			foreach ($entry instanceof Selection ? $entry->getItems() : [$entry] as $expression) {
+				if (is_string($expression)) {
+					$expression = $this->resolveSelectionPath($expression);
+				}
+				if ($expression instanceof RelationRef) {
+					if ($alias !== null || $ownTags !== null) {
+						throw new InvalidArgumentException('Bare relation references cannot be aliased or tagged with selection(); use a RelationSelection or SelectionInterface.');
+					}
+					if ($expression->getQuery() !== $this->getQuery()) {
+						throw RelationSelectionException::foreignQueryRelation($expression, $this->getQuery());
+					}
+					$bareRelations[] = $expression;
+
+					continue;
+				}
+
+				$explicit = true;
+				if ($expression instanceof SelectionInterface) {
+					array_push($items, ...SchemaQueryBuilder::compileSelection($this, $expression, $alias, $tags, $meta));
+				} else {
+					$items[] = SelectionItem::fromExpression($this, $expression, $alias, $tags, $meta);
+				}
 			}
 		}
 
-		return [$batches, $bareRelations, $explicit];
+		return [$items, $bareRelations, $explicit];
 	}
 
 	/**
