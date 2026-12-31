@@ -95,9 +95,10 @@ final class BehaviorCompilerTest extends TestCase
 
 		// Warm restore into a brand new service container replays ZERO hooks.
 		$warmCounter = new CompilerCounter();
-		$warmDefineField = new CompilerDefineFieldBehavior($warmCounter);
-		$warmRegistryBehavior = new CompilerRecordingRegistryBehavior($warmCounter);
+		$warmDefineField = new CompilerDefineFieldBehavior();
+		$warmRegistryBehavior = new CompilerRecordingRegistryBehavior();
 		$warmServices = (new SimpleServiceResolver())
+			->instance(CompilerCounter::class, $warmCounter)
 			->instance(CompilerDefineFieldBehavior::class, $warmDefineField)
 			->instance(CompilerRecordingRegistryBehavior::class, $warmRegistryBehavior);
 
@@ -155,19 +156,21 @@ final class BehaviorCompilerTest extends TestCase
 			{
 			}
 
-			public function define(Definitions $definitions, array $options): void
+			public static function define(Definitions $definitions, array $options, ServiceResolverInterface $services): void
 			{
-				$this->log[] = 'reg:order.define';
+				$handler = $services->resolve(self::class);
+				$handler->log[] = 'reg:order.define';
 			}
 
-			public function afterDefine(Definitions $definitions, array $options): void
+			public static function afterDefine(Definitions $definitions, array $options, ServiceResolverInterface $services): void
 			{
-				$this->log[] = 'reg:order.afterDefine:' . implode(',', array_keys($definitions->getCollections()));
+				$handler = $services->resolve(self::class);
+				$handler->log[] = 'reg:order.afterDefine:' . implode(',', array_keys($definitions->getCollections()));
 			}
 		};
 
 		$removedBeforeBuild = new class () extends RegistryBehavior {
-			public function define(Definitions $definitions, array $options): void
+			public static function define(Definitions $definitions, array $options, ServiceResolverInterface $services): void
 			{
 				throw new RuntimeException('Pre-build removed registry behavior must not run.');
 			}
@@ -179,14 +182,16 @@ final class BehaviorCompilerTest extends TestCase
 			{
 			}
 
-			public function define(Definitions $definitions, array $options): void
+			public static function define(Definitions $definitions, array $options, ServiceResolverInterface $services): void
 			{
-				$this->log[] = 'reg:midRemoved.define';
+				$handler = $services->resolve(self::class);
+				$handler->log[] = 'reg:midRemoved.define';
 			}
 
-			public function afterDefine(Definitions $definitions, array $options): void
+			public static function afterDefine(Definitions $definitions, array $options, ServiceResolverInterface $services): void
 			{
-				$this->log[] = 'reg:midRemoved.afterDefine';
+				$handler = $services->resolve(self::class);
+				$handler->log[] = 'reg:midRemoved.afterDefine';
 			}
 		};
 
@@ -196,9 +201,10 @@ final class BehaviorCompilerTest extends TestCase
 			{
 			}
 
-			public function define(Definitions $definitions, array $options): void
+			public static function define(Definitions $definitions, array $options, ServiceResolverInterface $services): void
 			{
-				$definitions->without($this->target);
+				$handler = $services->resolve(self::class);
+				$definitions->without($handler->target);
 			}
 		};
 
@@ -208,9 +214,10 @@ final class BehaviorCompilerTest extends TestCase
 			{
 			}
 
-			public function define(Definitions $definitions, array $options): void
+			public static function define(Definitions $definitions, array $options, ServiceResolverInterface $services): void
 			{
-				$this->log[] = 'reg:files.define';
+				$handler = $services->resolve(self::class);
+				$handler->log[] = 'reg:files.define';
 				$definitions->collection('files')
 					->policy(AllowAllPolicy::class)
 					->primaryKey('id')
@@ -224,9 +231,10 @@ final class BehaviorCompilerTest extends TestCase
 			{
 			}
 
-			public function define(Collection $collection, array $options): void
+			public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
 			{
-				$this->log[] = 'col:' . $collection->getName() . '.define';
+				$handler = $services->resolve(self::class);
+				$handler->log[] = 'col:' . $collection->getName() . '.define';
 				$definitions = $collection->getDefinitions();
 				if (! $definitions->hasCollection('uuid_files')) {
 					$definitions->collection('uuid_files')
@@ -236,9 +244,10 @@ final class BehaviorCompilerTest extends TestCase
 				}
 			}
 
-			public function validate(Collection $collection, array $options): void
+			public static function validate(Collection $collection, array $options, ServiceResolverInterface $services): void
 			{
-				$this->log[] = 'col:' . $collection->getName() . '.validate';
+				$handler = $services->resolve(self::class);
+				$handler->log[] = 'col:' . $collection->getName() . '.validate';
 			}
 		};
 
@@ -415,9 +424,10 @@ final class BehaviorCompilerTest extends TestCase
 			{
 			}
 
-			public function define(Collection $collection, array $options): void
+			public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
 			{
-				$this->order[] = 'A:' . ($options['tag'] ?? '');
+				$handler = $services->resolve(self::class);
+				$handler->order[] = 'A:' . ($options['tag'] ?? '');
 			}
 		};
 		$b = new class ($order) extends Behavior {
@@ -426,9 +436,10 @@ final class BehaviorCompilerTest extends TestCase
 			{
 			}
 
-			public function define(Collection $collection, array $options): void
+			public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
 			{
-				$this->order[] = 'B:' . ($options['tag'] ?? '');
+				$handler = $services->resolve(self::class);
+				$handler->order[] = 'B:' . ($options['tag'] ?? '');
 			}
 		};
 		$c = new class ($order) extends Behavior {
@@ -437,9 +448,10 @@ final class BehaviorCompilerTest extends TestCase
 			{
 			}
 
-			public function define(Collection $collection, array $options): void
+			public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
 			{
-				$this->order[] = 'C:' . ($options['tag'] ?? '');
+				$handler = $services->resolve(self::class);
+				$handler->order[] = 'C:' . ($options['tag'] ?? '');
 			}
 		};
 
@@ -513,7 +525,7 @@ final class BehaviorCompilerTest extends TestCase
 
 		// Late policy/use inside afterDefine() is rejected rather than silently dropped or leaked.
 		$lateRegistry = new class () extends RegistryBehavior {
-			public function afterDefine(Definitions $definitions, array $options): void
+			public static function afterDefine(Definitions $definitions, array $options, ServiceResolverInterface $services): void
 			{
 				$definitions->collection('late')->policy(AllowAllPolicy::class);
 			}
@@ -530,7 +542,7 @@ final class BehaviorCompilerTest extends TestCase
 	public function testLateGlobalDeclarationsAreRejectedEvenWithoutCollections(): void
 	{
 		$late = new class () extends RegistryBehavior {
-			public function afterDefine(Definitions $definitions, array $options): void
+			public static function afterDefine(Definitions $definitions, array $options, ServiceResolverInterface $services): void
 			{
 				$definitions->use(CompilerDefineFieldBehavior::class);
 			}
@@ -543,7 +555,7 @@ final class BehaviorCompilerTest extends TestCase
 	public function testBehaviorCannotChangeOptionsAfterGeneratingItsFields(): void
 	{
 		$behavior = new class () extends Behavior {
-			public function define(Collection $collection, array $options): void
+			public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
 			{
 				$collection->field($options['field'], 'string');
 				$collection->use(self::class, ['field' => 'different']);
@@ -583,9 +595,7 @@ final class BehaviorCompilerTest extends TestCase
 
 	private function createHookServices(CompilerCounter $counter): SimpleServiceResolver
 	{
-		return (new SimpleServiceResolver())
-			->instance(CompilerDefineFieldBehavior::class, new CompilerDefineFieldBehavior($counter))
-			->instance(CompilerRecordingRegistryBehavior::class, new CompilerRecordingRegistryBehavior($counter));
+		return (new SimpleServiceResolver())->instance(CompilerCounter::class, $counter);
 	}
 }
 
@@ -602,18 +612,14 @@ final class CompilerCounter
 
 final class CompilerRecordingRegistryBehavior extends RegistryBehavior
 {
-	public function __construct(private readonly CompilerCounter $counter)
+	public static function define(Definitions $definitions, array $options, ServiceResolverInterface $services): void
 	{
+		$services->resolve(CompilerCounter::class)->registryDefineCalls++;
 	}
 
-	public function define(Definitions $definitions, array $options): void
+	public static function afterDefine(Definitions $definitions, array $options, ServiceResolverInterface $services): void
 	{
-		$this->counter->registryDefineCalls++;
-	}
-
-	public function afterDefine(Definitions $definitions, array $options): void
-	{
-		$this->counter->registryAfterDefineCalls++;
+		$services->resolve(CompilerCounter::class)->registryAfterDefineCalls++;
 		$definitions->metadata('probe.summary', [
 			'afterDefineCollections' => array_keys($definitions->getCollections()),
 		]);
@@ -622,19 +628,15 @@ final class CompilerRecordingRegistryBehavior extends RegistryBehavior
 
 final class CompilerDefineFieldBehavior extends Behavior
 {
-	public function __construct(private readonly CompilerCounter $counter)
+	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
 	{
-	}
-
-	public function define(Collection $collection, array $options): void
-	{
-		$this->counter->defineCalls++;
+		$services->resolve(CompilerCounter::class)->defineCalls++;
 		$collection->field((string) $options['field'], 'string');
 	}
 
-	public function validate(Collection $collection, array $options): void
+	public static function validate(Collection $collection, array $options, ServiceResolverInterface $services): void
 	{
-		$this->counter->validateCalls++;
+		$services->resolve(CompilerCounter::class)->validateCalls++;
 	}
 }
 
@@ -644,7 +646,7 @@ final class CompilerSlugLikeBehavior extends Behavior
 	{
 	}
 
-	public function define(Collection $collection, array $options): void
+	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
 	{
 		$field = is_string($options['field'] ?? null) ? $options['field'] : 'slug';
 		$from = (array) ($options['from'] ?? 'title');
@@ -660,7 +662,7 @@ final class CompilerSlugLikeBehavior extends Behavior
 		$collection->unique($group === null ? [$field] : [$group, $field]);
 	}
 
-	public function validate(Collection $collection, array $options): void
+	public static function validate(Collection $collection, array $options, ServiceResolverInterface $services): void
 	{
 		$from = (array) ($options['from'] ?? 'title');
 		foreach ($from as $source) {
@@ -683,14 +685,16 @@ final class CompilerFactoryIdentityBehavior extends Behavior
 	{
 	}
 
-	public function define(Collection $collection, array $options): void
+	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
 	{
-		$this->observed['col.define'] = $this;
+		$handler = $services->resolve(self::class);
+		$handler->observed['col.define'] = $handler;
 	}
 
-	public function validate(Collection $collection, array $options): void
+	public static function validate(Collection $collection, array $options, ServiceResolverInterface $services): void
 	{
-		$this->observed['col.validate'] = $this;
+		$handler = $services->resolve(self::class);
+		$handler->observed['col.validate'] = $handler;
 	}
 }
 
@@ -701,13 +705,15 @@ final class CompilerFactoryIdentityRegistryBehavior extends RegistryBehavior
 	{
 	}
 
-	public function define(Definitions $definitions, array $options): void
+	public static function define(Definitions $definitions, array $options, ServiceResolverInterface $services): void
 	{
-		$this->observed['reg.define'] = $this;
+		$handler = $services->resolve(self::class);
+		$handler->observed['reg.define'] = $handler;
 	}
 
-	public function afterDefine(Definitions $definitions, array $options): void
+	public static function afterDefine(Definitions $definitions, array $options, ServiceResolverInterface $services): void
 	{
-		$this->observed['reg.afterDefine'] = $this;
+		$handler = $services->resolve(self::class);
+		$handler->observed['reg.afterDefine'] = $handler;
 	}
 }

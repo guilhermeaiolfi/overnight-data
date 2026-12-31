@@ -2,6 +2,25 @@
 
 `DefaultBehaviors` installs `FieldGenerators` for writes, including writes to generated collections. It only registers hooks on collections with a PHP generator. Declare schema-changing behaviors with `Definitions::use()` or `$collection->use()` before building the registry.
 
+## One class and one declaration
+
+Use `use()` once on a collection or on `Definitions`. A single class can declare fields, scope queries and install write hooks. For example, `TenantScoped` handles all three.
+
+```php
+$posts = $definitions->collection('posts')->primaryKey('id');
+$posts->field('id', 'int');
+$posts->use(TenantScoped::class);
+
+$registry = $definitions->build();
+$services = BuiltinBehaviors::resolver(tenants: $tenantResolver);
+$runtime = DataRuntime::fromDatabase($database, services: $services);
+$session = $runtime->forUser($user)->session($registry);
+```
+
+The declaration adds `tenant_id` when the registry builds and activates tenant filtering and write checks for sessions using that registry. The resolver supplies the constructor dependency. No additional behavior registration is needed, including when restoring a cached registry.
+
+For a custom behavior, extend `Behavior` and implement `WriteBehaviorInterface` on the same class. Put [build hooks](definition-api.md#services-and-operation-lifetimes) in static `define()` and `validate()` methods, with runtime logic in instance methods such as `scope()` and `register()`. See [ChannelBehavior and its single-declaration test](../tests/Behavior/BehaviorSetTest.php).
+
 ## Composing behaviors
 
 `BehaviorSet` is immutable. Each operation returns a new set. A package can group registrations in a `BehaviorBundleInterface`. A bundle receives the current set and returns the configuration it wants to contribute.

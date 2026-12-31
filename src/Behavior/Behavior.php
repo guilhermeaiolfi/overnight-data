@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace ON\Data\Behavior;
 
 use Closure;
+use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Definitions;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
+use ON\Data\Support\ServiceResolverInterface;
 use UnitEnum;
 
 /**
@@ -18,15 +21,26 @@ use UnitEnum;
  * Avoid storing mutable per-operation state on shared handler instances; keep state on
  * the stack or bind a transient factory in your service resolver.
  */
-abstract class Behavior extends BehaviorDefinition
+abstract class Behavior
 {
 	/**
-	 * Supply a separate definition when the handler needs runtime-only services.
-	 * @return class-string<BehaviorDefinition>
+	 * Mutate the working collection schema during {@see Definitions::build()}
+	 * before relation foreign-key generation.
+	 *
+	 * @param array<string, mixed> $options
 	 */
-	public static function getDefinitionClass(): string
+	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
 	{
-		return static::class;
+	}
+
+	/**
+	 * Validate or finalize behavior invariants on the working collection after
+	 * relation foreign-key generation has populated derived fields.
+	 *
+	 * @param array<string, mixed> $options
+	 */
+	public static function validate(Collection $collection, array $options, ServiceResolverInterface $services): void
+	{
 	}
 
 	/**

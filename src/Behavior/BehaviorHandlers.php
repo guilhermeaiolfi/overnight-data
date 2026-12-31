@@ -13,7 +13,7 @@ use ReflectionClass;
  *
  * @internal
  */
-final class BehaviorHandlers
+final class BehaviorHandlers implements ServiceResolverInterface
 {
 	/** @var array<string, object> */
 	private array $handlers = [];
@@ -24,17 +24,17 @@ final class BehaviorHandlers
 
 	/**
 	 * @template T of object
-	 * @param class-string<T> $class
+	 * @param class-string<T> $id
 	 * @return T
 	 */
-	public function get(string $class): object
+	public function resolve(string $id): object
 	{
-		$handler = $this->handlers[$class] ?? $this->services->resolve($class);
-		if (! $handler instanceof $class) {
-			throw new InvalidArgumentException(sprintf("Expected a '%s' handler, got '%s'.", $class, $handler::class));
+		$handler = $this->handlers[$id] ?? $this->services->resolve($id);
+		if (! $handler instanceof $id) {
+			throw new InvalidArgumentException(sprintf("Expected a '%s' handler, got '%s'.", $id, $handler::class));
 		}
 
-		return $this->handlers[$class] = $handler;
+		return $this->handlers[$id] = $handler;
 	}
 
 	/**

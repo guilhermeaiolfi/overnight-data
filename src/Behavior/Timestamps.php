@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace ON\Data\Behavior;
 
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Support\ServiceResolverInterface;
 
 /**
  * Maintains server-owned `created_at` and `updated_at` datetime fields on inserts and updates.
@@ -20,9 +22,10 @@ final class Timestamps extends Behavior implements WriteBehaviorInterface
 	{
 	}
 
-	public static function getDefinitionClass(): string
+	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
 	{
-		return TimestampsDefinition::class;
+		$collection->field('created_at', 'datetime');
+		$collection->field('updated_at', 'datetime');
 	}
 
 	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void

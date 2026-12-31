@@ -87,7 +87,7 @@ Source snapshots preserve the declarations. Each `build()` works on a detached c
 2. Registry behaviors run `define()` before collection behaviors. A registry hook can register another registry hook or global rule. Collection hooks may create collections and attach additional handlers. Each handler defines a given collection once. Changing its options after that point raises `LogicException`.
 3. `BuildableRelationInterface::generate(DefinitionBuildContext $context)` — runs idempotent, additive field generation until total field count stabilizes (for example, `BelongsToRelation` creates missing single-key local FK fields using the target field's type, `unsigned`, `maxLength`, `dataType`, and relation nullability). Because FK generation runs during `build()`, `->end()` is pure navigation and collections can be declared in any order.
 4. `afterGenerate(DefinitionBuildContext $context)` — subclass extension hook running after relation field generation.
-5. Behavior validation and registry post-define (`afterGenerate` phase) — runs `Behavior::validate(Collection, array)` (after relation-generated fields are present) and `RegistryBehavior::afterDefine(Definitions, array)`.
+5. Behavior validation and registry post-define (`afterGenerate` phase) — runs `Behavior::validate()` (after relation-generated fields are present) and `RegistryBehavior::afterDefine()`.
 6. Structural validation — verifies every primary key and index references existing fields, hydrates stored field definitions and verifies every field declares a type, and runs `BuildableRelationInterface::validate($context)` (checking targets, keys, FK types, and both M2M legs independently).
 7. `Registry::fromArray($payload)` — emits the sealed runtime `Registry`, followed by the read-only `afterBuild(Registry $registry)` hook.
 
@@ -95,7 +95,9 @@ The sealed registry stores plain metadata under `data.policy`, `data.behaviors` 
 
 ### Services and operation lifetimes
 
-`build()` defaults to `SimpleServiceResolver`, which can instantiate classes with no required constructor parameters. By default, a collection behavior supplies its own `define()` and `validate()` hooks. If its constructor needs runtime services, override `getDefinitionClass()` to return a separate `BehaviorDefinition` subclass. The compiler resolves that contributor once per build. Supply any build-time dependencies to `build()`. `instance()` shares a service. `factory()` supplies a fresh instance on each resolution. Use `DataRuntimeProvider` with a closure to defer database setup until the first call to `get()`.
+Declare a behavior once with `use()`. A collection behavior defines its schema with static `define(Collection $collection, array $options, ServiceResolverInterface $services)` and `validate()` methods. The registry-wide equivalents are static `define()` and `afterDefine()` on `RegistryBehavior`, with `Definitions` as the first argument. All build hooks run on the class, so the compiler can build a registry without constructing runtime handlers.
+
+For build-time dependencies, pass a resolver to `build($services)`. A hook can request a collaborator with `$services->resolve(MyService::class)`. Repeated requests for the same service share one instance during that build. The runtime resolves the behavior separately for reads and writes. `instance()` shares a service across resolutions. `factory()` supplies a fresh instance on each resolution. Use `DataRuntimeProvider` with a closure to defer database setup until the first call to `get()`.
 
 ```php
 $services = (new SimpleServiceResolver())->factory(

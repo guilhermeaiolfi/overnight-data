@@ -24,7 +24,7 @@ use ReflectionClass;
  */
 final class OperationDefinitionCompiler
 {
-	private readonly BehaviorHandlers $handlers;
+	private readonly ServiceResolverInterface $services;
 
 	/** @var array<class-string<RegistryBehavior>, array<string, mixed>> */
 	private array $registryBehaviors = [];
@@ -37,7 +37,7 @@ final class OperationDefinitionCompiler
 
 	public function __construct(ServiceResolverInterface $services)
 	{
-		$this->handlers = new BehaviorHandlers($services);
+		$this->services = new BehaviorHandlers($services);
 	}
 
 	public function beforeGenerate(DefinitionBuildContext $context): void
@@ -53,7 +53,7 @@ final class OperationDefinitionCompiler
 			}
 
 			$defined[$next] = $pending[$next];
-			$this->handlers->get($next)->define($definitions, $pending[$next]);
+			$next::define($definitions, $pending[$next], $this->services);
 		}
 
 		foreach ($pending as $class => $options) {
@@ -125,7 +125,7 @@ final class OperationDefinitionCompiler
 			$collection->metadata(DefinitionMetadata::BEHAVIORS, $behaviors);
 		}
 		foreach (array_diff_key($behaviors, $previous) as $class => $options) {
-			$this->handlers->get($class::getDefinitionClass())->define($collection, $options);
+			$class::define($collection, $options, $this->services);
 		}
 	}
 
@@ -134,12 +134,12 @@ final class OperationDefinitionCompiler
 		$this->assertDeclarationsFinal($definitions);
 		foreach ($definitions->getCollections() as $name => $collection) {
 			foreach ($this->collections[$name] as $class => $options) {
-				$this->handlers->get($class::getDefinitionClass())->validate($collection, $options);
+				$class::validate($collection, $options, $this->services);
 			}
 		}
 
 		foreach ($this->registryBehaviors as $class => $options) {
-			$this->handlers->get($class)->afterDefine($definitions, $options);
+			$class::afterDefine($definitions, $options, $this->services);
 		}
 		$this->assertDeclarationsFinal($definitions);
 	}

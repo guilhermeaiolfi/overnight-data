@@ -194,7 +194,7 @@ final class BehaviorResolver
 		$scope = $this->handlersFor($context);
 		$handlers = [];
 		foreach ($this->registryRegistrations($registry) as $class => $options) {
-			$handlers[] = [$scope->get($class), $options];
+			$handlers[] = [$scope->resolve($class), $options];
 		}
 
 		return $handlers;
@@ -209,7 +209,7 @@ final class BehaviorResolver
 		$handlers = [];
 		foreach ($this->collectionRegistrations($collection) as $class => $options) {
 			if (is_a($class, Behavior::class, true)) {
-				$handlers[] = [$scope->get($class), $options];
+				$handlers[] = [$scope->resolve($class), $options];
 			}
 		}
 
@@ -232,13 +232,13 @@ final class BehaviorResolver
 			$registrations = $this->registryRegistrations($owner->getRegistry()) + $this->collectionRegistrations($owner);
 			foreach ($registrations as $class => $options) {
 				if (is_a($class, WriteBehaviorInterface::class, true)) {
-					$handlers->get($class)->register($hooks, $owner, $options, $user, $runtime());
+					$handlers->resolve($class)->register($hooks, $owner, $options, $user, $runtime());
 				}
 			}
 		});
 		foreach ($this->activeRegistrations($this->runtime->getRegistrations()) as $class => $options) {
 			if (is_a($class, FlushBehaviorInterface::class, true)) {
-				$handlers->get($class)->registerFlush($hooks, $options, $user);
+				$handlers->resolve($class)->registerFlush($hooks, $options, $user);
 			}
 		}
 

@@ -25,6 +25,7 @@ use ON\Data\Query\Expression\RecordLiteral;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Record\ValueRef as PlanningValueRef;
+use ON\Data\Support\ServiceResolverInterface;
 use RuntimeException;
 
 /**
@@ -39,7 +40,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 {
 	private const int LENGTH = 191;
 
-	public function define(Collection $collection, array $options): void
+	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
 	{
 		self::assertCapabilities();
 		[$field, , $group] = self::parseOptions($options);
@@ -48,7 +49,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 		$collection->unique($group === null ? [$field] : [$group, $field]);
 	}
 
-	public function validate(Collection $collection, array $options): void
+	public static function validate(Collection $collection, array $options, ServiceResolverInterface $services): void
 	{
 		[, $from, $group] = self::parseOptions($options);
 

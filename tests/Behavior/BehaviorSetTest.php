@@ -6,6 +6,7 @@ namespace Tests\ON\Data\Behavior;
 
 use InvalidArgumentException;
 use LogicException;
+use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BehaviorBundleInterface;
 use ON\Data\Behavior\BehaviorSet;
 use ON\Data\Behavior\BuiltinBehaviors;
@@ -18,6 +19,7 @@ use ON\Data\Behavior\TenantScoped;
 use ON\Data\Behavior\Timestamps;
 use ON\Data\Behavior\WriteBehaviorInterface;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\GenerationContext;
@@ -28,6 +30,10 @@ use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\Policy\AllowAllPolicy;
+use ON\Data\Query\FieldSourceInterface;
+use ON\Data\Query\Scope\Scope;
+use ON\Data\Query\Scope\ScopeContext;
+use ON\Data\Support\ServiceResolverInterface;
 use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
 use PDO;
@@ -38,6 +44,36 @@ use RuntimeException;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class BehaviorSetTest extends TestCase
 {
+	public function testOneDeclarationBuildsTheSchemaAndActivatesReadsAndWrites(): void
+	{
+		$definitions = new Definitions();
+		$posts = $definitions->collection('posts')->primaryKey('id');
+		$posts->field('id', 'int');
+		$posts->use(ChannelBehavior::class, ['field' => 'channel']);
+
+		$created = 0;
+		$services = new SimpleServiceResolver([
+			ChannelBehavior::class => static function () use (&$created): ChannelBehavior {
+				$created++;
+
+				return new ChannelBehavior('public');
+			},
+		]);
+		$registry = Registry::fromArray($definitions->build($services)->toArray());
+		$collection = $registry->getCollection('posts');
+		self::assertTrue($collection->hasField('channel'));
+		self::assertSame(0, $created);
+
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, channel TEXT NOT NULL)');
+		$db->sql("INSERT INTO posts VALUES (1, 'private')");
+		$session = DataRuntime::fromDatabase($db, services: $services)->session($registry);
+		$session->create(['id' => 2], $collection);
+		self::assertTrue($session->flush());
+		self::assertSame(['channel' => 'public'], $db->fetchOne('SELECT channel FROM posts WHERE id = 2'));
+		self::assertSame([2], array_column($session->query($collection)->fetchAll(), 'id'));
+	}
+
 	public function testNestedBundlesReplaceInPlaceAndInstallOncePerSession(): void
 	{
 		$db = Database::sqliteMemory();
@@ -216,6 +252,30 @@ final class AppendLabel implements WriteBehaviorInterface
 	{
 		$hooks->on(CommandHook::Enrich, static function (Command $command): void {
 			$command->values->set('label', $command->values->get('label') . '!');
+		});
+	}
+}
+
+final class ChannelBehavior extends Behavior implements WriteBehaviorInterface
+{
+	public function __construct(private readonly string $channel)
+	{
+	}
+
+	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
+	{
+		$collection->field($options['field'], 'string');
+	}
+
+	public function scope(mixed $user, ScopeContext $scope, array $options): Scope
+	{
+		return new Scope('channel', fn (FieldSourceInterface $row) => $row->field($options['field'])->eq($this->channel), required: true);
+	}
+
+	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	{
+		$hooks->on(CommandHook::Enrich, function (Command $command) use ($options): void {
+			$command->values->set($options['field'], $this->channel);
 		});
 	}
 }

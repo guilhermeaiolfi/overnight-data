@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Behavior;
 
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\Operation\Action;
@@ -24,6 +25,7 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use ON\Data\Support\ServiceResolverInterface;
 use UnitEnum;
 use WeakMap;
 
@@ -71,7 +73,7 @@ final class SoftDeletes extends Behavior implements WriteBehaviorInterface
 
 	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
-		$field = SoftDeletesDefinition::getField($options);
+		$field = self::getField($options);
 		$gateway = $runtime->getGateway();
 		$deletions = new WeakMap();
 		$hooks->on(PlanHook::Plan, function (ChangeSet $change, Planning $planning) use ($field, $user, $gateway, $deletions): void {
@@ -120,14 +122,19 @@ final class SoftDeletes extends Behavior implements WriteBehaviorInterface
 		};
 	}
 
-	public static function getDefinitionClass(): string
+	private static function getField(array $options): string
 	{
-		return SoftDeletesDefinition::class;
+		return $options['field'] ?? 'deleted_at';
+	}
+
+	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
+	{
+		$collection->field(self::getField($options), 'datetime')->nullable(true);
 	}
 
 	public function scope(mixed $user, ScopeContext $scope, array $options): Scope
 	{
-		return new Scope('live', static fn (FieldSourceInterface $row) => x()->isNull($row->field(SoftDeletesDefinition::getField($options))), required: true);
+		return new Scope('live', static fn (FieldSourceInterface $row) => x()->isNull($row->field(self::getField($options))), required: true);
 	}
 
 	public function operationScope(OperationContext $context, ScopeContext $scope, array $options): Scope
@@ -138,7 +145,7 @@ final class SoftDeletes extends Behavior implements WriteBehaviorInterface
 		if ($context->permission instanceof SoftDeletePermission
 			|| ($context->checkingWriteResult && $context->permission === Action::Delete)
 		) {
-			return new Scope('trashed', static fn (FieldSourceInterface $row) => x()->isNotNull($row->field(SoftDeletesDefinition::getField($options))), required: true);
+			return new Scope('trashed', static fn (FieldSourceInterface $row) => x()->isNotNull($row->field(self::getField($options))), required: true);
 		}
 
 		return $this->scope($context->user, $scope, $options);

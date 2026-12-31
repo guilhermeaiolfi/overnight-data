@@ -46,6 +46,7 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
+use ON\Data\Support\ServiceResolverInterface;
 use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
 use PDO;
@@ -1064,9 +1065,10 @@ final class BuiltinPreviewBehavior extends Behavior
 
 	public ?OperationContext $context = null;
 
-	public function define(Collection $collection, array $options): void
+	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
 	{
-		$this->calls++;
+		$handler = $services->resolve(self::class);
+		$handler->calls++;
 	}
 
 	public function operationFor(UnitEnum $permission, array $options): ?Action
