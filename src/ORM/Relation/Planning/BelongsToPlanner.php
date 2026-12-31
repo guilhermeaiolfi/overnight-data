@@ -9,7 +9,7 @@ use function array_keys;
 use function count;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\ORM\Planning\Attempt;
+use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
 use function ON\Data\ORM\Relation\foreignKeyFieldMap;
@@ -23,14 +23,13 @@ use function sprintf;
 
 final readonly class BelongsToPlanner implements RelationPlannerInterface
 {
-	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $recordStore, Attempt $attempt): void
+	public function plan(RelationInterface $relation, RelationMutation $mutation, Planning $planning): void
 	{
 		if (! $relation instanceof BelongsToRelation) {
 			throw new RuntimeException('BelongsToPlanner requires BelongsToRelation.');
 		}
 
 		$fk = foreignKeyFieldMap($relation, onOwner: true);
-		$realized = $mutation->contribution($relation);
 
 		if ($mutation->action === 'replace') {
 			if ($mutation->targets === []) {
@@ -53,15 +52,15 @@ final readonly class BelongsToPlanner implements RelationPlannerInterface
 						$cs->where(FieldRef::forCollection($child->collection, $field)->eq($child->get($field)), 'relation.guard');
 					}
 				}
-				$cmd = Command::fromChangeSet($cs)->realizes($realized);
-				$attempt->addCommand($cmd);
+				$cmd = Command::fromChangeSet($cs);
+				$planning->addCommand($cmd);
 
 				return;
 			}
 			if (count($mutation->targets) > 1) {
 				throw new RuntimeException("BelongsTo relation '{$relation->getName()}' accepts at most one target.");
 			}
-			planForeignKey('link', $fk, $mutation->targets[0], $mutation->owner, $attempt, realized: $realized);
+			planForeignKey('link', $fk, $mutation->targets[0], $mutation->owner, $planning);
 
 			return;
 		}
@@ -80,9 +79,8 @@ final readonly class BelongsToPlanner implements RelationPlannerInterface
 			$fk,
 			$parent,
 			$mutation->owner,
-			$attempt,
+			$planning,
 			ownerRelation: $mutation->action === 'unlink' ? $relation->getName() : null,
-			realized: $realized,
 			unlinkOwner: $mutation->owner,
 			unlinkTarget: $parent,
 		);

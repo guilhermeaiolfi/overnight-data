@@ -160,7 +160,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 			// Execution order can differ from enrichment order. An individual DELETE
 			// already targets one exact key, including keys generated in this flush.
 			if ($command->kind === ChangeOperation::Delete && ($record = $command->getRecord()) !== null) {
-				$prepared[$command] = $before->provisionalKey($record)?->getValues() ?? [];
+				$prepared[$command] = $before->getResult($record)->getKey()?->getValues() ?? [];
 			}
 
 			$tenant = $runtime->getGateway()->to(

@@ -198,7 +198,7 @@ final class GeneratedIdentityTest extends TestCase
 		$database->sql("INSERT INTO notes VALUES (42, 'draft', 17)");
 		[$session, $notes] = $this->fixture($database, generatedStamp: true, uniqueTitle: true);
 		$session->on(CommandHook::Enrich, static function (Command $command): void {
-			$command->ignoreIfExists();
+			$command->recoverOn('title');
 		});
 		$outcome = null;
 		$session->on(ReportHook::Committed, static function (array $outcomes) use (&$outcome): void {
@@ -312,6 +312,107 @@ final class GeneratedIdentityTest extends TestCase
 		} catch (AccessDeniedException) {
 			self::assertFalse($intent->hasKey());
 			self::assertSame([], $database->fetchAll('SELECT * FROM notes'));
+		}
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testDependentWritesUseTheActualCompositeKeyAfterRollbackAndRetry(bool $recover): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE parents (tenant INTEGER, row_no INTEGER DEFAULT 17, code TEXT UNIQUE, label TEXT, PRIMARY KEY (tenant, row_no))');
+		$db->sql('CREATE TABLE copies (id INTEGER PRIMARY KEY, tenant INTEGER, parent INTEGER, label TEXT)');
+		$definitions = new Definitions();
+		$parent = $definitions->collection('parents')->primaryKey('tenant', 'number');
+		$parent->field('tenant', 'int');
+		$parent->field('number', 'int')->column('row_no');
+		$parent->field('code', 'string');
+		$parent->index('code', unique: true);
+		$parent->field('label', 'string');
+		$copy = $definitions->collection('copies')->primaryKey('id');
+		$copy->field('id', 'int');
+		$copy->field('tenant', 'int');
+		$copy->field('parent', 'int');
+		$copy->field('label', 'string');
+		$registry = $definitions->build();
+		$parents = $registry->getCollection('parents');
+		$session = new Session($db, $registry);
+		$session->forCollection($parents)->on(CommandHook::Enrich, static fn (Command $command) => $command->recoverOn('code'));
+		$committed = [];
+		$session->on(ReportHook::Committed, static function (array $outcomes) use (&$committed): void {
+			$committed = $outcomes;
+		});
+		$input = ['tenant' => 1, 'code' => 'abc', 'label' => 'new'];
+		if ($recover) {
+			$db->sql("INSERT INTO parents VALUES (2, 42, 'abc', 'stored')");
+			$input['number'] = 99;
+		}
+		$intent = $session->create($input, $parents);
+		$pending = $intent->getInternalRecord();
+		$session->create([
+			'id' => 1,
+			'tenant' => $intent->ref('tenant'),
+			'parent' => $intent->ref('number'),
+			'label' => $intent->ref('label'),
+		], $registry->getCollection('copies'));
+
+		self::assertNull($intent->getKey());
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertNull($intent->getKey());
+		self::assertSame([], $db->fetchAll('SELECT * FROM copies'));
+		self::assertSame([], $session->recordStore->query($parents)->getAll());
+		self::assertTrue($session->flush());
+		$key = $recover ? ['tenant' => 2, 'number' => 42] : ['tenant' => 1, 'number' => 17];
+		self::assertSame($recover, $committed[0]->wasRecovered());
+		self::assertSame(! $recover, $committed[0]->wasInserted());
+		self::assertSame($key, $committed[0]->getKey()->getValues());
+		self::assertSame($key, $intent->getKey()->getValues());
+		self::assertNull($pending->getKey());
+		self::assertSame($intent->getInternalRecord(), $session->recordStore->find($parents->getKey($key)));
+		self::assertSame([['tenant' => $key['tenant'], 'parent' => $key['number'], 'label' => $recover ? 'stored' : 'new']], $db->fetchAll('SELECT tenant, parent, label FROM copies'));
+		self::assertTrue($session->flush());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	#[TestWith(['other', 'No matching row'])]
+	#[TestWith(['second', 'Ambiguous INSERT conflict'])]
+	public function testUnrelatedOrAmbiguousConflictsNeverPublishAResult(string $title, string $message): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE notes (note_key INTEGER PRIMARY KEY, title TEXT UNIQUE)');
+		$db->sql("INSERT INTO notes VALUES (1, 'first'), (2, 'second')");
+		[$session, $notes] = $this->fixture($db, uniqueTitle: true);
+		$session->on(CommandHook::Enrich, static fn (Command $command) => $command->recoverOn('title'));
+		$intent = $session->create(['noteId' => 1, 'title' => $title], $notes);
+
+		try {
+			$session->flush();
+			self::fail('The conflict must fail.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString($message, $error->getMessage());
+		}
+		self::assertNull($intent->getKey());
+		self::assertTrue($session->recordStore->query($notes)->isEmpty());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testRecoveryChecksTheStoredRowAgainstTheWriteScope(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE notes (note_key INTEGER PRIMARY KEY, title TEXT UNIQUE, db_stamp INTEGER)');
+		$db->sql("INSERT INTO notes VALUES (42, 'draft', 17)");
+		$scope = new Scope('drafts', static fn (FieldSourceInterface $source) => $source->field('stamp')->eq(99), required: true);
+		[$session, $notes] = $this->fixture($db, generatedStamp: true, uniqueTitle: true, scope: $scope);
+		$session->on(CommandHook::Enrich, static fn (Command $command) => $command->recoverOn('title'));
+		$intent = $session->create(['noteId' => 7, 'title' => 'draft'], $notes);
+
+		try {
+			$session->flush();
+			self::fail('The existing row is outside the write scope.');
+		} catch (AccessDeniedException) {
+			self::assertNull($intent->getKey());
+			self::assertTrue($session->recordStore->query($notes)->isEmpty());
 		}
 	}
 

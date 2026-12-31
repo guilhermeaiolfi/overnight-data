@@ -2,56 +2,115 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\ORM\Execution;
+namespace ON\Data\ORM\Planning;
 
 use function array_key_last;
 use function in_array;
 use function ksort;
 use LogicException;
-use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\RelationReplace;
+use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
 use ON\Database\Query\Expression\LiteralExpr;
 use ON\Database\Query\Expression\ValueExpressionInterface;
 use ON\Database\Query\ExprRewriter;
 use RuntimeException;
 use function spl_object_id;
-use WeakMap;
 
-/** @internal Orders pending commands by explicit dependencies and provisional value references. */
-final class CommandOrderer
+/** The dependency graph of one flush. Each insert is the producer of its pending target. */
+final class Plan
 {
-	/**
-	 * Topological sort by Command::after() and ValueRefs (in values and conditions).
-	 *
-	 * @param list<Command> $commands
-	 * @param WeakMap<Command, true> $executed
-	 * @return list<Command>
-	 */
-	public static function sort(array $commands, WeakMap $executed): array
+	/** @var list<Command> */
+	private array $commands = [];
+	/** @var array<array-key, Command> */
+	private array $producers = [];
+	/** @var array<array-key, Command> */
+	private array $primary = [];
+	private int $cursor = 0;
+
+	public function add(Command $command, ?int $replace = null): void
 	{
-		/** @var array<array-key, Command> $producers */
-		$producers = [];
-		foreach ($commands as $cmd) {
-			if ($cmd->kind === ChangeOperation::Create && $cmd->getRecord() !== null) {
-				$producers[$cmd->getRecord()->getIdentity()] = $cmd;
+		if ($replace !== null) {
+			$old = $this->commands[$replace];
+			if ($old->isFrozen()) {
+				throw new LogicException('Cannot replace an already frozen Command.');
+			}
+			$id = $old->getRecord()?->getIdentity();
+			if ($id !== null) {
+				if (($this->producers[$id] ?? null) === $old) {
+					unset($this->producers[$id]);
+				}
+				if (($this->primary[$id] ?? null) === $old) {
+					unset($this->primary[$id]);
+				}
 			}
 		}
 
+		$this->commands[$replace ?? count($this->commands)] = $command;
+		$record = $command->getRecord();
+		if ($record === null) {
+			return;
+		}
+		$id = $record->getIdentity();
+		if ($command->kind === ChangeOperation::Create) {
+			if (isset($this->producers[$id])) {
+				throw new LogicException('A pending insert must have a single producing command.');
+			}
+			$this->producers[$id] = $command;
+		}
+		if ($replace !== null || ! isset($this->primary[$id]) || $this->primary[$id]->isFrozen()) {
+			$this->primary[$id] = $command;
+		}
+	}
+
+	public function getPrimary(Record $record): ?Command
+	{
+		return $this->primary[$record->getIdentity()] ?? null;
+	}
+
+	public function getProducer(Record $record): ?Command
+	{
+		return $this->producers[$record->getIdentity()] ?? null;
+	}
+
+	/** @return list<Command> */
+	public function getCommands(): array
+	{
+		return $this->commands;
+	}
+
+	/** @return list<Command> */
+	public function getPending(): array
+	{
+		return array_slice($this->commands, $this->cursor);
+	}
+
+	/**
+	 * Order the enriched round by explicit dependencies, targets and field references.
+	 * @param array<int, Outcome> $executed Outcomes indexed by command identity.
+	 * @return list<Command>
+	 */
+	public function order(array $executed): array
+	{
+		$commands = $this->getPending();
 		/** @var array<int, list<Command>> $deps */
 		$deps = [];
 		foreach ($commands as $cmd) {
+			if (! $cmd->isFrozen()) {
+				throw new LogicException('A dependency plan requires frozen commands.');
+			}
 			$cmdDeps = $cmd->getDependencies();
 			$cmdRecord = $cmd->getRecord();
 			if ($cmdRecord !== null && $cmd->kind !== ChangeOperation::Create) {
-				$producer = $producers[$cmdRecord->getIdentity()] ?? null;
+				$producer = $this->getProducer($cmdRecord);
 				if ($producer !== null && $producer !== $cmd && ! in_array($producer, $cmdDeps, true)) {
 					$cmdDeps[] = $producer;
 				}
 			}
 			foreach (self::extractValueRefs($cmd) as $ref) {
-				$producer = $producers[$ref->record->getIdentity()] ?? null;
+				$producer = $this->getProducer($ref->record);
 				if ($producer !== null && $producer !== $cmd && ! in_array($producer, $cmdDeps, true)) {
 					$cmdDeps[] = $producer;
 				}
@@ -66,7 +125,7 @@ final class CommandOrderer
 
 		$visit = static function (Command $cmd) use (&$visit, &$ordered, &$state, &$completedGroups, $deps, $groups, $priorGroups, $executed): void {
 			$id = spl_object_id($cmd);
-			if (isset($executed[$cmd]) || ($state[$id] ?? 0) === 2) {
+			if (isset($executed[$id]) || ($state[$id] ?? 0) === 2) {
 				return;
 			}
 			if (! isset($deps[$id])) {
@@ -93,6 +152,8 @@ final class CommandOrderer
 		foreach ($commands as $cmd) {
 			$visit($cmd);
 		}
+
+		$this->cursor = count($this->commands);
 
 		return $ordered;
 	}

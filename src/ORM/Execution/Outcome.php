@@ -76,6 +76,22 @@ final readonly class Outcome
 			: null;
 	}
 
+	/** Actual INSERT identity for explicit, generated and recovered keys. */
+	public function getKey(): ?Key
+	{
+		return $this->insertResult?->getKey();
+	}
+
+	public function wasInserted(): bool
+	{
+		return $this->insertResult !== null && $this->affectedRows > 0;
+	}
+
+	public function wasRecovered(): bool
+	{
+		return $this->insertResult !== null && $this->affectedRows === 0;
+	}
+
 	/** @return list<array<string, mixed>> */
 	public function getRows(): array
 	{

@@ -223,7 +223,7 @@ final readonly class SessionAccess
 
 	private function recordIdentity(Record $row, ?Attempt $attempt): ?array
 	{
-		return $row->getKey()?->getValues() ?? $attempt?->provisionalKey($row)?->getValues();
+		return ($attempt?->getResult($row) ?? $row)->getKey()?->getValues();
 	}
 
 	private function verifyEndpoint(Record $row, ScopeContext $scope, ?array $identity = null): void
@@ -320,7 +320,7 @@ final readonly class SessionAccess
 		array $values,
 	): array {
 		$realized = array_filter($cmd->getRealizedItems(), static fn ($item) => ! $item instanceof ChangeSet);
-		if ($cmd->ignoresIfExists() || count($creation->origins) !== count($realized)) {
+		if ($cmd->getRecoveryFields() !== [] || count($creation->origins) !== count($realized)) {
 			$this->deny();
 		}
 		$scopes = [];

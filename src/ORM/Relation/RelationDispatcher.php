@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Relation;
 
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
@@ -60,6 +61,6 @@ final class RelationDispatcher
 				$relation::class,
 			));
 
-		$planner->plan($relation, $mutation, $recordStore, $attempt);
+		Planning::relation($planner, $relation, $mutation, $recordStore, $attempt);
 	}
 }

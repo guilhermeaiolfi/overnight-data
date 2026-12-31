@@ -9,7 +9,6 @@ use ON\Data\ORM\Write\ChangeSet;
 final class AfterExecution
 {
 	use HookScope;
-	use ProvisionalValues;
 
 	public function schedule(ChangeSet $change): void
 	{

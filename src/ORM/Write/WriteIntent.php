@@ -214,9 +214,19 @@ final class WriteIntent
 		return ! $this->invalidated && $this->record !== null && $this->record->hasKey();
 	}
 
-	public function getKey(): Key
+	public function getKey(): ?Key
 	{
 		return $this->getInternalRecord()->getKey();
+	}
+
+	/** Reference a logical field before its INSERT result is known. */
+	public function ref(string $field): ValueRef
+	{
+		if (! $this->collection->hasField($field)) {
+			throw new InvalidArgumentException("Unknown field '{$this->collection->getName()}.{$field}'.");
+		}
+
+		return $this->getInternalRecord()->ref($field);
 	}
 
 	/** @internal */

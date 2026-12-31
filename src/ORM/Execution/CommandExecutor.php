@@ -76,12 +76,13 @@ final class CommandExecutor
 	): Outcome {
 		$col = $cmd->getCollection();
 		$record = $cmd->getRecord();
+		$record = $record === null ? null : $this->attempt->getResult($record);
 		$authorizedFields = [];
 		$scope = null;
 		$creation = $this->attempt->nestedCreationFor($cmd);
 		if ($this->access !== null && $creation === null) {
 			$authorizedFields = $this->resolveValues($cmd->getAuthorizedValues());
-			$identity = $record !== null ? $this->publication->getResolvedIdentity($record) : null;
+			$identity = $record?->getKey()?->getValues();
 			$scope = $this->access->forCommand($cmd, $authorizedFields, $identity);
 		}
 
@@ -93,7 +94,7 @@ final class CommandExecutor
 		if ($cmd->kind !== ChangeOperation::Create) {
 			$conditions = new ConditionList();
 			if ($record !== null) {
-				$identityKey = $this->publication->resolveKey($record);
+				$identityKey = $record->getKey() ?? throw new RuntimeException("Record '{$col->getName()}' lacks primary key.");
 				if ($cmd->kind === ChangeOperation::Update
 					&& ($cmd->logicalOperation === ChangeOperation::Update || ($scope !== null && $scope->activeForRoot($col) !== []))
 				) {
@@ -177,12 +178,15 @@ final class CommandExecutor
 				$expected[] = $column;
 			}
 		}
+		// A composite key may contain a database default without a configured generator.
+		foreach ($pkCols as $field) {
+			if (! isset($resolved[$field]) && ! in_array($field, $expected, true)) {
+				$expected[] = $field;
+			}
+		}
 		$autoIncrement = false;
 		$sequence = null;
 		if ($missingPk !== null) {
-			if (! in_array($missingPk, $expected, true)) {
-				$expected[] = $missingPk;
-			}
 			$field = $col->getPrimaryKeyFields()[0];
 			$generated = $field->isGeneratedWhen(When::INSERT);
 			$sequence = $generated ? $field->getGeneratorSequence() : null;
@@ -198,8 +202,8 @@ final class CommandExecutor
 		$expected = $this->storage->columns($col, $expected);
 		$missingPk = $missingPk === null ? null : StorageValues::column($col, $missingPk);
 		$storedValues = $this->storage->encode($col, $resolved);
-		$match = $this->storage->columns($col, $cmd->getConflictFields() ?? []);
-		$ignore = $cmd->ignoresIfExists();
+		$match = $this->storage->columns($col, $cmd->getRecoveryFields());
+		$ignore = $match !== [];
 		$fetched = null;
 		if ($match !== [] && ! $this->database->dialect()->supportsOnConflictDoNothing()) {
 			$fetched = $this->publication->findExistingByUniqueKey($col, $storedValues, $match);
@@ -219,19 +223,11 @@ final class CommandExecutor
 		$affected = $writeResult?->affectedRows ?? 0;
 		$returnedRow = $writeResult?->firstRow() ?? [];
 		if ($affected === 0 && $match !== []) {
-			// An unrelated unique conflict cannot establish the requested membership.
 			$fetched ??= $this->publication->findExistingByUniqueKey($col, $storedValues, $match)
 				?? throw new RuntimeException("No matching row for ignored INSERT on '{$col->getName()}'.");
-			$returnedRow = in_array('*', $returning, true) ? $fetched
-				: array_intersect_key($fetched, $storedValues + array_fill_keys($returning, true));
-		} elseif ($missingPk !== null && ! isset($returnedRow[$missingPk])) {
-			if ($affected > 0 && $writeResult->generatedId !== null) {
-				$returnedRow[$missingPk] = $writeResult->generatedId;
-			} elseif ($affected === 0) {
-				// An ignored INSERT returns no row. Recover the existing identity through a declared key.
-				$fetched = $this->publication->findExistingByUniqueKey($col, array_replace($storedValues, $returnedRow));
-				$returnedRow = array_replace($returnedRow, $fetched ?? []);
-			}
+			$returnedRow = $fetched;
+		} elseif ($missingPk !== null && ! isset($returnedRow[$missingPk]) && $writeResult?->generatedId !== null) {
+			$returnedRow[$missingPk] = $writeResult->generatedId;
 		}
 
 		if ($affected > 0 && array_diff($expected, array_keys($returnedRow)) !== []) {
@@ -239,10 +235,14 @@ final class CommandExecutor
 		}
 
 		if ($scope !== null) {
-			$access?->verifyRows($col, $scope, [array_replace($storedValues, $returnedRow)]);
+			$access?->verifyRows($col, $scope, [$fetched ?? array_replace($storedValues, $returnedRow)]);
 		}
 
-		$resolved = array_replace($resolved, $this->storage->decode($col, $returnedRow));
+		$row = $this->storage->decode($col, $returnedRow);
+		$resolved = $fetched === null ? array_replace($resolved, $row) : $row;
+		if ($fetched !== null) {
+			$this->assertAgreements($col, $resolved, $cmd->getAgreements());
+		}
 		if ($nested !== null && $access !== null) {
 			$identity = array_intersect_key($resolved, array_fill_keys($pkCols, true));
 			if ($affected !== 1 || $pkCols === [] || count($identity) !== count($pkCols) || in_array(null, $identity, true)) {
@@ -266,19 +266,19 @@ final class CommandExecutor
 			$generatedKey = $col->getKey($pkVal);
 		}
 
-		if ($fetched !== null && $cmd->ignoresIfExists()) {
-			$this->publication->stageExisting($record, $resolved);
-		} else {
-			$this->publication->stageInsert($record, $resolved);
-		}
-
 		$outcome = new Outcome(
 			$cmd,
 			affectedRows: $affected,
-			matchedRows: $cmd->ignoresIfExists() ? 1 : $affected,
+			matchedRows: $fetched !== null ? 1 : $affected,
 			generatedKey: $generatedKey,
 			rows: [$resolved],
 		);
+		if ($outcome->insertResult !== null) {
+			if ($col->hasPrimaryKey() && $outcome->getKey() === null) {
+				throw new RuntimeException("INSERT on '{$col->getName()}' did not produce a complete primary key.");
+			}
+			$this->publication->stageInsert($outcome);
+		}
 		$this->attempt->recordOutcome($outcome);
 
 		return $outcome;
