@@ -69,7 +69,7 @@ final class LoadRuntime
 	 * Run the separate branch from the known left tuple. The owner here is
 	 * only a correlation source, never a confirmed row.
 	 * @param list<scalar> $values
-	 * @return array{members: list<Record>, coverage: RelationCoverage, records: iterable<Record>}
+	 * @return array{members: list<Record>, coverage: RelationCoverage, records: iterable<Record>, steps: list<array{step: int, owner: Record, members: list<Record>, coverage: RelationCoverage}>}
 	 */
 	public static function loadByKey(
 		RelationRef $ref,
@@ -112,6 +112,7 @@ final class LoadRuntime
 				'members' => $branch->getResult()->getRecords(),
 				'coverage' => $branch->getCoverage($owner),
 				'records' => $records,
+				'steps' => $branch->getStepObservations($owner),
 			];
 		} finally {
 			$runtime->clearInputs();
@@ -210,12 +211,8 @@ final class LoadRuntime
 	 */
 	private function streamBranch(?array $rawRows, ?array &$roots): iterable
 	{
-		$builder = new RepresentationBuilder($this->rootQuery->getGateway());
-
 		try {
-			yield from $roots === null
-				? $builder->projectBranch($this->rootBranch, $rawRows)
-				: $builder->buildBranch($this->rootBranch, $rawRows, $roots);
+			yield from (new RepresentationBuilder($this->rootQuery->getGateway()))->processRoot($this->rootBranch, $rawRows, $roots);
 		} finally {
 			$this->rootBranch->releaseSelections();
 		}

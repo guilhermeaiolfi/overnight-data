@@ -15,6 +15,7 @@ final readonly class RelationBinding
 	/**
 	 * @param list<Record> $members
 	 * @param list<RecordRepresentation> $children
+	 * @param list<array{step: int, owner: Record, members: list<Record>, coverage: RelationCoverage}> $steps
 	 */
 	public function __construct(
 		private bool $many,
@@ -22,6 +23,7 @@ final readonly class RelationBinding
 		private RelationCoverage $coverage = RelationCoverage::Unknown,
 		private array $context = [],
 		private array $children = [],
+		private array $steps = [],
 	) {
 	}
 
@@ -73,6 +75,12 @@ final readonly class RelationBinding
 		return $this->children[$index] ?? null;
 	}
 
+	/** @return list<array{step: int, owner: Record, members: list<Record>, coverage: RelationCoverage}> */
+	public function getSteps(): array
+	{
+		return $this->steps;
+	}
+
 	/** @return Record|list<Record>|null */
 	public function getValue(): Record|array|null
 	{
@@ -85,6 +93,7 @@ final readonly class RelationBinding
 			&& $this->coverage === $other->coverage
 			&& $this->members === $other->members
 			&& $this->children === $other->children
+			&& $this->steps === $other->steps
 			&& $this->context === $other->context;
 	}
 }

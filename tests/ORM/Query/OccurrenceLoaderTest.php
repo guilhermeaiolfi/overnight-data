@@ -14,7 +14,9 @@ use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
+use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -103,6 +105,38 @@ final class OccurrenceLoaderTest extends TestCase
 		self::assertSame(RelationCoverage::Full, $posts->fetchRelationByKey('tags', [1])['coverage']);
 		self::assertSame(RelationCoverage::Partial, $posts->fetchRelationByKey('tags', [2])['coverage']);
 		self::assertSame(RelationCoverage::Full, $posts->fetchRelationByKey('tags', [3])['coverage']);
+	}
+
+	public function testConfirmedLinkSurvivesAnAbsentDestination(): void
+	{
+		[$posts, $session] = $this->fixture('missingTag');
+		$links = $posts->getCollection()->getRegistry()->getCollection('links');
+		$posts->tags->select('position', 'name')->separate();
+		[$first] = $posts->to(stdClass::class)->writable($session)->fetchAll();
+		self::assertSame([], $first->tags);
+		$slice = $session->recordStore->query(new RecordSlice($links, ['postId'], [1]));
+		self::assertSame(RelationCoverage::Full, $slice->getCoverage());
+		$ids = array_map(static fn (Record $record): mixed => $record->get('id'), $slice->getAll());
+		sort($ids);
+		self::assertSame([11, 12], $ids);
+
+		[$posts, $session] = $this->fixture('missingTag');
+		$links = $posts->getCollection()->getRegistry()->getCollection('links');
+		$session->loadRelation($posts->getCollection()->getRelation('tags'), [1]);
+		$loadedSlice = $session->recordStore->query(new RecordSlice($links, ['postId'], [1]));
+		self::assertSame(RelationCoverage::Full, $loadedSlice->getCoverage());
+		$loadedIds = array_map(static fn (Record $record): mixed => $record->get('id'), $loadedSlice->getAll());
+		sort($loadedIds);
+		self::assertSame([11, 12], $loadedIds);
+
+		$posts->tags->select('position', 'name')->separate();
+		[$first] = $posts->to(stdClass::class)->writable($session)->fetchAll();
+		self::assertSame([], $first->tags);
+		$afterSlice = $session->recordStore->query(new RecordSlice($links, ['postId'], [1]));
+		self::assertSame(RelationCoverage::Full, $afterSlice->getCoverage());
+		$afterIds = array_map(static fn (Record $record): mixed => $record->get('id'), $afterSlice->getAll());
+		sort($afterIds);
+		self::assertSame([11, 12], $afterIds);
 	}
 
 	public function testPrivateDestinationJoinLeavesPublicConditionsAndOrderOnItemStatement(): void
@@ -268,6 +302,7 @@ final class OccurrenceLoaderTest extends TestCase
 		}
 		$loader = match ($fault) {
 			'catalog', 'catalogPerOwner' => CatalogItems::class,
+			'missingTag' => KeyedCatalogItems::class,
 			'foreignOwner', 'unmatchedAfterStepZero', 'unmatchedPending' => UnmatchedPivotLoader::class,
 			default => OrderedTagLoader::class,
 		};
@@ -287,7 +322,9 @@ final class OccurrenceLoaderTest extends TestCase
 		$db->sql('CREATE TABLE links (id INTEGER PRIMARY KEY, post_id INTEGER, tag_id INTEGER, rank INTEGER)');
 		$db->sql("INSERT INTO authors VALUES (5, 'Ada')");
 		$db->sql('INSERT INTO posts VALUES (1, 5), (2, 5), (3, 5)');
-		$db->sql("INSERT INTO tags VALUES (10, 'PHP', 5)");
+		if ($fault !== 'missingTag') {
+			$db->sql("INSERT INTO tags VALUES (10, 'PHP', 5)");
+		}
 		$db->sql('INSERT INTO links VALUES (11, 1, 10, 1), (12, 1, 10, 2), (13, 2, 10, 3)');
 		$session = new Session($db, $registry);
 		$query = $session->query($registry->getCollection('posts'));
@@ -304,7 +341,7 @@ final class FirstTagRelation extends M2MRelation
 	}
 }
 
-final class CatalogItems extends AbstractLoader
+class CatalogItems extends AbstractLoader
 {
 	public function fetch(Load $load): ?Closure
 	{
@@ -327,6 +364,10 @@ final class CatalogItems extends AbstractLoader
 			$load->put(['id' => $id, 'postId' => $post, 'tagId' => 10, 'position' => $position]);
 		}
 	}
+}
+
+final class KeyedCatalogItems extends CatalogItems implements MatchesByKeyInterface
+{
 }
 
 final class UnmatchedPivotState

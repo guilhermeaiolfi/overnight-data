@@ -10,6 +10,7 @@ use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
+use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage as Coverage;
 use ON\Data\Schema\RepresentationSchema;
@@ -91,6 +92,55 @@ final class ObservedSelectionTest extends TestCase
 		$slice = $session->recordStore->query(new RecordSlice($images, ['postId'], [1]));
 		self::assertSame(Coverage::Full, $slice->getCoverage());
 		self::assertCount(3, $slice->getAll());
+	}
+
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testFullAndPartialObservationsOfTheSameSlicePreserveCompleteCoverage(bool $fullFirst): void
+	{
+		[$session, $posts, $images] = $this->fixture();
+		$session->load($images, ['id' => 99, 'postId' => 1, 'caption' => 'stale-one']);
+		$session->load($images, ['id' => 98, 'postId' => 2, 'caption' => 'stale-two']);
+
+		$query = $session->query($posts)->select('id');
+		$query->orderBy($query->id->asc());
+		if ($fullFirst) {
+			$query->images->select('id', 'caption')->orderBy($query->images->id->asc());
+			$query->featuredImages->select('id', 'caption')->orderBy($query->featuredImages->id->asc())->limit(1);
+		} else {
+			$query->featuredImages->select('id', 'caption')->orderBy($query->featuredImages->id->asc())->limit(1);
+			$query->images->select('id', 'caption')->orderBy($query->images->id->asc());
+		}
+
+		[$first, $second] = $query->to(stdClass::class)->writable($session)->fetchAll();
+		self::assertSame([14, 15, 16], array_column($first->images, 'id'));
+		self::assertSame([14], array_column($first->featuredImages, 'id'));
+		self::assertSame([], $second->images);
+		self::assertSame([], $second->featuredImages);
+
+		$oneSlice = $session->recordStore->query(new RecordSlice($images, ['postId'], [1]));
+		self::assertSame(Coverage::Full, $oneSlice->getCoverage());
+		$oneIds = array_map(static fn (Record $record): mixed => $record->get('id'), $oneSlice->getAll());
+		sort($oneIds);
+		self::assertSame([14, 15, 16], $oneIds);
+
+		$twoSlice = $session->recordStore->query(new RecordSlice($images, ['postId'], [2]));
+		self::assertSame(Coverage::Full, $twoSlice->getCoverage());
+		self::assertSame([], $twoSlice->getAll());
+	}
+
+	public function testFirstOfManyReportsFullPropertyCoverageWithoutClaimingUnderlyingSlice(): void
+	{
+		[$session, $posts, $images] = $this->fixture();
+		$query = $session->query($posts)->select('id');
+		$query->orderBy($query->id->asc());
+		$query->latestImage->select('id', 'caption');
+		[$first, $second] = $query->to(stdClass::class)->writable($session)->fetchAll();
+
+		self::assertSame(Coverage::Full, $session->representations->getRepresentation($first)->getRelation('latestImage')->getCoverage());
+		self::assertSame(Coverage::Full, $session->representations->getRepresentation($second)->getRelation('latestImage')->getCoverage());
+		self::assertSame(Coverage::Partial, $session->recordStore->query(new RecordSlice($images, ['postId'], [1]))->getCoverage());
+		self::assertSame(Coverage::Unknown, $session->recordStore->query(new RecordSlice($images, ['postId'], [2]))->getCoverage());
 	}
 
 	public function testRepeatedReadsReleaseTheirDtoContextsWhileTheSessionStaysAlive(): void
@@ -535,6 +585,7 @@ final class ObservedSelectionTest extends TestCase
 		$posts->field('id', 'int');
 		$posts->hasOne('cover', 'images')->innerKey('id')->outerKey('postId');
 		$posts->hasMany('images', 'images')->innerKey('id')->outerKey('postId');
+		$posts->hasMany('featuredImages', 'images')->innerKey('id')->outerKey('postId');
 		$posts->relation('latestImage', FirstOfManyRelation::class)
 			->collection('images')->innerKey('id')->outerKey('postId')->orderBy(['id' => 'desc']);
 		$images = $definitions->collection('images')->primaryKey('id');

@@ -225,7 +225,7 @@ final class SelectQuery implements QuerySourceInterface
 	 *
 	 * @internal
 	 * @param list<scalar> $tuple
-	 * @return array{members: list<Record>, coverage: RelationCoverage, records: iterable<Record>}
+	 * @return array{members: list<Record>, coverage: RelationCoverage, records: iterable<Record>, steps: list<array{step: int, owner: Record, members: list<Record>, coverage: RelationCoverage}>}
 	 */
 	public function fetchRelationByKey(
 		string $name,

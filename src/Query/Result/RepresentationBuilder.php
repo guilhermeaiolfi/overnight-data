@@ -99,34 +99,14 @@ final readonly class RepresentationBuilder
 	}
 
 	/**
-	 * Stream read-only public PHP arrays without allocating {@see RecordRepresentation}.
+	 * Stream public PHP arrays for a loaded root branch. When $roots is provided,
+	 * build and append occurrence-specific {@see RecordRepresentation} roots alongside them.
 	 *
 	 * @param list<array<string, mixed>>|null $rawRows
+	 * @param list<RecordRepresentation>|null $roots
 	 * @return iterable<int, array<string, mixed>>
 	 */
-	public function projectBranch(RootLoadBranch $root, ?array $rawRows = null): iterable
-	{
-		$columns = $root->getFetchMapping()->getColumns($root);
-		foreach ($rawRows ?? $root->getRecords() as $item) {
-			$rawFields = $extras = null;
-			$record = $item;
-			if (is_array($item)) {
-				[$rawFields, $extras] = $columns->extract($item);
-				$record = new Record($root->getCollection(), initialFields: $rawFields);
-			}
-
-			yield $this->projectNode($root, $record, rawFields: $rawFields, extras: $extras);
-		}
-	}
-
-	/**
-	 * Stream public PHP arrays while populating {@see RecordRepresentation} roots for a writable read.
-	 *
-	 * @param list<array<string, mixed>>|null $rawRows
-	 * @param list<RecordRepresentation> $roots
-	 * @return iterable<int, array<string, mixed>>
-	 */
-	public function buildBranch(RootLoadBranch $root, ?array $rawRows, array &$roots): iterable
+	public function processRoot(RootLoadBranch $root, ?array $rawRows = null, ?array &$roots = null): iterable
 	{
 		$columns = $root->getFetchMapping()->getColumns($root);
 		$sharedSources = [];
@@ -135,7 +115,14 @@ final readonly class RepresentationBuilder
 			$record = $item;
 			if (is_array($item)) {
 				[$rawFields, $extras] = $columns->extract($item);
-				$record = $root->ingest($root->getCollection(), $rawFields);
+				$record = $roots === null
+					? new Record($root->getCollection(), initialFields: $rawFields)
+					: $root->ingest($root->getCollection(), $rawFields);
+			}
+			if ($roots === null) {
+				yield $this->projectNode($root, $record, rawFields: $rawFields, extras: $extras);
+
+				continue;
 			}
 			[$representation, $public] = $this->buildNode($root, $record, $sharedSources, rawFields: $rawFields, extras: $extras);
 			$roots[] = $representation;
@@ -212,20 +199,31 @@ final readonly class RepresentationBuilder
 		$public = self::materializeValues($schema->getNodes(), $values);
 
 		foreach ($branch->getVisibleChildren($record) as $child) {
-			$childBranch = $child['branch'];
-			$childSelection = $childBranch->getSelection();
-			$deferred = $childSelection->getRelationPath()->destination === null;
-			$rows = [];
-			foreach ($child['items'] as $item) {
-				$target = is_array($item) ? $item['target'] : $item;
-				$rows[] = $deferred
-					? $childBranch->getDeferredProjection($target)
-					: $this->projectNode($childBranch, $target, $childSelection->isSelected(), is_array($item) ? $item : null);
-			}
-			$public[$child['name']] = $child['many'] ? $rows : ($rows[0] ?? null);
+			$public[$child['name']] = $this->projectChildItems($child);
 		}
 
 		return $public;
+	}
+
+	/**
+	 * Project a visible child's items into PHP arrays without allocating {@see RecordRepresentation}.
+	 *
+	 * @param array{name: string, branch: RelationLoadBranch, many: bool, items: list<Record|Placement>, promoted: bool} $child
+	 */
+	private function projectChildItems(array $child): mixed
+	{
+		$childBranch = $child['branch'];
+		$childSelection = $childBranch->getSelection();
+		$deferred = $childSelection->getRelationPath()->destination === null;
+		$rows = [];
+		foreach ($child['items'] as $item) {
+			$target = is_array($item) ? $item['target'] : $item;
+			$rows[] = $deferred
+				? $childBranch->getDeferredProjection($target)
+				: $this->projectNode($childBranch, $target, $childSelection->isSelected(), is_array($item) ? $item : null);
+		}
+
+		return $child['many'] ? $rows : ($rows[0] ?? null);
 	}
 
 	/**
@@ -256,25 +254,22 @@ final readonly class RepresentationBuilder
 		foreach ($branch->getVisibleChildren($record) as $child) {
 			$childBranch = $child['branch'];
 			$childSelection = $childBranch->getSelection();
-			$deferred = $childSelection->getRelationPath()->destination === null;
+			if ($child['promoted'] || $childSelection->getRelationPath()->destination === null) {
+				$public[$child['name']] = $this->projectChildItems($child);
+
+				continue;
+			}
 			$rows = $members = $childReps = [];
 			foreach ($child['items'] as $item) {
 				$target = is_array($item) ? $item['target'] : $item;
-				if ($deferred) {
-					$rows[] = $childBranch->getDeferredProjection($target);
-				} elseif ($child['promoted']) {
-					$rows[] = $this->projectNode($childBranch, $target, $childSelection->isSelected(), is_array($item) ? $item : null);
-				} else {
-					[$childRep, $childPublic] = $this->buildNode($childBranch, $target, $sharedSources, $childSelection->isSelected(), is_array($item) ? $item : null);
-					$childReps[] = $childRep;
-					$members[] = $childRep->getRootRecord();
-					$rows[] = $childPublic;
-				}
+				[$childRep, $childPublic] = $this->buildNode($childBranch, $target, $sharedSources, $childSelection->isSelected(), is_array($item) ? $item : null);
+				$childReps[] = $childRep;
+				$members[] = $childRep->getRootRecord();
+				$rows[] = $childPublic;
 			}
 			$public[$child['name']] = $child['many'] ? $rows : ($rows[0] ?? null);
-			if (! $deferred && ! $child['promoted']) {
-				$relations[$child['name']] = new RelationBinding($child['many'], $members, $childBranch->getCoverage($record), children: $childReps);
-			}
+			$steps = $childBranch->getFirst()->getNext() !== null ? $childBranch->getStepObservations($record) : [];
+			$relations[$child['name']] = new RelationBinding($child['many'], $members, $childBranch->getCoverage($record), children: $childReps, steps: $steps);
 		}
 
 		$fields = [];

@@ -164,6 +164,48 @@ final class RelationLoadBranch extends LoadBranch
 		return $this->sourceKey;
 	}
 
+	/**
+	 * Collect confirmed per-step structural membership for $owner along this relation chain,
+	 * including intermediate links whose later step yields no visible destination.
+	 *
+	 * @return list<array{step: int, owner: Record, members: list<Record>, coverage: RelationCoverage}>
+	 */
+	public function getStepObservations(Record $owner): array
+	{
+		$observations = [];
+		$this->getFirst()->collectStepObservations($owner, $observations);
+
+		return $observations;
+	}
+
+	/**
+	 * @param list<array{step: int, owner: Record, members: list<Record>, coverage: RelationCoverage}> $observations
+	 */
+	private function collectStepObservations(Record $owner, array &$observations): void
+	{
+		$members = $this->getLinkedRecords($owner);
+		$observations[] = [
+			'step' => $this->step,
+			'owner' => $owner,
+			'members' => $members,
+			'coverage' => $this->resolveOwnCoverage($owner),
+		];
+		if ($this->next === null) {
+			return;
+		}
+		foreach ($members as $member) {
+			$this->next->collectStepObservations($member, $observations);
+		}
+	}
+
+	private function resolveOwnCoverage(Record $owner): RelationCoverage
+	{
+		$reported = $this->ownerCoverage[$owner->getIdentity()] ?? $this->coverage
+			?? ($this->loader instanceof MatchesByKeyInterface ? RelationCoverage::Full : RelationCoverage::Unknown);
+
+		return $reported === RelationCoverage::Full ? $this->selection->getCoverage() : $reported;
+	}
+
 	/** @return list<Record> */
 	private function getLinkedRecords(Record $owner): array
 	{

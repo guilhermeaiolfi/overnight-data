@@ -363,7 +363,7 @@ Use `save()`, `has()` and `get()` for execution-local scratch state on the curre
 
 The loader resolves row-dependent links with `$load->resolve($owner)`. A destination group runs with its own fields, scopes and policies. Returning several rows for a singular owner fails. Only matched records supply references to descendants.
 
-Report coverage for an owner even when the list is empty. Omit the owner to set a branch default. An undeclared custom result has `Unknown` coverage. A later structural step can narrow coverage for an owner whose items pass through that step. `Full` means all matches for the relation. Filters, paging, and restricted scopes cap that claim at `Partial`. Loaders that return a narrowed window per owner (such as `FirstOfManyLoader`) report `Partial` directly.
+Report coverage for an owner even when the list is empty. Omit the owner to set a branch default. An undeclared custom result has `Unknown` coverage. A later structural step can narrow coverage for an owner whose items pass through that step. `Full` means all matches for the relation. Filters, paging, and restricted scopes cap that claim at `Partial`.
 
 `SqlLoaderInterface` adds `join()` for SQL expressions and `correlate()` for related queries. `AbstractLoader` supplies single-link helpers for key-based membership and the optional shared `query()` above. A fetch-only rule without either guarantee rejects SQL predicates. A custom loader can override them independently.
 

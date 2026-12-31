@@ -20,7 +20,6 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FixedTargetRelationInterface;
-use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
@@ -263,37 +262,23 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$schema = $view->getSchema();
 			$owner = $view->getRootRecord();
 			foreach ($view->getRelations() as $path => $binding) {
-				$children = $binding->getChildren();
-				array_push($views, ...$children);
-				$coverage = $binding->getCoverage();
-				if ($coverage === RelationCoverage::Unknown || ! $schema->hasRelation($path)) {
-					continue;
-				}
-				$nav = RelationDispatcher::keyNavigationPath($schema->getRelation($path)->getDefinition());
-				if ($nav === [] || $nav[0]->referenceSide !== ReferenceSide::TARGET || ! $nav[0]->target->hasPrimaryKey()) {
-					continue;
-				}
-				$tuple = $owner->getScalarTuple($nav[0]->keys->getLeftFields());
-				if ($tuple === null) {
-					continue;
-				}
-				$members = [];
-				if (count($nav) === 1) {
-					$members = $binding->getMembers();
-				} else {
-					foreach ($children as $child) {
-						$occurrence = $child->getOccurrence();
-						if ($occurrence !== null) {
-							$members[] = $occurrence;
-						}
+				array_push($views, ...$binding->getChildren());
+				$steps = $binding->getSteps();
+				foreach ($steps as $step) {
+					foreach ($step['members'] as $member) {
+						$records[spl_object_id($member)] = $member;
 					}
 				}
-				self::collectSlice(
-					$slices,
-					new RecordSlice($nav[0]->target, $nav[0]->keys->getRightFields(), $tuple),
-					$coverage,
-					$members,
-				);
+				if (! $schema->hasRelation($path)) {
+					continue;
+				}
+				$observations = $steps !== [] ? $steps : [[
+					'step' => 0,
+					'owner' => $owner,
+					'members' => $binding->getMembers(),
+					'coverage' => $binding->getCoverage(),
+				]];
+				self::collectRelationSlices($slices, $schema->getRelation($path)->getDefinition(), $observations);
 			}
 		}
 
@@ -305,6 +290,33 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 	/**
 	 * @param array<string, array{slice: RecordSlice, coverage: RelationCoverage, members: array<array-key, Record>}> $slices
+	 * @param list<array{step: int, owner: Record, members: list<Record>, coverage: RelationCoverage}> $observations
+	 */
+	private static function collectRelationSlices(array &$slices, RelationInterface $relation, array $observations): void
+	{
+		foreach ($observations as ['step' => $step, 'owner' => $owner, 'members' => $members, 'coverage' => $coverage]) {
+			if ($coverage === RelationCoverage::Unknown) {
+				continue;
+			}
+			$link = RelationDispatcher::sliceLink($relation, $step);
+			if ($link === null) {
+				continue;
+			}
+			$tuple = $owner->getScalarTuple($link->keys->getLeftFields());
+			if ($tuple === null) {
+				continue;
+			}
+			self::collectSlice(
+				$slices,
+				new RecordSlice($link->target, $link->keys->getRightFields(), $tuple),
+				$coverage,
+				$members,
+			);
+		}
+	}
+
+	/**
+	 * @param array<string, array{slice: RecordSlice, coverage: RelationCoverage, members: array<array-key, Record>}> $slices
 	 * @param list<Record> $members
 	 */
 	private static function collectSlice(array &$slices, RecordSlice $slice, RelationCoverage $coverage, array $members): void
@@ -312,8 +324,13 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$key = spl_object_id($slice->getCollection()) . "\0" . $slice->getSpec() . "\0" . $slice->getEncodedValues();
 		if (! isset($slices[$key])) {
 			$slices[$key] = ['slice' => $slice, 'coverage' => $coverage, 'members' => []];
-		} elseif ($slices[$key]['coverage'] !== $coverage) {
-			$slices[$key]['coverage'] = RelationCoverage::Partial;
+		} elseif ($coverage === RelationCoverage::Full) {
+			if ($slices[$key]['coverage'] !== RelationCoverage::Full) {
+				$slices[$key]['coverage'] = RelationCoverage::Full;
+				$slices[$key]['members'] = [];
+			}
+		} elseif ($slices[$key]['coverage'] === RelationCoverage::Full) {
+			return;
 		}
 		foreach ($members as $member) {
 			$slices[$key]['members'][$member->getIdentity()] = $member;
@@ -682,26 +699,9 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$ownerRecord?->getKey(),
 		);
 
-		return $this->read(function (RecordStore $store) use ($relation, $ownerKeyValues, $result, $ownerDto, $dtoCoverage, $filtered, $orderSpec): array {
+		return $this->read(function (RecordStore $store) use ($relation, $result, $ownerDto, $dtoCoverage, $filtered, $orderSpec): array {
 			$slices = [];
-			$coverage = $result['coverage'];
-			if ($coverage !== RelationCoverage::Unknown) {
-				$nav = RelationDispatcher::keyNavigationPath($relation);
-				if ($nav !== [] && $nav[0]->referenceSide === ReferenceSide::TARGET && $nav[0]->target->hasPrimaryKey()) {
-					$slice = new RecordSlice($nav[0]->target, $nav[0]->keys->getRightFields(), $ownerKeyValues);
-					if (count($nav) === 1) {
-						$members = $result['members'];
-					} else {
-						$members = [];
-						foreach ($result['records'] as $record) {
-							if ($record->collection === $nav[0]->target && $slice->matches($record->getFields())) {
-								$members[] = $record;
-							}
-						}
-					}
-					self::collectSlice($slices, $slice, $coverage, $members);
-				}
-			}
+			self::collectRelationSlices($slices, $relation, $result['steps']);
 			$this->mergeRecords($result['records'], $slices);
 			$loaded = array_map($store->getCurrent(...), $result['members']);
 

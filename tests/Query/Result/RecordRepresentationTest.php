@@ -53,8 +53,9 @@ final class RecordRepresentationTest extends TestCase
 		};
 
 		$childRep = new RecordRepresentation($schema, $child, sources: ['' => $child]);
+		$step = ['step' => 0, 'owner' => $record, 'members' => [$child], 'coverage' => RelationCoverage::Partial];
 		$cover = new RelationBinding(many: false, coverage: RelationCoverage::Full);
-		$tags = new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, children: [$childRep]);
+		$tags = new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, children: [$childRep], steps: [$step]);
 
 		$rep = new RecordRepresentation(
 			$schema,
@@ -94,7 +95,10 @@ final class RecordRepresentationTest extends TestCase
 		self::assertSame([$childRep], $tags->getChildren());
 		self::assertSame($childRep, $tags->getChild(0));
 		self::assertNull($tags->getChild(1));
-		self::assertTrue($tags->equals(new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, children: [$childRep])));
+		self::assertSame([$step], $tags->getSteps());
+		self::assertSame([], $cover->getSteps());
+		self::assertTrue($tags->equals(new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, children: [$childRep], steps: [$step])));
+		self::assertFalse($tags->equals(new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, children: [$childRep])));
 		self::assertFalse($tags->equals(new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial)));
 		self::assertFalse($tags->equals($cover));
 		self::assertCount(2, $rep->getRelations());
@@ -115,7 +119,7 @@ final class RecordRepresentationTest extends TestCase
 		// withBindings() returns the same instance on a no-op update.
 		self::assertSame($rep, $rep->withBindings(relations: [
 			'cover' => new RelationBinding(many: false, coverage: RelationCoverage::Full),
-			'tags' => new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, children: [$childRep]),
+			'tags' => new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, children: [$childRep], steps: [$step]),
 		]));
 	}
 
