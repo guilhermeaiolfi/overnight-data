@@ -10,10 +10,8 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 
 /** The command results and SQL connection of this transaction only. */
-trait TransactionReads
+abstract class TransactionReads extends HookScope
 {
-	use HookScope;
-
 	public function getRecord(Key $key): ?Record
 	{
 		return $this->active()->getStore()?->find($key);

@@ -14,6 +14,7 @@ use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\ExecutionHook;
 use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\FlushHook;
+use ON\Data\ORM\Hook\FlushStatus;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Hook\ReportHook;
@@ -26,7 +27,6 @@ use ON\Database\Database;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
-use Throwable;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class HookAdmissionTest extends TestCase
@@ -199,8 +199,8 @@ final class HookAdmissionTest extends TestCase
 		[$database, , $session] = $this->fixture();
 		$session->on(ReportHook::BeforeCommit, static fn () => self::fail('Empty flush reached BeforeCommit.'));
 		$events = [];
-		$session->on(FinishHook::Finished, static function (bool $committed, ?Throwable $error, array $outcomes) use ($database, &$events): void {
-			$events[] = [$committed, $error, $outcomes, $database->connection()->isInTransaction()];
+		$session->on(FinishHook::Finished, static function (bool $committed, FlushStatus $status) use ($database, &$events): void {
+			$events[] = [$committed, $status->getError(), $status->getOutcomes(), $database->connection()->isInTransaction()];
 		});
 
 		self::assertTrue($session->flush(forceRollback: true));

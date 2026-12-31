@@ -21,8 +21,10 @@ use ON\Data\ORM\Hook\Enrichment;
 use ON\Data\ORM\Hook\ExecutionHook;
 use ON\Data\ORM\Hook\FailureHook;
 use ON\Data\ORM\Hook\FinishHook;
+use ON\Data\ORM\Hook\FlushStatus;
 use ON\Data\ORM\Hook\HookDispatcher;
 use ON\Data\ORM\Hook\HookRegistry;
+use ON\Data\ORM\Hook\HookScope;
 use ON\Data\ORM\Hook\OutcomeHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\SessionAccess;
@@ -222,7 +224,7 @@ final class FlushExecutor
 				$onCommitted?->__invoke();
 				if ($hooks !== null) {
 					$handlers = $hooks->handlersForAttempt(ReportHook::BeforeReconciliation, $cols);
-					$observerErrors = HookDispatcher::dispatchBestEffort($handlers, [$attempt->getOutcomes()], $attempt);
+					$observerErrors = HookScope::dispatch($handlers, $attempt->getOutcomes(), $attempt, dispatcher: HookDispatcher::Independent);
 				}
 			} finally {
 				$attempt->recordStore?->unlock();
@@ -243,7 +245,8 @@ final class FlushExecutor
 		if ($hooks !== null && $reconciled) {
 			foreach ([ReportHook::AfterReconciliation, ReportHook::Committed] as $point) {
 				$handlers = $hooks->handlersForAttempt($point, $cols);
-				$observerErrors = [...$observerErrors, ...HookDispatcher::dispatchObservers($handlers, [$attempt->getOutcomes()], $attempt)];
+				$errors = HookScope::dispatch($handlers, $attempt->getOutcomes(), $attempt, dispatcher: HookDispatcher::CollectErrors);
+				$observerErrors = [...$observerErrors, ...$errors];
 			}
 		}
 
@@ -252,12 +255,12 @@ final class FlushExecutor
 
 		if ($hooks !== null && $postCommitError !== null) {
 			$failHandlers = $hooks->handlersForAttempt(FailureHook::Failed, $cols);
-			$this->secondaryErrors = [...$this->secondaryErrors, ...HookDispatcher::dispatchBestEffort($failHandlers, [$postCommitError, 'post_commit', $attempt->getOutcomes()], $attempt)];
+			$this->secondaryErrors = [...$this->secondaryErrors, ...FlushStatus::notify($failHandlers, $postCommitError, $attempt, 'post_commit')];
 		}
 
 		if ($hooks !== null) {
 			$finishHandlers = $hooks->handlersForAttempt(FinishHook::Finished, $cols);
-			$this->secondaryErrors = [...$this->secondaryErrors, ...HookDispatcher::dispatchBestEffort($finishHandlers, [true, $postCommitError, $attempt->getOutcomes()], $attempt)];
+			$this->secondaryErrors = [...$this->secondaryErrors, ...FlushStatus::notify($finishHandlers, true, $attempt, 'post_commit', $postCommitError)];
 		}
 
 		if ($postCommitError !== null) {
@@ -315,13 +318,13 @@ final class FlushExecutor
 		if ($rolledBack || $this->indeterminate) {
 			$event = $rolledBack ? OutcomeHook::RolledBack : OutcomeHook::Indeterminate;
 			$rbHandlers = $hooks->handlersForAttempt($event, $cols);
-			$this->secondaryErrors = [...$this->secondaryErrors, ...HookDispatcher::dispatchBestEffort($rbHandlers, [$cause, $attempt->getOutcomes()], $attempt)];
+			$this->secondaryErrors = [...$this->secondaryErrors, ...FlushStatus::notify($rbHandlers, $cause, $attempt, $stage)];
 		}
 
 		$failHandlers = $hooks->handlersForAttempt(FailureHook::Failed, $cols);
-		$this->secondaryErrors = [...$this->secondaryErrors, ...HookDispatcher::dispatchBestEffort($failHandlers, [$cause, $stage, $attempt->getOutcomes()], $attempt)];
+		$this->secondaryErrors = [...$this->secondaryErrors, ...FlushStatus::notify($failHandlers, $cause, $attempt, $stage)];
 
 		$finishHandlers = $hooks->handlersForAttempt(FinishHook::Finished, $cols);
-		$this->secondaryErrors = [...$this->secondaryErrors, ...HookDispatcher::dispatchBestEffort($finishHandlers, [false, $cause, $attempt->getOutcomes()], $attempt)];
+		$this->secondaryErrors = [...$this->secondaryErrors, ...FlushStatus::notify($finishHandlers, false, $attempt, $stage, $cause)];
 	}
 }

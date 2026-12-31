@@ -152,7 +152,7 @@ $session->forCollection('users')->on(RelationHook::Planned, static function (
 	RelationObservation $scope,
 ): void {
 	if ($mutation instanceof RelationUnlink && $mutation->getRelation() === 'profile') {
-		$scope->metadata($mutation, 'audit.reason', 'profile removed');
+		$scope->metadata('audit.reason', 'profile removed', subject: $mutation);
 	}
 });
 ```
@@ -161,7 +161,25 @@ The hook runs once for each local mutation associated with a command. Use `$scop
 
 ### Sharing metadata between hooks
 
-Hooks with a scope can share values during one flush attempt, including scheduled rounds. Use `metadata($subject, $key, $value)` and `getMetadata($subject, $key, $default)` with a change set, relation mutation, command or outcome. Keys are literal strings. Use a package-specific prefix. A stored `null` is distinct from a missing key.
+Every flush hook receives `($subject, $scope)`. The scope is a `HookScope` or a subclass such as `Planning`, `AfterExecution` or `FlushStatus`. Each hook point gets a fresh scope backed by the same flush attempt. This lets hooks with unrelated subjects exchange messages, even across collections and scheduled rounds.
+
+Call `metadata($key, $value)` to write a value for the attempt and `getMetadata($key, $default)` to read it. For example, a hook receiving a timestamp can send a request ID to a hook receiving a boolean. Neither handler needs to keep a reference to an earlier object.
+
+```php
+use ON\Data\ORM\Hook\FinishHook;
+use ON\Data\ORM\Hook\FlushHook;
+use ON\Data\ORM\Hook\HookScope;
+
+$session->on(FlushHook::Before, static function (DateTimeImmutable $now, HookScope $scope) use ($requestId): void {
+	$scope->metadata('audit.request', $requestId);
+});
+
+$session->on(FinishHook::Finished, static function (bool $committed, HookScope $scope) use ($audit): void {
+	$audit->finish($scope->getMetadata('audit.request'), $committed);
+});
+```
+
+Pass `subject:` to associate a value with one change set, relation mutation, command or outcome. These entries are separate from attempt-wide values, even when they use the same key. The next example reads the reason attached to the mutation above.
 
 ```php
 use ON\Data\ORM\Execution\Outcome;
@@ -171,7 +189,7 @@ use ON\Data\ORM\Hook\ExecutionHook;
 $session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $scope) use ($audit): void {
 	if ($outcome->applied()) {
 		foreach ($scope->getMutations($outcome->command) as $mutation) {
-			$reason = $scope->getMetadata($mutation, 'audit.reason');
+			$reason = $scope->getMetadata('audit.reason', subject: $mutation);
 			if ($reason !== null) {
 				$audit->record($reason);
 			}
@@ -180,7 +198,7 @@ $session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecu
 });
 ```
 
-Metadata follows object identity. A replacement command inherits the previous command's entries, with its own entries taking precedence. Retries start with empty metadata. Scopes expire when the hook and its continuations finish. Shared values can be changed by other hooks, so keep authorization checks and trusted state private. The `After` hook still runs inside the transaction. Use a transactional audit sink or defer external work until commit.
+Keys are literal strings. Use a package-specific prefix. A stored `null` is distinct from a missing key. Subject-specific metadata follows object identity. A replacement command inherits the previous command's entries, with its own entries taking precedence. Retries start with empty metadata. Scopes expire when the hook and its continuations finish. Shared values can be changed by other hooks, so keep authorization checks and trusted state private. The `After` hook still runs inside the transaction. Use a transactional audit sink or defer external work until commit.
 
 ## Existing links and generated fields
 
@@ -201,7 +219,9 @@ Use `$outcome->wasInserted()` and `$outcome->wasRecovered()` to distinguish the 
 
 ### What a successful flush means
 
-The session returns `true` on success, including when synchronization produced no changes. In that empty case the session skips the transaction, calls `Finished(false, null, [])` and skips both `BeforeCommit` and `Committed`. Code that must run on every attempt belongs in `FinishHook::Finished`. A forced rollback after execution returns `false` when the rollback is confirmed. A veto or a database error raises an exception.
+The session returns `true` on success, including when synchronization produced no changes. In that empty case the session skips the transaction, calls `Finished(false, $scope)` with no error and no outcomes and skips both `BeforeCommit` and `Committed`. Code that must run on every attempt belongs in `FinishHook::Finished`. A forced rollback after execution returns `false` when the rollback is confirmed. A veto or a database error raises an exception.
+
+`OutcomeHook::RolledBack`, `OutcomeHook::Indeterminate` and `FailureHook::Failed` receive the exception as their first argument. `FinishHook::Finished` receives a boolean indicating whether the database committed. All four receive a `FlushStatus` scope as the second argument. Use `getStage()`, `getError()` and `getOutcomes()` for the failure stage, original exception and outcomes so far. The stage and error are `null` on success. A post-commit failure can have both a confirmed commit and an error.
 
 Use `ReportHook::BeforeCommit` for a check that can still veto the writes. After commit and successful reconciliation, independent `AfterReconciliation` and `Committed` observers all get a chance to run, even if an earlier observer throws. A failed cache invalidation, for example, must not prevent a second observer from receiving confirmation. The caller receives a `PostCommitException` with the first hook error as its cause. If reconciliation itself fails, the session skips both points and reports `reconciled === false`. Discard that session. In either case the database has already committed.
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Execution;
 
+use Closure;
 use DateTimeImmutable;
 use LogicException;
 use ON\Data\Definition\Definitions;
@@ -21,10 +22,15 @@ use ON\Data\ORM\Hook\ExecutionHook;
 use ON\Data\ORM\Hook\FailureHook;
 use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\FlushHook;
+use ON\Data\ORM\Hook\FlushStatus;
+use ON\Data\ORM\Hook\HookScope;
 use ON\Data\ORM\Hook\OutcomeHook;
+use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\ReportHook;
+use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Attempt;
+use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\Policy\AbstractPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
@@ -37,6 +43,7 @@ use PDO;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Throwable;
@@ -44,6 +51,115 @@ use Throwable;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class FlushTransactionTest extends TestCase
 {
+	public function testMetadataCrossesUnrelatedHookSubjectsAndExpiresBetweenFlushes(): void
+	{
+		[, $registry, $session] = $this->fixture();
+		$session->create(['title' => 'test'], $registry->getCollection('posts'));
+		$messages = [];
+		$finished = [];
+		$session->on(FlushHook::Before, static function (DateTimeImmutable $now, HookScope $scope): Closure {
+			self::assertNull($scope->getMetadata('trace'));
+			$scope->metadata('trace', 'started');
+
+			return static function (DateTimeImmutable $now, HookScope $scope): void {
+				$scope->metadata('trace', $scope->getMetadata('trace') . ' flush');
+			};
+		});
+		$session->forCollection('posts')->on(SyncHook::After, static function (array $changes, HookScope $scope): void {
+			self::assertSame('started flush', $scope->getMetadata('trace'));
+			$scope->metadata('trace', 'synced');
+		});
+		$points = [
+			PlanHook::Plan, CommandHook::Enrich, CommandHook::BeforeExecute, ExecutionHook::After,
+			ReportHook::BeforeCommit, ReportHook::BeforeReconciliation, ReportHook::AfterReconciliation, ReportHook::Committed,
+		];
+		foreach ($points as $point) {
+			$session->on($point, static function (mixed $subject, HookScope $scope) use ($point, &$messages): void {
+				$messages[] = $scope->getMetadata('trace');
+				$scope->metadata('trace', $point);
+			});
+		}
+		$session->on(CommandHook::Enrich, static function (Command $command, HookScope $scope): void {
+			$scope->metadata('trace', 'one command', subject: $command);
+		});
+		$session->on(ExecutionHook::After, static function (Outcome $outcome, HookScope $scope): void {
+			self::assertSame('one command', $scope->getMetadata('trace', subject: $outcome->command));
+			self::assertSame('missing', $scope->getMetadata('trace', 'missing', subject: $outcome));
+		});
+		$session->on(FinishHook::Finished, static function (bool $committed, FlushStatus $scope) use (&$finished, &$messages, &$retained): void {
+			$messages[] = $scope->getMetadata('trace');
+			$finished[] = [$committed, $scope->getError(), $scope->getStage(), count($scope->getOutcomes())];
+			$retained = $scope;
+		});
+
+		self::assertTrue($session->flush());
+		self::assertSame(['synced', ...$points], $messages);
+		$messages = [];
+		self::assertTrue($session->flush());
+		self::assertSame(['started flush'], $messages);
+		self::assertSame([[true, null, null, 1], [false, null, null, 0]], $finished);
+
+		$this->expectException(LogicException::class);
+		$this->expectExceptionMessage('Hook scope has expired.');
+		$retained->getMetadata('trace');
+	}
+
+	#[TestWith(['before_flush'])]
+	#[TestWith(['before_commit'])]
+	#[TestWith(['post_commit'])]
+	public function testFailureAndFinishShareMetadataOnlyUntilRetry(string $stage): void
+	{
+		[, $registry, $session] = $this->fixture();
+		$session->create(['title' => 'test'], $registry->getCollection('posts'));
+		$failure = new RuntimeException('failed');
+		$events = [];
+		$session->on(FlushHook::Before, static function (DateTimeImmutable $now, HookScope $scope): void {
+			self::assertSame('missing', $scope->getMetadata('message', 'missing'));
+			$scope->metadata('message', 'started');
+		});
+		$point = match ($stage) {
+			'before_flush' => FlushHook::Before,
+			'before_commit' => ReportHook::BeforeCommit,
+			'post_commit' => ReportHook::Committed,
+		};
+		$failed = false;
+		$session->on($point, static function () use (&$failed, $failure): void {
+			if (! $failed) {
+				$failed = true;
+
+				throw $failure;
+			}
+		});
+		$session->on(OutcomeHook::RolledBack, static function (Throwable $cause, FlushStatus $scope) use (&$events): void {
+			$events[] = [$scope->getMetadata('message'), $scope->getStage(), $cause];
+			$scope->metadata('message', 'rolled back');
+		});
+		$session->on(FailureHook::Failed, static function (Throwable $cause, FlushStatus $scope) use (&$events): void {
+			$events[] = [$scope->getMetadata('message'), $scope->getStage(), $cause];
+			$scope->metadata('message', 'reported');
+		});
+		$session->on(FinishHook::Finished, static function (bool $committed, FlushStatus $scope) use (&$events): void {
+			$events[] = [$scope->getMetadata('message'), $scope->getStage(), $scope->getError(), $committed];
+		});
+
+		try {
+			$session->flush();
+			self::fail('Expected hook failure.');
+		} catch (RuntimeException $error) {
+			self::assertSame($failure, $error instanceof PostCommitException ? $error->getPrevious() : $error);
+		}
+		$expected = [['started', $stage, $failure]];
+		if ($stage === 'before_commit') {
+			$expected[] = ['rolled back', $stage, $failure];
+		}
+		$expected[] = ['reported', $stage, $failure, $stage === 'post_commit'];
+		self::assertSame($expected, $events);
+
+		$events = [];
+		self::assertTrue($session->flush());
+		self::assertSame([['started', null, null, $stage !== 'post_commit']], $events);
+	}
+
 	/** @return iterable<string, array{string, int}> */
 	public static function indeterminateCommitFailures(): iterable
 	{
@@ -60,19 +176,20 @@ final class FlushTransactionTest extends TestCase
 		[$database, $registry, $session] = $this->fixture($pdo);
 		$intent = $session->create(['title' => 'test'], $registry->getCollection('posts'));
 		$events = [];
-		$session->on(FlushHook::Before, static function () use (&$events): void {
+		$session->on(FlushHook::Before, static function (DateTimeImmutable $now, HookScope $scope) use (&$events): void {
+			$scope->metadata('message', 'started');
 			$events[] = 'Before';
 		});
 		$session->on(OutcomeHook::RolledBack, static function () use (&$events): void {
 			$events[] = 'RolledBack';
 		});
-		$session->on(OutcomeHook::Indeterminate, static function () use (&$events): void {
-			$events[] = 'Indeterminate';
+		$session->on(OutcomeHook::Indeterminate, static function (Throwable $cause, FlushStatus $scope) use (&$events): void {
+			$events[] = 'Indeterminate ' . $scope->getMetadata('message');
 		});
 		$reportedFailure = null;
 		$blockedInFailed = null;
-		$session->on(FailureHook::Failed, static function (Throwable $cause, string $stage) use ($session, &$events, &$reportedFailure, &$blockedInFailed): void {
-			$events[] = 'Failed ' . $stage;
+		$session->on(FailureHook::Failed, static function (Throwable $cause, FlushStatus $status) use ($session, &$events, &$reportedFailure, &$blockedInFailed): void {
+			$events[] = 'Failed ' . $status->getStage();
 			$reportedFailure = $cause;
 
 			try {
@@ -106,7 +223,7 @@ final class FlushTransactionTest extends TestCase
 		self::assertInstanceOf(LogicException::class, $blockedInFailed);
 		self::assertStringContainsString('indeterminate', $blockedInFailed->getMessage());
 		self::assertReplayBlocked($session);
-		self::assertSame(['Before', 'Indeterminate', 'Failed commit', 'Finished'], $events);
+		self::assertSame(['Before', 'Indeterminate started', 'Failed commit', 'Finished'], $events);
 		self::assertSame($committedRows, $this->rowCount($database));
 	}
 
@@ -442,8 +559,8 @@ final class FlushTransactionTest extends TestCase
 		$session->on(OutcomeHook::RolledBack, static function () use (&$events): void {
 			$events[] = 'RolledBack';
 		});
-		$session->on(FailureHook::Failed, static function (Throwable $cause, string $stage) use (&$events): void {
-			$events[] = 'Failed ' . $stage;
+		$session->on(FailureHook::Failed, static function (Throwable $cause, FlushStatus $status) use (&$events): void {
+			$events[] = 'Failed ' . $status->getStage();
 		});
 		$session->on(FinishHook::Finished, static function (bool $committed) use (&$events): void {
 			$events[] = $committed ? 'Finished committed' : 'Finished';

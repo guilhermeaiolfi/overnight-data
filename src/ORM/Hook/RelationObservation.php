@@ -21,10 +21,8 @@ use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordStore;
 
 /** Report related links without submitting another write. Valid for one planned mutation and command. */
-final class RelationObservation
+final class RelationObservation extends HookScope
 {
-	use HookScope;
-
 	private RelationInterface $relation;
 	private ?Record $record;
 

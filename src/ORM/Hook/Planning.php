@@ -23,10 +23,8 @@ use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordStore;
 use ON\Database\Query\SelectBuilder;
 
-final class Planning
+final class Planning extends HookScope
 {
-	use HookScope;
-
 	private ?RelationMutationInterface $mutation = null;
 	private ?RelationLink $link = null;
 	private ?RecordIndexInterface $records = null;
@@ -46,7 +44,7 @@ final class Planning
 		try {
 			$planner->plan($relation, $mutation, $scope);
 		} finally {
-			$scope->attempt = null;
+			$scope->expire();
 			$scope->records = null;
 			$scope->mutation = null;
 		}

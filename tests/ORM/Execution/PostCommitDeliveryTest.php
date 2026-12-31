@@ -10,6 +10,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Execution\PostCommitException;
 use ON\Data\ORM\Hook\FailureHook;
 use ON\Data\ORM\Hook\FinishHook;
+use ON\Data\ORM\Hook\FlushStatus;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Database\Database;
@@ -64,15 +65,15 @@ final class PostCommitDeliveryTest extends TestCase
 			$events[] = 'audit commit';
 		});
 		$session->on(FailureHook::Failed, static fn () => throw $failureHandlerError);
-		$session->on(FailureHook::Failed, static function (Throwable $error, string $stage) use ($primary, &$events): void {
+		$session->on(FailureHook::Failed, static function (Throwable $error, FlushStatus $status) use ($primary, &$events): void {
 			self::assertSame($primary, $error);
-			self::assertSame('post_commit', $stage);
+			self::assertSame('post_commit', $status->getStage());
 			$events[] = 'failed';
 		});
 		$session->forCollection($posts)->on(FinishHook::Finished, static fn () => throw $finishHandlerError);
-		$session->forCollection($posts)->on(FinishHook::Finished, static function (bool $committed, ?Throwable $error) use ($primary, &$events): void {
+		$session->forCollection($posts)->on(FinishHook::Finished, static function (bool $committed, FlushStatus $status) use ($primary, &$events): void {
 			self::assertTrue($committed);
-			self::assertSame($primary, $error);
+			self::assertSame($primary, $status->getError());
 			$events[] = 'finished';
 		});
 

@@ -14,11 +14,12 @@ use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\RelationMutationInterface;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
+use Throwable;
 
 /** Capability valid until the end of the cooperative hook point, including its continuations. */
-trait HookScope
+class HookScope
 {
-	private function __construct(private ?Attempt $attempt)
+	final protected function __construct(private ?Attempt $attempt)
 	{
 	}
 
@@ -26,25 +27,44 @@ trait HookScope
 	{
 	}
 
-	/** @internal @param list<Closure> $handlers */
-	public static function dispatch(array $handlers, ChangeSet|Command|Outcome|array $item, Attempt $attempt, ?Closure $fingerprint = null): void
-	{
-		if (! $handlers) {
-			return;
-		}
-		(new self($attempt))->invoke($handlers, $item, $fingerprint);
+	/**
+	 * @internal
+	 * @param list<Closure> $handlers
+	 * @return list<Throwable>
+	 */
+	final public static function dispatch(
+		array $handlers,
+		mixed $subject,
+		Attempt $attempt,
+		?Closure $fingerprint = null,
+		HookDispatcher $dispatcher = HookDispatcher::FailFast,
+	): array {
+		return $handlers === [] ? [] : (new static($attempt))->invoke($handlers, $subject, $fingerprint, $dispatcher);
 	}
 
-	private function invoke(array $handlers, ChangeSet|Command|Outcome|RelationMutationInterface|array $item, ?Closure $fingerprint = null): void
-	{
+	/**
+	 * @param list<Closure> $handlers
+	 * @return list<Throwable>
+	 */
+	final protected function invoke(
+		array $handlers,
+		mixed $subject,
+		?Closure $fingerprint = null,
+		HookDispatcher $dispatcher = HookDispatcher::FailFast,
+	): array {
 		try {
-			HookDispatcher::dispatch($handlers, [$item, $this], $this->active(), $fingerprint);
+			return $dispatcher->dispatch($handlers, [$subject, $this], $this->active(), $fingerprint);
 		} finally {
-			$this->attempt = null;
+			$this->expire();
 		}
 	}
 
-	private function active(): Attempt
+	final protected function expire(): void
+	{
+		$this->attempt = null;
+	}
+
+	final protected function active(): Attempt
 	{
 		return $this->attempt ?? throw new LogicException('Hook scope has expired.');
 	}
@@ -67,15 +87,18 @@ trait HookScope
 		return $this->active()->resolve($reference);
 	}
 
-	/** Share a value with later hooks in this flush attempt. */
-	public function metadata(ChangeSet|RelationMutationInterface|Command|Outcome $subject, string $key, mixed $value): void
+	/** Omit the subject to share a value across the whole flush attempt. */
+	final public function metadata(string $key, mixed $value, ChangeSet|RelationMutationInterface|Command|Outcome|null $subject = null): void
 	{
-		$this->active()->metadata($subject, $key, $value);
+		$attempt = $this->active();
+		$attempt->metadata($subject ?? $attempt, $key, $value);
 	}
 
-	public function getMetadata(ChangeSet|RelationMutationInterface|Command|Outcome $subject, string $key, mixed $default = null): mixed
+	final public function getMetadata(string $key, mixed $default = null, ChangeSet|RelationMutationInterface|Command|Outcome|null $subject = null): mixed
 	{
-		return $this->active()->getMetadata($subject, $key, $default);
+		$attempt = $this->active();
+
+		return $attempt->getMetadata($subject ?? $attempt, $key, $default);
 	}
 
 	/** @return list<RelationMutationInterface> Local operations that contributed to the command. */
