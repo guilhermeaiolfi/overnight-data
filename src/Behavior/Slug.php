@@ -7,16 +7,14 @@ namespace ON\Data\Behavior;
 use Closure;
 use InvalidArgumentException;
 use Normalizer;
-use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
-use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Key;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\Enrichment;
-use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\Origin;
@@ -35,11 +33,13 @@ use RuntimeException;
  * `mb_strtolower()` / `mb_substr()` (`ext-mbstring` or `symfony/polyfill-mbstring`)
  * when enabled on a collection.
  */
-final class Slug extends Behavior implements WriteBehaviorInterface
+final class Slug extends Behavior
 {
+	use AppliesToCollections;
+
 	private const int LENGTH = 191;
 
-	public static function define(Collection $collection, array $options): void
+	private static function defineCollection(Collection $collection, array $options): void
 	{
 		self::assertCapabilities();
 		[$field, , $group] = self::parseOptions($options);
@@ -48,7 +48,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 		$collection->unique($group === null ? [$field] : [$group, $field]);
 	}
 
-	public static function validate(Collection $collection, array $options): void
+	public static function validate(Definitions $definitions, ?Collection $collection, array $options): void
 	{
 		[, $from, $group] = self::parseOptions($options);
 
@@ -63,111 +63,108 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 		}
 	}
 
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(CommandHook::Enrich)]
+	public function enrich(Command $command, Enrichment $scope): Closure
 	{
+		// Read after other enrichers have applied tenant and generated fields.
+		return $this->generate(...);
+	}
+
+	private function generate(Command $command, Enrichment $scope): ?Closure
+	{
+		$runtime = $scope->getRuntime();
+		$collection = $command->getCollection();
+		$user = $scope->getUser();
+		$options = $scope->getOptions();
 		[$field, $from, $group] = self::parseOptions($options);
 		$sources = array_unique($group === null ? $from : [...$from, $group]);
 		$columns = array_fill_keys($sources, true);
-		$generate = function (Command $command, Enrichment $scope) use (
-			$runtime,
-			$collection,
-			$user,
-			$field,
-			$from,
-			$group,
-			$columns,
-			&$generate,
-		): ?Closure {
-			if (array_key_exists($field, $command->getAuthorizedValues())
-				|| $command->values->has($field)) {
-				throw AccessDeniedException::forUser($user);
-			}
-			if ($command->kind === ChangeOperation::Delete) {
-				return null;
-			}
+		if (array_key_exists($field, $command->getAuthorizedValues())
+			|| $command->values->has($field)) {
+			throw AccessDeniedException::forUser($user);
+		}
+		if ($command->kind === ChangeOperation::Delete) {
+			return null;
+		}
 
-			$values = [];
-			foreach (array_keys($columns) as $source) {
-				if ($command->values->has($source)) {
-					$value = $command->values->get($source);
-					$values[$source] = $value instanceof PlanningValueRef ? $value : $runtime->getGateway()->to(
+		$values = [];
+		foreach (array_keys($columns) as $source) {
+			if ($command->values->has($source)) {
+				$value = $command->values->get($source);
+				$values[$source] = $value instanceof PlanningValueRef ? $value : $runtime->getGateway()->to(
+					StorageRepresentation::class,
+					$value,
+					PhpRepresentation::class,
+					LeafNodeResolution::fromField(
+						$collection->getFields()->get($source),
+					)
+				);
+			}
+		}
+		$insert = $command->kind === ChangeOperation::Create;
+		if (! $insert && $values === []) {
+			return null;
+		}
+		$record = $command->getRecord();
+		if (! $insert && $record === null) {
+			throw new InvalidArgumentException('Bulk updates cannot change slug source or grouping fields.');
+		}
+
+		$key = $record === null ? null : $scope->getResult($record)->getKey();
+		$missing = array_diff_key($columns, $values);
+		if (! $insert && $missing !== []) {
+			if ($key === null) {
+				throw new InvalidArgumentException('Cannot load missing slug sources for an update without a confirmed key.');
+			}
+			$query = $runtime->query($collection);
+			$row = $query->select(...array_map($query->field(...), array_keys($missing)))->fetchOne($key);
+			if ($row === null) {
+				return null; // The keyed write determines the outcome for a missing row.
+			}
+			if (! is_array($row)) {
+				throw new RuntimeException('Expected a row when reading slug sources.');
+			}
+			$values += $row;
+		}
+
+		foreach ($values as $source => $value) {
+			if ($value instanceof PlanningValueRef) {
+				$resolved = $scope->resolve($value);
+				if (! $resolved instanceof PlanningValueRef) {
+					$values[$source] = $runtime->getGateway()->to(
 						StorageRepresentation::class,
-						$value,
+						$resolved,
 						PhpRepresentation::class,
 						LeafNodeResolution::fromField(
 							$collection->getFields()->get($source),
 						)
 					);
+				} else {
+					throw new InvalidArgumentException("Slug source '$source' must be available before SQL execution.");
 				}
 			}
-			$insert = $command->kind === ChangeOperation::Create;
-			if (! $insert && $values === []) {
-				return null;
+		}
+
+		$partition = [];
+		if ($group !== null) {
+			$value = $values[$group] ?? null;
+			if ($value === null) {
+				return $scope->retry($this->generate(...), new InvalidArgumentException("Slug grouping field '$group' must be populated before slug generation."));
 			}
-			$record = $command->getRecord();
-			if (! $insert && $record === null) {
-				throw new InvalidArgumentException('Bulk updates cannot change slug source or grouping fields.');
-			}
+			$partition[$group] = $value;
+		}
 
-			$key = $record === null ? null : $scope->getResult($record)->getKey();
-			$missing = array_diff_key($columns, $values);
-			if (! $insert && $missing !== []) {
-				if ($key === null) {
-					throw new InvalidArgumentException('Cannot load missing slug sources for an update without a confirmed key.');
-				}
-				$query = $runtime->query($collection);
-				$row = $query->select(...array_map($query->field(...), array_keys($missing)))->fetchOne($key);
-				if ($row === null) {
-					return null; // The keyed write determines the outcome for a missing row.
-				}
-				if (! is_array($row)) {
-					throw new RuntimeException('Expected a row when reading slug sources.');
-				}
-				$values += $row;
-			}
+		$base = $this->base($from, $values);
+		$taken = $this->existing($runtime->query($collection), $insert ? null : $key, $field, $base, $partition);
+		$slug = $this->available($base, $taken);
+		$command->values->set($field, $runtime->getGateway()->to(
+			PhpRepresentation::class,
+			$slug,
+			StorageRepresentation::class,
+			LeafNodeResolution::fromField($collection->getFields()->get($field)),
+		), Origin::Behavior);
 
-			foreach ($values as $source => $value) {
-				if ($value instanceof PlanningValueRef) {
-					$resolved = $scope->resolve($value);
-					if (! $resolved instanceof PlanningValueRef) {
-						$values[$source] = $runtime->getGateway()->to(
-							StorageRepresentation::class,
-							$resolved,
-							PhpRepresentation::class,
-							LeafNodeResolution::fromField(
-								$collection->getFields()->get($source),
-							)
-						);
-					} else {
-						throw new InvalidArgumentException("Slug source '$source' must be available before SQL execution.");
-					}
-				}
-			}
-
-			$partition = [];
-			if ($group !== null) {
-				$value = $values[$group] ?? null;
-				if ($value === null) {
-					return $scope->retry($generate, new InvalidArgumentException("Slug grouping field '$group' must be populated before slug generation."));
-				}
-				$partition[$group] = $value;
-			}
-
-			$base = $this->base($from, $values);
-			$taken = $this->existing($runtime->query($collection), $insert ? null : $key, $field, $base, $partition);
-			$slug = $this->available($base, $taken);
-			$command->values->set($field, $runtime->getGateway()->to(
-				PhpRepresentation::class,
-				$slug,
-				StorageRepresentation::class,
-				LeafNodeResolution::fromField($collection->getFields()->get($field)),
-			), Origin::Behavior);
-
-			return null;
-		};
-
-		// Read the payload after other enrichers have applied tenant and generated fields.
-		$hooks->on(CommandHook::Enrich, static fn (): Closure => $generate);
+		return null;
 	}
 
 	/**

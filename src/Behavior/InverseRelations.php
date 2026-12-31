@@ -4,12 +4,10 @@ declare(strict_types=1);
 
 namespace ON\Data\Behavior;
 
-use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationSchema;
-use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\RelationHook;
 use ON\Data\ORM\Hook\RelationObservation;
 use ON\Data\ORM\Relation\RelationNavigator;
@@ -22,44 +20,30 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 
 /** Notify the other side of a planned, key-based relationship change without loading rows. */
-final class InverseRelations implements WriteBehaviorInterface
+final class InverseRelations extends Behavior
 {
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(RelationHook::Planned)]
+	public function observe(RelationMutationInterface $mutation, RelationObservation $scope): void
 	{
-		$edges = [];
-		foreach ($collection->getRelations() as $relation) {
-			$edge = self::edge($relation);
-			if ($edge !== null) {
-				$edges[$relation->getName()] = $edge;
-			}
+		$relation = $scope->getRelation();
+		$edge = $scope->getMetadata(self::class, null, $relation);
+		if ($edge === null) {
+			$edge = self::edge($relation) ?? false;
+			$scope->metadata(self::class, $edge, $relation);
 		}
-		if ($edges === []) {
+		if ($edge === false) {
 			return;
 		}
-
-		// Resolve inverse names once for each relation actually written in this attempt.
-		$matches = [];
-		$hooks->on(RelationHook::Planned, static function (RelationMutationInterface $mutation, RelationObservation $scope) use ($edges, &$matches): void {
-			$name = $mutation->getRelation();
-			if (isset($edges[$name])) {
-				self::observe($mutation, $scope, $edges[$name], $matches);
-			}
-		});
-	}
-
-	private static function observe(
-		RelationMutationInterface $mutation,
-		RelationObservation $scope,
-		RelationSchema $edge,
-		array &$matches,
-	): void {
 		$owner = $scope->getCurrent($mutation->getOwner());
 		$onOwner = $edge->referenceSide === ReferenceSide::SOURCE;
 		$fk = ($onOwner ? $edge->keys : $edge->keys->reverse())->getMap();
 		$parents = $onOwner ? $edge->target : $edge->source;
 		$children = $onOwner ? $edge->source : $edge->target;
-		$relation = $mutation->getRelation();
-		$onParent = $matches[$relation]['parent'] ??= self::matching($parents, $children, ReferenceSide::TARGET, $fk);
+		$onParent = $scope->getMetadata(self::class . '.parent', null, $relation);
+		if ($onParent === null) {
+			$onParent = self::matching($parents, $children, ReferenceSide::TARGET, $fk);
+			$scope->metadata(self::class . '.parent', $onParent, $relation);
+		}
 
 		if ($onOwner) {
 			if ($onParent === []) {
@@ -89,7 +73,11 @@ final class InverseRelations implements WriteBehaviorInterface
 			return;
 		}
 
-		$onChild = $matches[$relation]['child'] ??= self::matching($children, $parents, ReferenceSide::SOURCE, $fk);
+		$onChild = $scope->getMetadata(self::class . '.child', null, $relation);
+		if ($onChild === null) {
+			$onChild = self::matching($children, $parents, ReferenceSide::SOURCE, $fk);
+			$scope->metadata(self::class . '.child', $onChild, $relation);
+		}
 		if ($mutation instanceof RelationReplace) {
 			// Collective removals can identify only members already known to the session.
 			$tuple = $owner->getScalarTuple(array_values($fk));

@@ -8,9 +8,10 @@ use InvalidArgumentException;
 use LogicException;
 use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BehaviorResolver;
-use ON\Data\Behavior\RegistryBehavior;
+use ON\Data\Behavior\Timestamps;
 use ON\Data\DataRuntimeProvider;
 use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\CollectionHook;
 use ON\Data\Definition\DefinitionMetadata;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\InvalidDefinitionDataException;
@@ -84,28 +85,15 @@ final class BehaviorCompilerTest extends TestCase
 			$exported['collections']['override']['values']['metadata']['data']['behaviors'] ?? null,
 		);
 
-		// Resolve fresh runtime handlers against the cached schema.
-		$warmDefineField = new CompilerDefineFieldBehavior();
-		$warmRegistryBehavior = new CompilerRecordingRegistryBehavior();
-		$container = (new SimpleContainer())
-			->instance(CompilerDefineFieldBehavior::class, $warmDefineField)
-			->instance(CompilerRecordingRegistryBehavior::class, $warmRegistryBehavior);
-
+		$container = new SimpleContainer();
 		$warm = Registry::fromArray($reloadedPayload);
 		self::assertSame($exported, $warm->toArray());
 
 		$override = $warm->getCollection('override');
 		self::assertNotNull($override);
 
-		$behaviors = new BehaviorResolver($container);
-		self::assertSame(
-			[[$warmDefineField, ['field' => 'local']]],
-			$behaviors->forCollection($override),
-		);
-		self::assertSame(
-			[[$warmRegistryBehavior, ['tag' => 'cached']]],
-			$behaviors->forRegistry($warm),
-		);
+		self::assertTrue(BehaviorResolver::has($override, CompilerDefineFieldBehavior::class));
+		self::assertTrue(BehaviorResolver::hasOnRegistry($warm, CompilerRecordingRegistryBehavior::class));
 		self::assertTrue((new PolicyGate(new PolicyResolver($container)))->can(new OperationContext($override, Action::Get)));
 	}
 
@@ -131,48 +119,81 @@ final class BehaviorCompilerTest extends TestCase
 		self::assertSame($first->toArray(), $fromRestored->toArray());
 	}
 
-	public function testDynamicCollectionsRegistryAfterDefineOrderingAndMidBuildWithout(): void
+	public function testCollectionCallbacksReachLateCollectionsOnceAndRespectLocalDecisions(): void
 	{
-		$orderProbe = new class () extends RegistryBehavior {
-			public static function define(Definitions $definitions, array $options): void
+		$definitions = new Definitions();
+		$seen = [];
+		$definitions->on(CollectionHook::Define, static function (Collection $collection) use (&$seen): void {
+			$seen[] = $collection->getName();
+			$collection->use(CompilerDefineFieldBehavior::class, ['field' => 'default']);
+		});
+		$definitions->use(Timestamps::class);
+		$creator = new class () extends Behavior {
+			public static function define(Definitions $definitions, ?Collection $collection, array $options): void
+			{
+				$definitions->collection('late')->field('id', 'int');
+			}
+		};
+		$definitions->collection('posts')->use($creator::class)->use(CompilerDefineFieldBehavior::class, ['field' => 'local']);
+		$definitions->collection('excluded')->without(Timestamps::class)->without(CompilerDefineFieldBehavior::class);
+		$source = $definitions->toArray();
+		$registry = Registry::fromArray($definitions->build()->toArray());
+		self::assertSame(['posts', 'excluded', 'late'], $seen);
+		self::assertTrue($registry->getCollection('late')->hasField('created_at'));
+		self::assertTrue($registry->getCollection('late')->hasField('default'));
+		self::assertTrue($registry->getCollection('posts')->hasField('local'));
+		self::assertFalse($registry->getCollection('posts')->hasField('default'));
+		self::assertFalse($registry->getCollection('excluded')->hasField('default'));
+		self::assertFalse($registry->getCollection('excluded')->hasField('created_at'));
+		self::assertFalse(BehaviorResolver::hasOnRegistry($registry, Timestamps::class));
+		self::assertSame($source, $definitions->toArray());
+		$seen = [];
+		$definitions->build();
+		self::assertSame(['posts', 'excluded', 'late'], $seen);
+	}
+
+	public function testDynamicCollectionsRegistryValidationOrderingAndMidBuildWithout(): void
+	{
+		$orderProbe = new class () extends Behavior {
+			public static function define(Definitions $definitions, ?Collection $collection, array $options): void
 			{
 				CompilerTrace::record($definitions, 'reg:order.define');
 			}
 
-			public static function afterDefine(Definitions $definitions, array $options): void
+			public static function validate(Definitions $definitions, ?Collection $collection, array $options): void
 			{
 				CompilerTrace::record($definitions, 'reg:order.afterDefine:' . implode(',', array_keys($definitions->getCollections())));
 			}
 		};
 
-		$removedBeforeBuild = new class () extends RegistryBehavior {
-			public static function define(Definitions $definitions, array $options): void
+		$removedBeforeBuild = new class () extends Behavior {
+			public static function define(Definitions $definitions, ?Collection $collection, array $options): void
 			{
 				throw new RuntimeException('Pre-build removed registry behavior must not run.');
 			}
 		};
 
-		$removedMidBuild = new class () extends RegistryBehavior {
-			public static function define(Definitions $definitions, array $options): void
+		$removedMidBuild = new class () extends Behavior {
+			public static function define(Definitions $definitions, ?Collection $collection, array $options): void
 			{
 				CompilerTrace::record($definitions, 'reg:midRemoved.define');
 			}
 
-			public static function afterDefine(Definitions $definitions, array $options): void
+			public static function validate(Definitions $definitions, ?Collection $collection, array $options): void
 			{
 				CompilerTrace::record($definitions, 'reg:midRemoved.afterDefine');
 			}
 		};
 
-		$remover = new class () extends RegistryBehavior {
-			public static function define(Definitions $definitions, array $options): void
+		$remover = new class () extends Behavior {
+			public static function define(Definitions $definitions, ?Collection $collection, array $options): void
 			{
 				$definitions->without($options['target']);
 			}
 		};
 
-		$createSharedFiles = new class () extends RegistryBehavior {
-			public static function define(Definitions $definitions, array $options): void
+		$createSharedFiles = new class () extends Behavior {
+			public static function define(Definitions $definitions, ?Collection $collection, array $options): void
 			{
 				CompilerTrace::record($definitions, 'reg:files.define');
 				$definitions->collection('files')
@@ -183,7 +204,7 @@ final class BehaviorCompilerTest extends TestCase
 		};
 
 		$spawnDynamicCollection = new class () extends Behavior {
-			public static function define(Collection $collection, array $options): void
+			public static function define(Definitions $definitions, ?Collection $collection, array $options): void
 			{
 				CompilerTrace::record($collection->getDefinitions(), 'col:' . $collection->getName() . '.define');
 				$definitions = $collection->getDefinitions();
@@ -195,7 +216,7 @@ final class BehaviorCompilerTest extends TestCase
 				}
 			}
 
-			public static function validate(Collection $collection, array $options): void
+			public static function validate(Definitions $definitions, ?Collection $collection, array $options): void
 			{
 				CompilerTrace::record($collection->getDefinitions(), 'col:' . $collection->getName() . '.validate');
 			}
@@ -299,19 +320,19 @@ final class BehaviorCompilerTest extends TestCase
 	public function testBehaviorOrderingPreservesGlobalPositionsAndOverrides(): void
 	{
 		$a = new class () extends Behavior {
-			public static function define(Collection $collection, array $options): void
+			public static function define(Definitions $definitions, ?Collection $collection, array $options): void
 			{
 				CompilerTrace::record($collection->getDefinitions(), 'A:' . ($options['tag'] ?? ''));
 			}
 		};
 		$b = new class () extends Behavior {
-			public static function define(Collection $collection, array $options): void
+			public static function define(Definitions $definitions, ?Collection $collection, array $options): void
 			{
 				CompilerTrace::record($collection->getDefinitions(), 'B:' . ($options['tag'] ?? ''));
 			}
 		};
 		$c = new class () extends Behavior {
-			public static function define(Collection $collection, array $options): void
+			public static function define(Definitions $definitions, ?Collection $collection, array $options): void
 			{
 				CompilerTrace::record($collection->getDefinitions(), 'C:' . ($options['tag'] ?? ''));
 			}
@@ -319,8 +340,8 @@ final class BehaviorCompilerTest extends TestCase
 
 		$definitions = new Definitions();
 		$definitions
-			->use($a::class, ['tag' => 'globalA'])
-			->use($b::class, ['tag' => 'globalB']);
+			->use($a::class, ['tag' => 'globalA'], only: ['items'])
+			->use($b::class, ['tag' => 'globalB'], only: ['items']);
 		$definitions->collection('items')
 			->use($a::class, ['tag' => 'localA'])
 			->use($c::class, ['tag' => 'localC'])
@@ -336,27 +357,20 @@ final class BehaviorCompilerTest extends TestCase
 		);
 	}
 
-	public function testRejectsInvalidRegistrationsAndLateDeclarationsInAfterDefine(): void
+	public function testRejectsInvalidRegistrationsAndLateDeclarationsInValidation(): void
 	{
 		$definitions = new Definitions();
 
 		$invalidCalls = [
-			'RegistryBehavior with only' => fn () => $definitions->use(CompilerRecordingRegistryBehavior::class, only: ['posts']),
-			'RegistryBehavior with except' => fn () => $definitions->use(CompilerRecordingRegistryBehavior::class, except: ['posts']),
 			'Non-behavior class on Definitions::use' => fn () => $definitions->use(stdClass::class),
 			'Empty behavior on Definitions::use' => fn () => $definitions->use(''),
 			'Abstract Behavior on Definitions::use' => fn () => $definitions->use(Behavior::class),
-			'Abstract RegistryBehavior on Definitions::use' => fn () => $definitions->use(RegistryBehavior::class),
 			'Empty only filter entry' => fn () => $definitions->use(CompilerDefineFieldBehavior::class, only: ['']),
-			'Behavior passed to Definitions::without' => fn () => $definitions->without(CompilerDefineFieldBehavior::class),
-			'Abstract RegistryBehavior passed to Definitions::without' => fn () => $definitions->without(RegistryBehavior::class),
 			'Invalid policy on Collection::policy' => fn () => $definitions->collection('item')->policy(stdClass::class),
 			'Interface policy on Collection::policy' => fn () => $definitions->collection('item')->policy(CollectionPolicyInterface::class),
 			'Abstract policy on Collection::policy' => fn () => $definitions->collection('item')->policy(AbstractPolicy::class),
-			'RegistryBehavior on Collection::use' => fn () => $definitions->collection('item')->use(CompilerRecordingRegistryBehavior::class),
 			'Abstract Behavior on Collection::use' => fn () => $definitions->collection('item')->use(Behavior::class),
 			'Non-behavior on Collection::use' => fn () => $definitions->collection('item')->use(stdClass::class),
-			'RegistryBehavior on Collection::without' => fn () => $definitions->collection('item')->without(CompilerRecordingRegistryBehavior::class),
 		];
 
 		foreach ($invalidCalls as $label => $call) {
@@ -380,9 +394,9 @@ final class BehaviorCompilerTest extends TestCase
 		} catch (InvalidDefinitionDataException) {
 		}
 
-		// Late policy/use inside afterDefine() is rejected rather than silently dropped or leaked.
-		$lateRegistry = new class () extends RegistryBehavior {
-			public static function afterDefine(Definitions $definitions, array $options): void
+		// Late policy/use inside validate() is rejected rather than silently dropped or leaked.
+		$lateRegistry = new class () extends Behavior {
+			public static function validate(Definitions $definitions, ?Collection $collection, array $options): void
 			{
 				$definitions->collection('late')->policy(AllowAllPolicy::class);
 			}
@@ -398,8 +412,8 @@ final class BehaviorCompilerTest extends TestCase
 
 	public function testLateGlobalDeclarationsAreRejectedEvenWithoutCollections(): void
 	{
-		$late = new class () extends RegistryBehavior {
-			public static function afterDefine(Definitions $definitions, array $options): void
+		$late = new class () extends Behavior {
+			public static function validate(Definitions $definitions, ?Collection $collection, array $options): void
 			{
 				$definitions->use(CompilerDefineFieldBehavior::class);
 			}
@@ -412,7 +426,7 @@ final class BehaviorCompilerTest extends TestCase
 	public function testBehaviorCannotChangeOptionsAfterGeneratingItsFields(): void
 	{
 		$behavior = new class () extends Behavior {
-			public static function define(Collection $collection, array $options): void
+			public static function define(Definitions $definitions, ?Collection $collection, array $options): void
 			{
 				$collection->field($options['field'], 'string');
 				$collection->use(self::class, ['field' => 'different']);
@@ -459,9 +473,9 @@ final class CompilerTrace
 	}
 }
 
-final class CompilerRecordingRegistryBehavior extends RegistryBehavior
+final class CompilerRecordingRegistryBehavior extends Behavior
 {
-	public static function afterDefine(Definitions $definitions, array $options): void
+	public static function validate(Definitions $definitions, ?Collection $collection, array $options): void
 	{
 		$definitions->metadata('probe.summary', [
 			'afterDefineCollections' => array_keys($definitions->getCollections()),
@@ -471,12 +485,12 @@ final class CompilerRecordingRegistryBehavior extends RegistryBehavior
 
 final class CompilerDefineFieldBehavior extends Behavior
 {
-	public static function define(Collection $collection, array $options): void
+	public static function define(Definitions $definitions, ?Collection $collection, array $options): void
 	{
 		$collection->field((string) $options['field'], 'string');
 	}
 
-	public static function validate(Collection $collection, array $options): void
+	public static function validate(Definitions $definitions, ?Collection $collection, array $options): void
 	{
 		$definitions = $collection->getDefinitions();
 		$definitions->metadata('probe.validated', [...$definitions->getMetadata('probe.validated', []), $collection->getName()]);
@@ -489,7 +503,7 @@ final class CompilerSlugLikeBehavior extends Behavior
 	{
 	}
 
-	public static function define(Collection $collection, array $options): void
+	public static function define(Definitions $definitions, ?Collection $collection, array $options): void
 	{
 		$field = is_string($options['field'] ?? null) ? $options['field'] : 'slug';
 		$from = (array) ($options['from'] ?? 'title');
@@ -505,7 +519,7 @@ final class CompilerSlugLikeBehavior extends Behavior
 		$collection->unique($group === null ? [$field] : [$group, $field]);
 	}
 
-	public static function validate(Collection $collection, array $options): void
+	public static function validate(Definitions $definitions, ?Collection $collection, array $options): void
 	{
 		$from = (array) ($options['from'] ?? 'title');
 		foreach ($from as $source) {
@@ -528,20 +542,20 @@ final class CompilerOfflineBehavior extends Behavior
 		throw new RuntimeException('A build cannot instantiate a collection behavior.');
 	}
 
-	public static function define(Collection $collection, array $options): void
+	public static function define(Definitions $definitions, ?Collection $collection, array $options): void
 	{
 		$collection->field('code', 'string');
 	}
 }
 
-final class CompilerOfflineRegistryBehavior extends RegistryBehavior
+final class CompilerOfflineRegistryBehavior extends Behavior
 {
 	public function __construct()
 	{
 		throw new RuntimeException('A build cannot instantiate a registry behavior.');
 	}
 
-	public static function afterDefine(Definitions $definitions, array $options): void
+	public static function validate(Definitions $definitions, ?Collection $collection, array $options): void
 	{
 		$definitions->metadata('ready', $definitions->getCollection('items')->hasField('code'));
 	}

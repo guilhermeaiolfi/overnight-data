@@ -8,11 +8,10 @@ use Closure;
 use LogicException;
 use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BuiltinBehaviors;
-use ON\Data\Behavior\RegistryBehavior;
+use ON\Data\Behavior\On;
 use ON\Data\Behavior\Slug;
 use ON\Data\Behavior\TenantResolverInterface;
 use ON\Data\Behavior\TenantScoped;
-use ON\Data\Behavior\WriteBehaviorInterface;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -32,12 +31,13 @@ use ON\Data\Definition\Relation\ResolvesRelationMembers;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Operation\Action;
-use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\OperationHook;
+use ON\Data\Operation\Scoping;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\Enrichment;
 use ON\Data\ORM\Hook\ExecutionHook;
-use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
@@ -47,7 +47,6 @@ use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Relation\Loader\BelongsToLoader;
 use ON\Data\Query\Scope\Scope;
-use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
 use PDO;
@@ -852,11 +851,17 @@ final class TenantScopedTest extends TestCase
 			'CREATE TABLE comments (id INTEGER PRIMARY KEY AUTOINCREMENT, post_id INTEGER NOT NULL, title TEXT NOT NULL, tenant_id INTEGER NOT NULL)',
 		]);
 
-		$spy = new class () extends RegistryBehavior {
+		$spy = new class () extends Behavior {
 			public int $readScopeCalls = 0;
 
-			public function operationScope(OperationContext $context, ScopeContext $scope, array $options): ?Scope
+			#[On(OperationHook::Scope)]
+			public function filter(CollectionInterface $collection, Scoping $scope): ?Scope
 			{
+				$context = $scope->getOperation();
+				if ($context === null) {
+					return null;
+				}
+
 				if (in_array($context->operation, [Action::Get, Action::List], true)) {
 					$this->readScopeCalls++;
 				}
@@ -1203,18 +1208,17 @@ final class CustomSpecRelation extends DefinitionNode implements FixedTargetRela
 }
 
 /** Injects a reference to an existing record during command enrichment. */
-final class ForgedValueRefBehavior extends Behavior implements WriteBehaviorInterface
+final class ForgedValueRefBehavior extends Behavior
 {
 	public ?int $forgedPostId = null;
 
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(CommandHook::Enrich)]
+	public function forge(Command $command, Enrichment $scope): void
 	{
-		$posts = $collection->getRegistry()->getCollection('posts');
-		$hooks->on(CommandHook::Enrich, function (Command $command) use ($posts): void {
-			if ($posts !== null && $this->forgedPostId !== null && $command->kind === ChangeOperation::Create) {
-				$post = new Record($posts, $posts->getKey($this->forgedPostId));
-				$command->values->set('post_id', $post->ref('id'));
-			}
-		});
+		$posts = $command->getCollection()->getRegistry()->getCollection('posts');
+		if ($posts !== null && $this->forgedPostId !== null && $command->kind === ChangeOperation::Create) {
+			$post = new Record($posts, $posts->getKey($this->forgedPostId));
+			$command->values->set('post_id', $post->ref('id'));
+		}
 	}
 }

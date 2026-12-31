@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition;
 
+use Closure;
 use InvalidArgumentException;
+use LogicException;
 use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BehaviorBundleInterface;
-use ON\Data\Behavior\BehaviorHandlers;
 use ON\Data\Behavior\BehaviorSet;
-use ON\Data\Behavior\RegistryBehavior;
 use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Build\OperationDefinitionCompiler;
 use ON\Data\Definition\Collection\Collection;
@@ -23,7 +23,6 @@ use ON\Data\Definition\Internal\MetadataPath;
 use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Definition\Relation\BuildableRelationInterface;
 use ON\Data\Definition\Relation\ForeignKeySpec;
-use ReflectionClass;
 
 /**
  * Mutable authoring source for schema definitions.
@@ -53,6 +52,29 @@ class Definitions implements CollectionLookupInterface
 
 	/** @var array<string, mixed> */
 	private array $passthrough = [];
+
+	/** @var array<string, list<Closure(Collection): void>> Build callbacks never enter the exported graph. */
+	private array $collectionHooks = [];
+	private bool $definingCollections = false;
+
+	/** @param Closure(Collection): void $handler */
+	public function on(CollectionHook $point, Closure $handler): static
+	{
+		if ($this->definingCollections) {
+			throw new LogicException('Register collection hooks before collection definition starts.');
+		}
+		$this->collectionHooks[$point->name][] = $handler;
+
+		return $this;
+	}
+
+	/** @internal @return list<Closure(Collection): void> */
+	public function beginCollections(): array
+	{
+		$this->definingCollections = true;
+
+		return $this->collectionHooks[CollectionHook::Define->name] ?? [];
+	}
 
 	public function __construct()
 	{
@@ -284,9 +306,9 @@ class Definitions implements CollectionLookupInterface
 	}
 
 	/**
-	 * Register a {@see RegistryBehavior} or global collection {@see Behavior} during authoring.
+	 * Register on the definitions, or explicitly select collections with only/except.
 	 *
-	 * @param class-string<Behavior|RegistryBehavior>|BehaviorSet|BehaviorBundleInterface $behavior
+	 * @param class-string<Behavior>|BehaviorSet|BehaviorBundleInterface $behavior
 	 * @param array<string, mixed> $options
 	 * @param list<string> $only
 	 * @param list<string> $except
@@ -294,56 +316,42 @@ class Definitions implements CollectionLookupInterface
 	public function use(string|BehaviorSet|BehaviorBundleInterface $behavior, array $options = [], array $only = [], array $except = []): static
 	{
 		if (! is_string($behavior)) {
-			foreach (BehaviorSet::from($behavior)->getDeclarations($options, $only === [] && $except === []) as $class => $values) {
+			$set = BehaviorSet::from($behavior);
+			foreach ($set->getDeclarations($options, registry: $only === [] && $except === []) as $class => $values) {
 				$this->use($class, $values, $only, $except);
 			}
 
 			return $this;
 		}
 
-		if (trim($behavior) !== '' && is_a($behavior, RegistryBehavior::class, true) && ! (new ReflectionClass($behavior))->isAbstract()) {
-			if ($only !== [] || $except !== []) {
-				throw new InvalidArgumentException("RegistryBehavior '{$behavior}' does not support 'only' or 'except' filters.");
-			}
-
+		if ($only === [] && $except === []) {
+			BehaviorSet::validate($behavior);
 			$pending = $this->getPendingRegistryBehaviors();
 			$pending[$behavior] = $options;
 
 			return $this->set('pendingRegistryBehaviors', $pending);
 		}
 
-		if (trim($behavior) !== '' && is_a($behavior, Behavior::class, true) && ! (new ReflectionClass($behavior))->isAbstract()) {
-			$normalizedOnly = self::normalizeCollectionFilter($only, 'only', $behavior);
-			$normalizedExcept = self::normalizeCollectionFilter($except, 'except', $behavior);
+		BehaviorSet::validateCollection($behavior);
+		$pending = $this->getPendingGlobalBehaviors();
+		$pending[] = [
+			'behavior' => $behavior,
+			'options' => $options,
+			'only' => self::normalizeCollectionFilter($only, 'only', $behavior),
+			'except' => self::normalizeCollectionFilter($except, 'except', $behavior),
+		];
 
-			$pending = $this->getPendingGlobalBehaviors();
-			$pending[] = [
-				'behavior' => $behavior,
-				'options' => $options,
-				'only' => $normalizedOnly,
-				'except' => $normalizedExcept,
-			];
-
-			return $this->set('pendingGlobalBehaviors', $pending);
-		}
-
-		throw new InvalidArgumentException(sprintf("Invalid behavior '%s'.", $behavior));
+		return $this->set('pendingGlobalBehaviors', $pending);
 	}
 
 	/**
-	 * Remove a previously registered {@see RegistryBehavior} during authoring.
+	 * Remove a previously registered {@see Behavior} during authoring.
 	 *
-	 * @param class-string<RegistryBehavior> $behavior
+	 * @param class-string<Behavior> $behavior
 	 */
 	public function without(string $behavior): static
 	{
-		if (trim($behavior) === '' || ! is_a($behavior, RegistryBehavior::class, true) || (new ReflectionClass($behavior))->isAbstract()) {
-			throw new InvalidArgumentException(sprintf(
-				"Definitions::without() only removes RegistryBehavior subclasses; got '%s'.",
-				$behavior,
-			));
-		}
-
+		BehaviorSet::validate($behavior);
 		$pending = $this->getPendingRegistryBehaviors();
 		unset($pending[$behavior]);
 
@@ -357,11 +365,11 @@ class Definitions implements CollectionLookupInterface
 	/**
 	 * @internal
 	 *
-	 * @return array<class-string<RegistryBehavior>, array<string, mixed>>
+	 * @return array<class-string<Behavior>, array<string, mixed>>
 	 */
 	public function getPendingRegistryBehaviors(): array
 	{
-		return BehaviorHandlers::registrations($this->get('pendingRegistryBehaviors', []), RegistryBehavior::class);
+		return BehaviorSet::registrations($this->get('pendingRegistryBehaviors', []));
 	}
 
 	/**
@@ -394,10 +402,7 @@ class Definitions implements CollectionLookupInterface
 			}
 
 			$behavior = $rule['behavior'];
-			if (trim($behavior) === '' || ! is_a($behavior, Behavior::class, true) || (new ReflectionClass($behavior))->isAbstract()) {
-				throw new InvalidArgumentException(sprintf("Invalid behavior '%s'.", $behavior));
-			}
-
+			BehaviorSet::validateCollection($behavior);
 			/** @var class-string<Behavior> $behavior */
 			/** @var array<string, mixed> $options */
 			$options = $rule['options'];

@@ -6,6 +6,8 @@ namespace ON\Data\Operation;
 
 use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Hook\HookDispatcher;
+use ON\Data\Hook\Metadata;
 use ON\Data\Policy\PolicyResolver;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
@@ -27,10 +29,9 @@ final readonly class QueryScopePlanner
 	 * Plan a source-aware {@see ScopeContext} for all collections participating in an operation.
 	 *
 	 * When an {@see OperationContext} is supplied:
-	 * - Root scopes for `$context->collection` combine `$base`, behavior `operationScope()`, and policy `scope()`.
+	 * - Root scopes for `$context->collection` combine `$base`, root behavior scopes, and policy `scope()`.
 	 * - Nested scopes for every participating collection (including `$context->collection` when referenced
-	 *   as a self-relation in selections, joins, or correlated EXISTS filters) combine `$base`, behavior
-	 *   `scope()`, and policy `scope()`.
+	 *   as a self-relation in selections, joins, or correlated EXISTS filters) combine `$base`, nested behavior scopes, and policy `scope()`.
 	 *
 	 * Keeping root and nested scopes in separate {@see ScopeSet}s preserves distinct predicates that share
 	 * the same scope name (even for standard CRUD permissions) while keeping base, required, and
@@ -134,21 +135,10 @@ final readonly class QueryScopePlanner
 		bool $includePolicies,
 		bool $forRoot,
 	): ScopeSet {
-		foreach ($this->behaviors->forRegistry($collection->getRegistry(), $context) as [$handler, $options]) {
-			$scopeContext = new ScopeContext($scopes, $excluded);
-			$scope = $forRoot && $context !== null
-				? $handler->operationScope($context, $scopeContext, $options)
-				: $handler->scope($collection, $user, $scopeContext, $options);
-			if ($scope !== null) {
-				$scopes = $scopes->with($collection, $this->tag('scope', $scope));
-			}
-		}
-
-		foreach ($this->behaviors->forCollection($collection, $context) as [$handler, $options]) {
-			$scopeContext = new ScopeContext($scopes, $excluded);
-			$scope = $forRoot && $context !== null
-				? $handler->operationScope($context, $scopeContext, $options)
-				: $handler->scope($user, $scopeContext, $options);
+		$metadata = $context?->metadata ?? new Metadata();
+		foreach ($this->behaviors->handlers(OperationHook::Scope, $collection, $user) as [$handler, $binding]) {
+			$scoping = new Scoping($metadata, new ScopeContext($scopes, $excluded), $forRoot ? $context : null);
+			$scope = HookDispatcher::invoke($handler, $collection, $scoping, $binding);
 			if ($scope !== null) {
 				$scopes = $scopes->with($collection, $this->tag('scope', $scope));
 			}

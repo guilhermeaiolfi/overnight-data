@@ -336,16 +336,14 @@ class Collection extends DefinitionNode implements CollectionInterface
 		$this->assertMutable();
 
 		if (! is_string($behavior)) {
-			foreach (BehaviorSet::from($behavior)->getDeclarations($options, false) as $class => $values) {
+			foreach (BehaviorSet::from($behavior)->getDeclarations($options) as $class => $values) {
 				$this->use($class, $values);
 			}
 
 			return $this;
 		}
 
-		if (trim($behavior) === '' || ! is_a($behavior, Behavior::class, true) || (new ReflectionClass($behavior))->isAbstract()) {
-			throw new InvalidArgumentException("Invalid behavior '{$behavior}' for '{$this->getName()}'.");
-		}
+		BehaviorSet::validateCollection($behavior);
 
 		/** @var array<string, array<string, mixed>|null> $pending */
 		$pending = $this->getArray('pendingBehaviors');
@@ -366,9 +364,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 	{
 		$this->assertMutable();
 
-		if (trim($behavior) === '' || ! is_a($behavior, Behavior::class, true) || (new ReflectionClass($behavior))->isAbstract()) {
-			throw new InvalidArgumentException("Invalid behavior '{$behavior}' for '{$this->getName()}'.");
-		}
+		BehaviorSet::validate($behavior);
 
 		/** @var array<string, array<string, mixed>|null> $pending */
 		$pending = $this->getArray('pendingBehaviors');

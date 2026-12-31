@@ -13,27 +13,29 @@ use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Behavior\Blameable;
 use ON\Data\Behavior\BuiltinBehaviors;
 use ON\Data\Behavior\Clock;
-use ON\Data\Behavior\RegistryBehavior;
+use ON\Data\Behavior\On;
 use ON\Data\Behavior\Slug;
 use ON\Data\Behavior\SoftDeletePermission;
 use ON\Data\Behavior\SoftDeletes;
 use ON\Data\Behavior\TenantResolverInterface;
 use ON\Data\Behavior\TenantScoped;
 use ON\Data\Behavior\Timestamps;
-use ON\Data\Behavior\WriteBehaviorInterface;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
+use ON\Data\Hook\HookScope;
 use ON\Data\Key;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\OperationHook;
 use ON\Data\Operation\QueryScopePlanner;
+use ON\Data\Operation\Scoping;
 use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Hook\BeforeExecution;
 use ON\Data\ORM\Hook\CommandHook;
-use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\Policy\AbstractPolicy;
@@ -1051,14 +1053,15 @@ final class BuiltinPreviewBehavior extends Behavior
 
 	public ?OperationContext $context = null;
 
-	public static function define(Collection $collection, array $options): void
+	public static function define(Definitions $definitions, ?Collection $collection, array $options): void
 	{
 		self::$calls++;
 	}
 
-	public function operationFor(UnitEnum $permission, array $options): ?Action
+	#[On(OperationHook::Permission)]
+	public function action(UnitEnum $permission, HookScope $scope): ?Action
 	{
-		if (! ($options['enabled'] ?? false)) {
+		if (! ($scope->getOptions()['enabled'] ?? false)) {
 			return null;
 		}
 
@@ -1069,8 +1072,14 @@ final class BuiltinPreviewBehavior extends Behavior
 		};
 	}
 
-	public function operationScope(OperationContext $context, ScopeContext $scope, array $options): Scope
+	#[On(OperationHook::Scope)]
+	public function filter(CollectionInterface $collection, Scoping $scope): ?Scope
 	{
+		$context = $scope->getOperation();
+		if ($context === null) {
+			return null;
+		}
+
 		$this->context = $context;
 		$title = $context->permission === BuiltinPreviewAction::Preview ? 'Draft' : 'Plain';
 
@@ -1167,15 +1176,14 @@ final class BuiltinTitleRequiredValidator
 	}
 }
 
-final class BuiltinCommandSpyRegistryBehavior extends RegistryBehavior implements WriteBehaviorInterface
+final class BuiltinCommandSpyRegistryBehavior extends Behavior
 {
 	/** @var list<string> */
 	public array $commandCollections = [];
 
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(CommandHook::BeforeExecute)]
+	public function record(Command $command, BeforeExecution $scope): void
 	{
-		$hooks->on(CommandHook::BeforeExecute, function (Command $command): void {
-			$this->commandCollections[] = $command->getCollection()->getName();
-		});
+		$this->commandCollections[] = $command->getCollection()->getName();
 	}
 }

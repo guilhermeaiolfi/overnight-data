@@ -6,6 +6,8 @@ namespace ON\Data\Hook;
 
 use Closure;
 use LogicException;
+use ON\Data\DataRuntime;
+use ON\Data\Definition\Collection\CollectionInterface;
 use Throwable;
 
 /** Capabilities available to handlers until the hook point finishes. */
@@ -13,6 +15,44 @@ class HookScope
 {
 	private ?Metadata $metadata;
 	private ?HookDispatcher $dispatcher = null;
+	private ?Binding $binding = null;
+
+	/** @internal */
+	final public function setBinding(?Binding $binding): void
+	{
+		$this->binding = $binding;
+	}
+
+	/** @return array<string, mixed> */
+	final public function getOptions(): array
+	{
+		$this->getStorage();
+
+		return $this->binding?->options ?? [];
+	}
+
+	final public function getCollection(): ?CollectionInterface
+	{
+		$this->getStorage();
+
+		return $this->binding?->collection;
+	}
+
+	final public function getUser(): mixed
+	{
+		$this->getStorage();
+
+		return $this->binding?->user;
+	}
+
+	/** Trusted runtime for internal queries issued by a persistence behavior. */
+	final public function getRuntime(): DataRuntime
+	{
+		$this->getStorage();
+		$runtime = $this->binding?->runtime ?? throw new LogicException('Runtime access requires a persistence behavior.');
+
+		return $runtime();
+	}
 
 	/** @internal */
 	public function __construct(Metadata $metadata)
@@ -38,6 +78,7 @@ class HookScope
 
 	protected function expire(): void
 	{
+		$this->binding = null;
 		$this->metadata = null;
 		$this->dispatcher = null;
 	}

@@ -4,29 +4,33 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Execution;
 
-use Closure;
 use LogicException;
 use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BehaviorSet;
-use ON\Data\Behavior\WriteBehaviorInterface;
-use ON\Data\DataRuntime;
+use ON\Data\Behavior\On;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\Execution;
+use ON\Data\Operation\Middleware;
 use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\OperationHook;
+use ON\Data\Operation\Scoping;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\AfterExecution;
+use ON\Data\ORM\Hook\BeforeCommit;
+use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\Enrichment;
 use ON\Data\ORM\Hook\ExecutionHook;
-use ON\Data\ORM\Hook\HooksInterface;
+use ON\Data\ORM\Hook\FlushStatus;
 use ON\Data\ORM\Hook\OutcomeHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
-use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Record\Record;
 use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
@@ -82,11 +86,9 @@ final class WriteBehaviorTest extends TestCase
 		$session->create(['id' => 2], $notes);
 
 		$expected = [
-			['register', 'notes', 'runtime override', $user],
-			['register', 'audits', 'runtime', $user],
 			'existing notes',
-			['notes', [42], [1, 2]],
-			['audits', [42], [3]],
+			['notes', 'runtime override', $user, [42], [1, 2]],
+			['audits', 'runtime', $user, [42], [3]],
 			'existing session',
 		];
 		self::assertFalse($session->flush(forceRollback: true));
@@ -97,8 +99,8 @@ final class WriteBehaviorTest extends TestCase
 		$trace->events = [];
 		self::assertTrue($session->flush());
 		self::assertSame($expected, $trace->events);
-		self::assertSame($trace->handlers[0], $trace->handlers[1]);
-		self::assertSame($trace->handlers[2], $trace->handlers[3]);
+		self::assertNotSame($trace->handlers[0], $trace->handlers[1]);
+		self::assertNotSame($trace->handlers[2], $trace->handlers[3]);
 		self::assertNotSame($trace->handlers[0], $trace->handlers[2]);
 		self::assertSame([1, 2], array_column($db->table('notes')->select('id')->fetchAll(), 'id'));
 		self::assertSame([3], array_column($db->table('audits')->select('id')->fetchAll(), 'id'));
@@ -181,30 +183,31 @@ final class WriteBehaviorTest extends TestCase
 	}
 }
 
-final class AttemptWriteBehavior extends Behavior implements WriteBehaviorInterface
+final class AttemptWriteBehavior extends Behavior
 {
 	public function __construct(private readonly ?stdClass $trace = null)
 	{
 	}
 
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(ReportHook::BeforeCommit)]
+	public function report(array $outcomes, BeforeCommit $scope): void
 	{
-		$trace = $this->trace;
-		$name = $collection->getName();
-		$trace->events[] = ['register', $name, $options['source'], $user];
-		$trace->runtimes[] = $runtime;
-		$trace->handlers[] = $this;
+		$collection = $scope->getCollection();
+		$runtime = $scope->getRuntime();
+		$this->trace->runtimes[] = $runtime;
+		$this->trace->handlers[] = $this;
 		$lookup = $collection->getRegistry()->getCollection('lookup');
-		$hooks->on(ReportHook::BeforeCommit, static function () use ($trace, $name, $runtime, $lookup, $collection): void {
-			$trace->events[] = [
-				$name,
-				array_column($runtime->query($lookup)->fetchAll(), 'id'),
-				array_column($runtime->query($collection)->fetchAll(), 'id'),
-			];
-		});
-		$hooks->on(OutcomeHook::RolledBack, static function () use ($trace, $name): void {
-			$trace->events[] = ['rollback', $name];
-		});
+		$this->trace->events[] = [
+			$collection->getName(), $scope->getOptions()['source'], $scope->getUser(),
+			array_column($runtime->query($lookup)->fetchAll(), 'id'),
+			array_column($runtime->query($collection)->fetchAll(), 'id'),
+		];
+	}
+
+	#[On(OutcomeHook::RolledBack)]
+	public function rollback(mixed $error, FlushStatus $scope): void
+	{
+		$this->trace->events[] = ['rollback', $scope->getCollection()->getName()];
 	}
 }
 
@@ -212,17 +215,19 @@ final class ReadMiddleware extends Behavior
 {
 	public int $reads = 0;
 
-	public function handle(OperationContext $context, Closure $next, array $options): mixed
+	#[On(OperationHook::Handle)]
+	public function handle(OperationContext $context, Middleware $scope): mixed
 	{
 		$this->reads++;
 
-		return $next();
+		return $scope->next();
 	}
 }
 
-final class UnexpectedWriteBehavior extends Behavior implements WriteBehaviorInterface
+final class UnexpectedWriteBehavior extends Behavior
 {
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(CommandHook::Enrich)]
+	public function fail(Command $command, Enrichment $scope): void
 	{
 		throw new LogicException('Unexpected write hook registration.');
 	}
@@ -230,8 +235,14 @@ final class UnexpectedWriteBehavior extends Behavior implements WriteBehaviorInt
 
 final class NoteScope extends Behavior
 {
-	public function operationScope(OperationContext $context, ScopeContext $scope, array $options): Scope
+	#[On(OperationHook::Scope)]
+	public function filter(CollectionInterface $collection, Scoping $scope): ?Scope
 	{
+		$context = $scope->getOperation();
+		if ($context === null) {
+			return null;
+		}
+
 		$id = $context->permission === Action::Delete ? 1 : 2;
 
 		return new Scope('note', static fn (FieldSourceInterface $row) => $row->field('id')->eq($id), required: true);
@@ -240,8 +251,14 @@ final class NoteScope extends Behavior
 
 final class InternalLookupScope extends Behavior
 {
-	public function operationScope(OperationContext $context, ScopeContext $scope, array $options): Scope
+	#[On(OperationHook::Scope)]
+	public function filter(CollectionInterface $collection, Scoping $scope): ?Scope
 	{
+		$context = $scope->getOperation();
+		if ($context === null) {
+			return null;
+		}
+
 		return new Scope('hidden lookup', static fn (FieldSourceInterface $row) => $row->field('id')->eq(0), required: true);
 	}
 }

@@ -10,9 +10,11 @@ use ON\Data\Database\StorageValues;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Hook\HookScope;
 use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Hook\BeforeCommit;
+use ON\Data\ORM\Hook\BeforeExecution;
 use ON\Data\ORM\Hook\CommandHook;
-use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Support\FieldValues;
@@ -26,8 +28,10 @@ use Throwable;
  * inside the same flush transaction (`failSilently: false`) or best-effort after commit
  * (`failSilently: true`, the default).
  */
-final class Auditable extends Behavior implements WriteBehaviorInterface
+final class Auditable extends Behavior
 {
+	use AppliesToCollections;
+
 	public const string LOG_COLLECTION = 'audit_logs';
 
 	public function __construct(
@@ -36,7 +40,7 @@ final class Auditable extends Behavior implements WriteBehaviorInterface
 	) {
 	}
 
-	public static function define(Collection $collection, array $options): void
+	private static function defineCollection(Collection $collection, array $options): void
 	{
 		if (! is_bool($options['failSilently'] ?? true)) {
 			throw new InvalidArgumentException('Auditable failSilently must be a boolean.');
@@ -57,52 +61,72 @@ final class Auditable extends Behavior implements WriteBehaviorInterface
 		}
 	}
 
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(CommandHook::BeforeExecute)]
+	public function checkKey(Command $command, BeforeExecution $scope): void
 	{
-		$optional = $options['failSilently'] ?? true;
-		if (! $optional && $collection->hasPrimaryKey() && count($collection->getPrimaryKey()) > 1) {
-			$hooks->on(CommandHook::BeforeExecute, static function (Command $command) use ($collection): void {
-				if ($command->kind !== ChangeOperation::Create) {
-					return;
-				}
-				foreach ($collection->getPrimaryKeyFields() as $field) {
-					if ($field->isAutoIncrement() && ! isset($command->values->getAll()[$field->getName()])) {
-						throw new InvalidArgumentException('Strict auditing requires composite keys to be known before execution.');
-					}
-				}
-			});
+		$collection = $command->getCollection();
+		if (($scope->getOptions()['failSilently'] ?? true) || $command->kind !== ChangeOperation::Create
+			|| ! $collection->hasPrimaryKey() || count($collection->getPrimaryKey()) < 2) {
+			return;
 		}
+		foreach ($collection->getPrimaryKeyFields() as $field) {
+			if ($field->isAutoIncrement() && ! isset($command->values->getAll()[$field->getName()])) {
+				throw new InvalidArgumentException('Strict auditing requires composite keys to be known before execution.');
+			}
+		}
+	}
 
-		/** @param list<Outcome> $outcomes */
-		$hooks->on($optional ? ReportHook::Committed : ReportHook::BeforeCommit, function (array $outcomes) use ($collection, $user, $runtime, $optional): void {
-			$identities = [];
-			foreach ($outcomes as $outcome) {
-				$command = $outcome->command;
-				if ($command->getCollection() !== $collection || $outcome->affectedRows === 0) {
-					continue;
+	/** @param list<Outcome> $outcomes */
+	#[On(ReportHook::BeforeCommit)]
+	public function beforeCommit(array $outcomes, BeforeCommit $scope): void
+	{
+		if (! ($scope->getOptions()['failSilently'] ?? true)) {
+			$this->audit($outcomes, $scope, optional: false);
+		}
+	}
+
+	/** @param list<Outcome> $outcomes */
+	#[On(ReportHook::Committed)]
+	public function committed(array $outcomes, HookScope $scope): void
+	{
+		if ($scope->getOptions()['failSilently'] ?? true) {
+			$this->audit($outcomes, $scope, optional: true);
+		}
+	}
+
+	/** @param list<Outcome> $outcomes */
+	private function audit(array $outcomes, HookScope $scope, bool $optional): void
+	{
+		$collection = $scope->getCollection();
+		$user = $scope->getUser();
+		$runtime = $scope->getRuntime();
+		$identities = [];
+		foreach ($outcomes as $outcome) {
+			$command = $outcome->command;
+			if ($command->getCollection() !== $collection || $outcome->affectedRows === 0) {
+				continue;
+			}
+
+			try {
+				$record = $command->getRecord();
+				$identity = [];
+				if ($record !== null) {
+					$id = $record->getIdentity();
+					$identity = $this->outcomeIdentity($outcome, $identities[$id] ?? []);
+					$identities[$id] = $identity;
 				}
-
-				try {
-					$record = $command->getRecord();
-					$identity = [];
-					if ($record !== null) {
-						$id = $record->getIdentity();
-						$identity = $this->outcomeIdentity($outcome, $identities[$id] ?? []);
-						$identities[$id] = $identity;
-					}
-					$action = $command->permission?->name ?? match ($command->logicalOperation) {
-						ChangeOperation::Create => 'insert',
-						ChangeOperation::Update => 'update',
-						ChangeOperation::Delete => 'delete',
-					};
-					$this->append($collection, FieldValues::toPhp($collection, $identity, $runtime->getGateway()), $action, $user, $runtime);
-				} catch (Throwable $error) {
-					if (! $optional) {
-						throw $error;
-					}
+				$action = $command->permission?->name ?? match ($command->logicalOperation) {
+					ChangeOperation::Create => 'insert',
+					ChangeOperation::Update => 'update',
+					ChangeOperation::Delete => 'delete',
+				};
+				$this->append($collection, FieldValues::toPhp($collection, $identity, $runtime->getGateway()), $action, $user, $runtime);
+			} catch (Throwable $error) {
+				if (! $optional) {
+					throw $error;
 				}
 			}
-		});
+		}
 	}
 
 	/**

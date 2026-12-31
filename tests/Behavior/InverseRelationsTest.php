@@ -4,13 +4,12 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Behavior;
 
+use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\InverseRelations;
-use ON\Data\Behavior\WriteBehaviorInterface;
+use ON\Data\Behavior\On;
 use ON\Data\DataRuntime;
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
-use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\RelationHook;
 use ON\Data\ORM\Hook\RelationObservation;
@@ -114,14 +113,13 @@ final class InverseRelationsTest extends TestCase
 	}
 }
 
-final class DestinationOnly implements WriteBehaviorInterface
+final class DestinationOnly extends Behavior
 {
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(RelationHook::Planned)]
+	public function planned(RelationMutationInterface $mutation, RelationObservation $scope): void
 	{
-		if ($collection->getName() === 'users') {
-			$hooks->on(RelationHook::Planned, static function (RelationMutationInterface $mutation, RelationObservation $scope): void {
-				$scope->observe(new RelationLink($mutation->getTargets()[0], 'users', $mutation->getOwner()));
-			});
+		if ($scope->getCollection()->getName() === 'users') {
+			$scope->observe(new RelationLink($mutation->getTargets()[0], 'users', $mutation->getOwner()));
 		}
 	}
 }

@@ -8,7 +8,6 @@ use ON\Data\Behavior\BehaviorBundleInterface;
 use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Behavior\BehaviorSet;
 use ON\Data\Behavior\DefaultBehaviors;
-use ON\Data\Definition\DefinitionMetadata;
 use ON\Data\Definition\Registry;
 use ON\Data\Policy\PolicyGate;
 use ON\Data\Policy\PolicyResolver;
@@ -58,20 +57,8 @@ final readonly class Execution
 		if (isset($this->active[$registry])) {
 			return $this->active[$registry];
 		}
-		if ($this->behaviors->hasActiveRuntimeBehaviors($registry)) {
-			return $this->active[$registry] = true;
-		}
-		// Registries are sealed before execution. A nested source can have its own scope.
-		if ($registry->getMetadata(DefinitionMetadata::REGISTRY_BEHAVIORS, []) !== []) {
-			return $this->active[$registry] = true;
-		}
-		foreach ($registry->allCollections() as $collection) {
-			if ($collection->getMetadata(DefinitionMetadata::BEHAVIORS, []) !== []) {
-				return $this->active[$registry] = true;
-			}
-		}
 
-		return $this->active[$registry] = false;
+		return $this->active[$registry] = $this->behaviors->appliesTo($registry);
 	}
 
 	public function authorize(OperationContext $context): void

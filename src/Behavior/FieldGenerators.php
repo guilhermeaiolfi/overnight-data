@@ -6,8 +6,6 @@ namespace ON\Data\Behavior;
 
 use Closure;
 use InvalidArgumentException;
-use ON\Data\DataRuntime;
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Field\Generator\FieldGeneratorFactory;
 use ON\Data\Definition\Field\Generator\GenerationContext;
@@ -20,7 +18,6 @@ use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Behavior\DependentFieldGeneratorInterface;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\Enrichment;
-use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -29,41 +26,45 @@ use ON\Data\Record\ValueRef;
 use RuntimeException;
 
 /** Runs PHP generators after ordinary assignments, before the command is frozen. */
-final class FieldGenerators implements WriteBehaviorInterface
+final class FieldGenerators extends Behavior
 {
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(CommandHook::Enrich)]
+	public function enrich(Command $command, Enrichment $scope): ?Closure
 	{
-		$fields = [];
-		foreach ($collection->getFields() as $name => $field) {
-			$config = $field->getGenerator();
-			if ($config !== null && is_a($config['class'], PhpFieldGeneratorInterface::class, true)) {
-				$fields[$name] = $field;
+		$collection = $command->getCollection();
+		$fields = $scope->getMetadata(self::class, null, $collection);
+		if ($fields === null) {
+			$fields = [];
+			foreach ($collection->getFields() as $name => $field) {
+				$config = $field->getGenerator();
+				if ($config !== null && is_a($config['class'], PhpFieldGeneratorInterface::class, true)) {
+					$fields[$name] = $field;
+				}
 			}
+			$scope->metadata(self::class, $fields, $collection);
 		}
 		if ($fields === []) {
-			return;
+			return null;
 		}
 
-		$gateway = $runtime->getGateway();
-		$hooks->on(CommandHook::Enrich, function (Command $command, Enrichment $scope) use ($fields, $gateway): ?Closure {
-			$when = match ($command->kind) {
-				ChangeOperation::Create => When::INSERT,
-				ChangeOperation::Update => When::UPDATE,
-				ChangeOperation::Delete => null,
-			};
-			if ($when === null) {
-				return null;
-			}
-			$pending = array_filter($fields, static fn (FieldInterface $field): bool => $field->isGeneratedWhen($when));
-			if ($pending === []) {
-				return null;
-			}
+		$when = match ($command->kind) {
+			ChangeOperation::Create => When::INSERT,
+			ChangeOperation::Update => When::UPDATE,
+			ChangeOperation::Delete => null,
+		};
+		if ($when === null) {
+			return null;
+		}
+		$pending = array_filter($fields, static fn (FieldInterface $field): bool => $field->isGeneratedWhen($when));
+		if ($pending === []) {
+			return null;
+		}
 
-			// Let collection and session hooks supply explicit inputs before applying defaults.
-			$scope->reportProgress();
+		// Let collection and session hooks supply explicit inputs before applying defaults.
+		$scope->reportProgress();
+		$gateway = $scope->getRuntime()->getGateway();
 
-			return fn (): ?Closure => $this->generate($command, $scope, $gateway, $when, $pending);
-		});
+		return fn (): ?Closure => $this->generate($command, $scope, $gateway, $when, $pending);
 	}
 
 	/**

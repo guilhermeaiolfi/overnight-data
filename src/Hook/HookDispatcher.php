@@ -53,6 +53,19 @@ final class HookDispatcher
 		}
 	}
 
+	/** Invoke a result-producing hook. Its result belongs to the caller, including closures. */
+	public static function invoke(Closure $handler, mixed $subject, HookScope $scope, Binding $binding): mixed
+	{
+		$expire = $scope->enter(new self());
+		$scope->setBinding($binding);
+
+		try {
+			return $handler($subject, $scope);
+		} finally {
+			$expire();
+		}
+	}
+
 	public function reportProgress(): void
 	{
 		$this->progressed = true;

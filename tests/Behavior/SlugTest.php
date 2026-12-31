@@ -5,22 +5,24 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Behavior;
 
 use InvalidArgumentException;
+use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BuiltinBehaviors;
-use ON\Data\Behavior\RegistryBehavior;
+use ON\Data\Behavior\On;
 use ON\Data\Behavior\Slug;
 use ON\Data\Behavior\SoftDeletes;
 use ON\Data\Behavior\TenantResolverInterface;
 use ON\Data\Behavior\TenantScoped;
 use ON\Data\Database\SqlRuntimeFactory;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Operation\Action;
-use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\OperationHook;
+use ON\Data\Operation\Scoping;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Scope\Scope;
-use ON\Data\Query\Scope\ScopeContext;
 use PDO;
 use PHPUnit\Framework\TestCase;
 
@@ -345,11 +347,17 @@ final class SlugTest extends TestCase
 			slug TEXT NOT NULL UNIQUE
 		)');
 
-		$spy = new class () extends RegistryBehavior {
+		$spy = new class () extends Behavior {
 			public int $readScopeCalls = 0;
 
-			public function operationScope(OperationContext $context, ScopeContext $scope, array $options): ?Scope
+			#[On(OperationHook::Scope)]
+			public function filter(CollectionInterface $collection, Scoping $scope): ?Scope
 			{
+				$context = $scope->getOperation();
+				if ($context === null) {
+					return null;
+				}
+
 				if (in_array($context->operation, [Action::Get, Action::List], true)) {
 					$this->readScopeCalls++;
 				}

@@ -4,32 +4,35 @@ declare(strict_types=1);
 
 namespace ON\Data\Behavior;
 
-use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
-use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\ORM\Hook\HooksInterface;
+use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\Enrichment;
+use ON\Data\ORM\Planning\Command;
 use ON\Data\Policy\Exception\AccessDeniedException;
 
 /**
  * Maintains server-owned `created_at` and `updated_at` datetime fields on inserts and updates.
  */
-final class Timestamps extends Behavior implements WriteBehaviorInterface
+final class Timestamps extends Behavior
 {
-	use RegistersServerStamps;
+	use AppliesToCollections;
+
+	use ServerStamps;
 
 	public function __construct(private readonly Clock $clock)
 	{
 	}
 
-	public static function define(Collection $collection, array $options): void
+	private static function defineCollection(Collection $collection, array $options): void
 	{
 		$collection->field('created_at', 'datetime');
 		$collection->field('updated_at', 'datetime');
 	}
 
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(CommandHook::Enrich)]
+	public function enrich(Command $command, Enrichment $scope): void
 	{
-		$this->registerStamps($hooks, $collection, 'created_at', 'updated_at', $this->stamps(...), $user, $runtime->getGateway());
+		$this->applyStamps($command, $scope, 'created_at', 'updated_at');
 	}
 
 	/** @return array<string, mixed> */

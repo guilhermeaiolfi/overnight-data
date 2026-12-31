@@ -18,6 +18,9 @@ final class BehaviorSet
 	/** @var array<string, array<class-string, array<string, mixed>>> */
 	private array $collections = [];
 
+	/** @var array<class-string, array<string, mixed>> */
+	private array $flush = [];
+
 	/** @var array<class-string, true> */
 	private array $composing = [];
 
@@ -53,7 +56,7 @@ final class BehaviorSet
 			return $result;
 		}
 
-		self::validate($behavior);
+		self::validateCollection($behavior, $this->flush);
 		$next->global[$behavior] = $options;
 
 		return $next;
@@ -70,21 +73,43 @@ final class BehaviorSet
 		if ($name === '') {
 			throw new InvalidArgumentException('Collection name cannot be empty.');
 		}
-		self::validate($behavior);
-		if (is_a($behavior, RegistryBehavior::class, true) || is_a($behavior, FlushBehaviorInterface::class, true)) {
-			throw new InvalidArgumentException("Cannot restrict '{$behavior}' to one collection.");
-		}
+		self::validateCollection($behavior, $this->flush);
 		$next = clone $this;
 		$next->collections[$name][$behavior] = $options;
 
 		return $next;
 	}
 
+	/**
+	 * Install one session-wide subscription per attempt, even without a registry.
+	 * @param class-string<Behavior> $behavior
+	 * @param array<string, mixed> $options
+	 */
+	public function forFlush(string $behavior, array $options = []): self
+	{
+		self::validate($behavior);
+		foreach ([$this->global, ...$this->collections] as $entries) {
+			if (isset($entries[$behavior])) {
+				throw new InvalidArgumentException("Cannot register '{$behavior}' both session-wide and per collection.");
+			}
+		}
+		$next = clone $this;
+		$next->flush[$behavior] = $options;
+
+		return $next;
+	}
+
+	/** @return array<class-string, array<string, mixed>> */
+	public function getFlushRegistrations(): array
+	{
+		return $this->flush;
+	}
+
 	/** Remove a global registration. Compiled declarations are independent. */
 	public function without(string $behavior): self
 	{
 		$next = clone $this;
-		unset($next->global[$behavior]);
+		unset($next->global[$behavior], $next->flush[$behavior]);
 
 		return $next;
 	}
@@ -101,7 +126,7 @@ final class BehaviorSet
 		if ($existing !== $replacement && isset($this->global[$replacement])) {
 			throw new InvalidArgumentException("Behavior '{$replacement}' is already registered.");
 		}
-		self::validate($replacement);
+		self::validateCollection($replacement, $this->flush);
 		$next = clone $this;
 		$next->global = [];
 		foreach ($this->global as $class => $values) {
@@ -118,20 +143,18 @@ final class BehaviorSet
 	/**
 	 * Expand an authoring bundle before the definition graph stores its metadata.
 	 * @internal
-	 * @return array<class-string<Behavior|RegistryBehavior>, array<string, mixed>>
+	 * @return array<class-string<Behavior>, array<string, mixed>>
 	 */
-	public function getDeclarations(array $options, bool $allowRegistry): array
+	public function getDeclarations(array $options, bool $registry = false): array
 	{
+		if (! $registry && $this->flush !== []) {
+			throw new InvalidArgumentException('Declare flush subscriptions on the definitions without collection filters.');
+		}
 		if ($options !== [] || $this->collections !== []) {
 			throw new InvalidArgumentException('Set options on each behavior and select collections on the definition.');
 		}
-		foreach ($this->global as $class => $_) {
-			if (! is_a($class, Behavior::class, true) && ! ($allowRegistry && is_a($class, RegistryBehavior::class, true))) {
-				throw new InvalidArgumentException("Behavior '{$class}' cannot be declared here.");
-			}
-		}
 
-		return $this->global;
+		return $this->global + $this->flush;
 	}
 
 	/** @return array<class-string, array<string, mixed>> */
@@ -149,7 +172,7 @@ final class BehaviorSet
 	/** Additions must preserve existing options and relative ordering. */
 	public function includes(self $other): bool
 	{
-		if (array_intersect_key($this->global, $other->global) !== $other->global) {
+		if (array_intersect_key($this->flush, $other->flush) !== $other->flush || array_intersect_key($this->global, $other->global) !== $other->global) {
 			return false;
 		}
 		foreach ($other->collections as $name => $entries) {
@@ -168,13 +191,43 @@ final class BehaviorSet
 		return true;
 	}
 
-	private static function validate(string $class): void
+	/** @return array<class-string<Behavior>, array<string, mixed>> */
+	public static function registrations(mixed $raw): array
 	{
-		if ((! is_a($class, Behavior::class, true) && ! is_a($class, RegistryBehavior::class, true)
-			&& ! is_a($class, WriteBehaviorInterface::class, true) && ! is_a($class, FlushBehaviorInterface::class, true))
-			|| ! (new ReflectionClass($class))->isInstantiable()
-		) {
+		if (! is_array($raw)) {
+			throw new InvalidArgumentException('Expected an array of behavior registrations.');
+		}
+		foreach ($raw as $class => $options) {
+			if (! is_string($class) || ! is_array($options)) {
+				throw new InvalidArgumentException('Invalid behavior registration.');
+			}
+			self::validate($class);
+		}
+
+		return $raw;
+	}
+
+	/** @internal */
+	public static function validate(string $class): void
+	{
+		static $valid = [];
+		if (isset($valid[$class])) {
+			return;
+		}
+		if (! is_a($class, Behavior::class, true) || ! (new ReflectionClass($class))->isInstantiable()) {
 			throw new InvalidArgumentException("Invalid behavior '{$class}'.");
+		}
+		Subscriptions::for($class);
+		$valid[$class] = true;
+	}
+
+	/** @internal */
+	public static function validateCollection(string $class, array $session = []): void
+	{
+		self::validate($class);
+		Subscriptions::assertCollection($class);
+		if (isset($session[$class])) {
+			throw new InvalidArgumentException("Cannot register '{$class}' both session-wide and per collection.");
 		}
 	}
 }

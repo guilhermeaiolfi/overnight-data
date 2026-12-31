@@ -6,6 +6,7 @@ namespace ON\Data\Operation;
 
 use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Hook\Metadata;
 use ON\Data\Key;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Expression\StarExpression;
@@ -34,7 +35,7 @@ final class ReadOperation
 	/** @var array<int, CollectionInterface> */
 	private array $collections = [];
 
-	public function __construct(private readonly Execution $execution)
+	public function __construct(private readonly Execution $execution, private readonly Metadata $metadata = new Metadata())
 	{
 	}
 
@@ -65,7 +66,7 @@ final class ReadOperation
 		}
 		$collection = $root->getCollection();
 		$e = $this->execution;
-		if ($permission !== null && $e->behaviors->operationFor($collection, $permission) !== $action) {
+		if ($permission !== null && $e->behaviors->operationFor($collection, $permission, $this->metadata, $e->user) !== $action) {
 			throw AccessDeniedException::forUser($e->user);
 		}
 		$context = $this->inspect($root, $action, $key, $permission);
@@ -146,6 +147,7 @@ final class ReadOperation
 			parent: $parent,
 			relation: $relationName,
 			permission: $permission,
+			metadata: $this->metadata,
 		);
 		$this->execution->authorize($context);
 		foreach ($origins as [$owner, $fields]) {
@@ -157,6 +159,7 @@ final class ReadOperation
 				fields: array_keys($fields),
 				parent: $parent,
 				relation: $context->relation,
+				metadata: $this->metadata,
 			));
 		}
 		$this->inspected[spl_object_id($source)] = $context;
@@ -177,7 +180,7 @@ final class ReadOperation
 
 			$execution = $this->execution;
 			$child->deferTargetAccess(static function (SelectQuery $target) use ($execution, $context, $relation, $childAction): SelectQuery {
-				$access = new self($execution);
+				$access = new self($execution, $context->metadata);
 				$query = $target->rebind(SourceMap::inspecting($access->field(...), $access->query(...)));
 				$access->inspect($query, $childAction, parent: $context, relationName: $relation->getName());
 

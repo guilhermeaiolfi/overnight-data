@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Behavior;
 
-use Closure;
 use DateTimeImmutable;
 use Fiber;
 use InvalidArgumentException;
@@ -14,13 +13,15 @@ use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Behavior\BehaviorSet;
 use ON\Data\Behavior\Clock;
-use ON\Data\Behavior\RegistryBehavior;
+use ON\Data\Behavior\On;
 use ON\Data\Behavior\TenantResolverInterface;
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\UnbuiltDefinitionException;
+use ON\Data\Hook\HookScope;
 use ON\Data\Operation\Action;
+use ON\Data\Operation\Middleware;
 use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\OperationHook;
 use ON\Data\Support\SimpleContainer;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
@@ -33,32 +34,34 @@ final class BehaviorResolverTest extends TestCase
 	{
 		$events = [];
 
-		$regA = new class ($events) extends RegistryBehavior {
+		$regA = new class ($events) extends Behavior {
 			/** @param list<string> $events */
 			public function __construct(private array &$events)
 			{
 			}
 
-			public function handle(OperationContext $context, Closure $next, array $options): mixed
+			#[On(OperationHook::Handle)]
+			public function handle(OperationContext $context, Middleware $scope): mixed
 			{
 				$this->events[] = 'regA:before';
-				$result = $next();
+				$result = $scope->next();
 				$this->events[] = 'regA:after';
 
 				return $result;
 			}
 		};
 
-		$regB = new class ($events) extends RegistryBehavior {
+		$regB = new class ($events) extends Behavior {
 			/** @param list<string> $events */
 			public function __construct(private array &$events)
 			{
 			}
 
-			public function handle(OperationContext $context, Closure $next, array $options): mixed
+			#[On(OperationHook::Handle)]
+			public function handle(OperationContext $context, Middleware $scope): mixed
 			{
 				$this->events[] = 'regB:before';
-				$result = $next();
+				$result = $scope->next();
 				$this->events[] = 'regB:after';
 
 				return $result;
@@ -71,10 +74,11 @@ final class BehaviorResolverTest extends TestCase
 			{
 			}
 
-			public function handle(OperationContext $context, Closure $next, array $options): mixed
+			#[On(OperationHook::Handle)]
+			public function handle(OperationContext $context, Middleware $scope): mixed
 			{
 				$this->events[] = 'colA:before';
-				$result = $next();
+				$result = $scope->next();
 				$this->events[] = 'colA:after';
 
 				return $result;
@@ -87,10 +91,11 @@ final class BehaviorResolverTest extends TestCase
 			{
 			}
 
-			public function handle(OperationContext $context, Closure $next, array $options): mixed
+			#[On(OperationHook::Handle)]
+			public function handle(OperationContext $context, Middleware $scope): mixed
 			{
 				$this->events[] = 'colB:before';
-				$result = $next();
+				$result = $scope->next();
 				$this->events[] = 'colB:after';
 
 				return $result;
@@ -135,80 +140,24 @@ final class BehaviorResolverTest extends TestCase
 		], $events);
 	}
 
-	public function testTransientFactoryHandlersAreStableWithinAnOperationAndIsolatedAcrossOperations(): void
+	public function testTransientFactoriesControlHandlerLifetimeEvenForNestedReads(): void
 	{
-		$createdCol = 0;
-		$createdReg = 0;
-
-		$container = (new SimpleContainer())
-			->factory(ResolverTransientBehavior::class, static function () use (&$createdCol): ResolverTransientBehavior {
-				$createdCol++;
-
-				return new ResolverTransientBehavior($createdCol);
-			})
-			->factory(ResolverTransientRegistryBehavior::class, static function () use (&$createdReg): ResolverTransientRegistryBehavior {
-				$createdReg++;
-
-				return new ResolverTransientRegistryBehavior($createdReg);
-			});
-
-		$definitions = new Definitions();
-		$definitions->use(ResolverTransientRegistryBehavior::class);
-		$definitions->collection('items')
-			->use(ResolverTransientBehavior::class)
-			->primaryKey('id')
-			->field('id', 'int')->end();
-
-		$registry = $definitions->build();
-		$items = $registry->getCollection('items');
-		self::assertNotNull($items);
-
-		// Reset counts after build() so assertions measure runtime operation isolation only.
-		$createdCol = 0;
-		$createdReg = 0;
-
-		$resolver = new BehaviorResolver($container);
-
-		$op1 = new OperationContext($items, Action::Update);
-		$outer = $resolver->forCollection($items, $op1)[0][0];
-		$outerRegistry = $resolver->forRegistry($registry, $op1)[0][0];
-		$resolver->run($op1, static function () use ($resolver, $items, $outer, $outerRegistry, $registry): void {
-			$nested = new OperationContext($items, Action::Get);
-			$resolver->run($nested, static function () use ($resolver, $items, $outer, $outerRegistry, $registry, $nested): void {
-				self::assertNotSame($outer, $resolver->forCollection($items, $nested)[0][0]);
-				self::assertNotSame($outerRegistry, $resolver->forRegistry($registry, $nested)[0][0]);
-			});
+		$created = 0;
+		$container = (new SimpleContainer())->factory(ResolverTransientBehavior::class, static function () use (&$created): ResolverTransientBehavior {
+			return new ResolverTransientBehavior(++$created);
 		});
-		self::assertSame($outer, $resolver->forCollection($items, $op1)[0][0]);
-		self::assertSame($outerRegistry, $resolver->forRegistry($registry, $op1)[0][0]);
-
-		$op2 = new OperationContext($items, Action::Update);
-		$op2Col = $resolver->run($op2, static fn () => $resolver->forCollection($items, $op2)[0][0]);
-		self::assertNotSame($outer, $op2Col);
-		self::assertSame(3, $createdCol);
-		self::assertSame(3, $createdReg);
-	}
-
-	public function testSuspendedOperationDoesNotShareItsHandlersWithUnrelatedLookups(): void
-	{
 		$definitions = new Definitions();
-		$definitions->collection('posts')->use(ResolverTransientBehavior::class);
-		$container = (new SimpleContainer())->factory(
-			ResolverTransientBehavior::class,
-			static fn () => new ResolverTransientBehavior(1),
-		);
-		$posts = $definitions->build()->getCollection('posts');
-		self::assertNotNull($posts);
+		$definitions->collection('items')->use(ResolverTransientBehavior::class);
+		$items = $definitions->build()->getCollection('items');
 		$resolver = new BehaviorResolver($container);
-		$operation = new OperationContext($posts, Action::Create);
+		$operation = new OperationContext($items, Action::Get);
+		$nested = new OperationContext($items, Action::Get);
 		$fiber = new Fiber(static fn () => $resolver->run($operation, static fn () => Fiber::suspend()));
 		$fiber->start();
-		$inside = $resolver->forCollection($posts, $operation)[0][0];
-		$outside = $resolver->forCollection($posts)[0][0];
-		$fiber->resume();
-
-		self::assertNotSame($inside, $outside);
-		self::assertSame($inside, $resolver->forCollection($posts, $operation)[0][0]);
+		self::assertSame([2, 'nested'], $resolver->run($nested, static fn () => 'nested'));
+		$fiber->resume('outer');
+		self::assertSame([1, 'outer'], $fiber->getReturn());
+		self::assertSame([3, 'again'], $resolver->run(new OperationContext($items, Action::Get), static fn () => 'again'));
 	}
 
 	public function testRuntimeOnlyRegistrationsAttachWithoutMutatingSealedRegistry(): void
@@ -230,25 +179,27 @@ final class BehaviorResolverTest extends TestCase
 			{
 			}
 
-			public function handle(OperationContext $context, Closure $next, array $options): mixed
+			#[On(OperationHook::Handle)]
+			public function handle(OperationContext $context, Middleware $scope): mixed
 			{
-				$this->events[] = 'rev:' . ($options['table'] ?? '');
+				$this->events[] = 'rev:' . ($scope->getOptions()['table'] ?? '');
 
-				return $next();
+				return $scope->next();
 			}
 		};
 
-		$runtimeRegistryBehavior = new class ($events) extends RegistryBehavior {
+		$runtimeRegistryBehavior = new class ($events) extends Behavior {
 			/** @param list<string> $events */
 			public function __construct(private array &$events)
 			{
 			}
 
-			public function handle(OperationContext $context, Closure $next, array $options): mixed
+			#[On(OperationHook::Handle)]
+			public function handle(OperationContext $context, Middleware $scope): mixed
 			{
-				$this->events[] = 'runtimeReg:' . ($options['tag'] ?? '');
+				$this->events[] = 'runtimeReg:' . ($scope->getOptions()['tag'] ?? '');
 
-				return $next();
+				return $scope->next();
 			}
 		};
 
@@ -268,7 +219,7 @@ final class BehaviorResolverTest extends TestCase
 
 		// Instance checks see runtime-only registrations.
 		self::assertTrue($resolver->hasForCollection($posts, $revisionLike::class));
-		self::assertTrue($resolver->hasForRegistry($registry, $runtimeRegistryBehavior::class));
+		self::assertTrue($resolver->hasForCollection($posts, $runtimeRegistryBehavior::class));
 
 		$resolver->run(new OperationContext($posts, Action::Create), static function () use (&$events): void {
 			$events[] = 'write';
@@ -279,15 +230,17 @@ final class BehaviorResolverTest extends TestCase
 
 	public function testOperationForTranslatesCustomPermissionsAndDetectsConflicts(): void
 	{
-		$regBehavior = new class () extends RegistryBehavior {
-			public function operationFor(CollectionInterface $collection, UnitEnum $permission, array $options): ?Action
+		$regBehavior = new class () extends Behavior {
+			#[On(OperationHook::Permission)]
+			public function action(UnitEnum $permission, HookScope $scope): ?Action
 			{
 				return $permission === ResolverTestPermission::ViewDrafts ? Action::List : null;
 			}
 		};
 
 		$colConflict = new class () extends Behavior {
-			public function operationFor(UnitEnum $permission, array $options): ?Action
+			#[On(OperationHook::Permission)]
+			public function action(UnitEnum $permission, HookScope $scope): ?Action
 			{
 				return $permission === ResolverTestPermission::ViewDrafts ? Action::List : null;
 			}
@@ -330,12 +283,6 @@ final class BehaviorResolverTest extends TestCase
 		}
 
 		try {
-			$resolver->forCollection('posts', ResolverTransientRegistryBehavior::class);
-			self::fail('Expected RegistryBehavior in forCollection() to fail.');
-		} catch (InvalidArgumentException) {
-		}
-
-		try {
 			$resolver->with(stdClass::class);
 			self::fail('Expected a non-behavior class to fail.');
 		} catch (InvalidArgumentException) {
@@ -369,49 +316,24 @@ final class BehaviorResolverTest extends TestCase
 		$badResolver = new BehaviorResolver($badServices, behaviors: BehaviorSet::empty()->forCollection($builtPosts, ResolverTransientBehavior::class));
 
 		$this->expectException(InvalidArgumentException::class);
-		$badResolver->forCollection($builtPosts);
+		$badResolver->run(new OperationContext($builtPosts, Action::Get), static fn () => null);
 	}
 
-	public function testFailedOperationKeepsItsOwnHandlerForRollback(): void
+	public function testSharedHandlerHasFreshMetadataAfterFailure(): void
 	{
-		$created = 0;
-		$container = (new SimpleContainer())->factory(
-			ResolverTransientBehavior::class,
-			static function () use (&$created): ResolverTransientBehavior {
-				$created++;
-
-				return new ResolverTransientBehavior($created);
-			},
-		);
-
+		$behavior = new ResolverTransientBehavior(1);
 		$definitions = new Definitions();
-		$definitions->collection('items')
-			->use(ResolverTransientBehavior::class)
-			->primaryKey('id')
-			->field('id', 'int')->end();
+		$definitions->collection('items')->use($behavior::class);
 		$items = $definitions->build()->getCollection('items');
-		self::assertNotNull($items);
-
-		$created = 0;
-		$resolver = new BehaviorResolver($container);
-		$failedOp = new OperationContext($items, Action::Update);
-		$firstHandler = null;
+		$resolver = new BehaviorResolver(new SimpleContainer([$behavior::class => $behavior]));
 
 		try {
-			$resolver->run($failedOp, static function () use ($resolver, $items, $failedOp, &$firstHandler): never {
-				$firstHandler = $resolver->forCollection($items, $failedOp)[0][0];
-
-				throw new LogicException('boom');
-			});
-			self::fail('Expected exception to propagate out of BehaviorResolver::run().');
-		} catch (LogicException) {
+			$resolver->run(new OperationContext($items, Action::Get), static fn () => throw new LogicException('boom'));
+			self::fail('The error must propagate.');
+		} catch (LogicException $e) {
+			self::assertSame('boom', $e->getMessage());
 		}
-
-		self::assertSame($firstHandler, $resolver->forCollection($items, $failedOp)[0][0]);
-		$afterFailure = $resolver->forCollection($items)[0][0];
-		self::assertNotNull($firstHandler);
-		self::assertNotSame($firstHandler, $afterFailure);
-		self::assertSame(2, $created);
+		self::assertSame([1, 'ok'], $resolver->run(new OperationContext($items, Action::Get), static fn () => 'ok'));
 	}
 
 	public function testClockActorIdAndTenantResolverContracts(): void
@@ -470,11 +392,13 @@ final class ResolverTransientBehavior extends Behavior
 	public function __construct(public readonly int $sequence)
 	{
 	}
-}
 
-final class ResolverTransientRegistryBehavior extends RegistryBehavior
-{
-	public function __construct(public readonly int $sequence)
+	#[On(OperationHook::Handle)]
+	public function wrap(OperationContext $operation, Middleware $scope): mixed
 	{
+		TestCase::assertNull($scope->getMetadata('sequence'));
+		$scope->metadata('sequence', $this->sequence);
+
+		return [$scope->getMetadata('sequence'), $scope->next()];
 	}
 }
