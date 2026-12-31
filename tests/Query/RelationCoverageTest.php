@@ -12,6 +12,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
@@ -290,6 +291,55 @@ final class RelationCoverageTest extends TestCase
 		self::assertSame(['postId' => 10, 'id' => 1, 'name' => 'Ada'], $query->fetchOne(10));
 		self::assertSame([], $query->getJoins());
 		self::assertSame(['postId' => 30, 'id' => 2, 'name' => 'Bia'], $query->fetchOne(30));
+	}
+
+	public function testRepeatedReadsSkipNullRootIdentitiesWithoutPublishingRecords(): void
+	{
+		// A nullable source such as a view can return NULL for the declared identity.
+		$this->pdo->exec('DROP TABLE users; CREATE TABLE users (id INTEGER); INSERT INTO users VALUES (NULL)');
+		$query = $this->query('users')->select('id');
+		$query->posts->select('id', 'authorId')->separate();
+
+		for ($attempt = 0; $attempt < 2; ++$attempt) {
+			self::assertSame([], $this->fetch($query));
+			self::assertSame([], $this->rows('users'));
+			self::assertSame([], $this->rows('posts'));
+		}
+
+		$this->pdo->exec('UPDATE users SET id = 1');
+		[$user] = $this->fetch($query);
+		self::assertSame([['id' => 1]], $this->rows('users'));
+		self::assertEqualsCanonicalizing([10, 20], array_column($user->posts, 'id'));
+		$this->assertCoverage('posts', 'authorId', RelationCoverage::Full, 1);
+	}
+
+	public function testIncompleteSeparateChildLeavesPriorMembershipIntactUntilRetry(): void
+	{
+		$this->pdo->exec('ALTER TABLE posts RENAME TO original_posts;
+			CREATE TABLE posts AS SELECT * FROM original_posts');
+		$query = $this->query('users')->select('id');
+		$query->posts->select('id', 'authorId')->separate();
+		$this->fetch($query, 1);
+		$users = $this->rows('users');
+		$posts = $this->rows('posts');
+
+		$this->pdo->exec('UPDATE posts SET id = NULL WHERE id = 50');
+
+		try {
+			$this->fetch($query, 2);
+			self::fail('Expected a separate child with no identity to fail.');
+		} catch (RelationLoaderException $error) {
+			self::assertStringContainsString('Incomplete identity for posts', $error->getMessage());
+		}
+		self::assertSame($users, $this->rows('users'));
+		self::assertSame($posts, $this->rows('posts'));
+		$this->assertCoverage('posts', 'authorId', RelationCoverage::Full, 1);
+		$this->assertCoverage('posts', 'authorId', RelationCoverage::Unknown, 2);
+
+		$this->pdo->exec('UPDATE posts SET id = 50 WHERE id IS NULL');
+		[$user] = $this->fetch($query, 2);
+		self::assertEqualsCanonicalizing([30, 40, 50], array_column($user->posts, 'id'));
+		$this->assertCoverage('posts', 'authorId', RelationCoverage::Full, 1, 2);
 	}
 
 	public function testFailedChildQueryRollsBackLoadedRecords(): void
