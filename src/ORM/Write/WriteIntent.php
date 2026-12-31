@@ -583,6 +583,10 @@ final class WriteIntent
 
 			$mapping = $node instanceof RelationNode ? $node : null;
 			if ($mapping === null && $collection->hasField($path)) {
+				if ($schema !== null) {
+					throw new InvalidArgumentException("Field '{$collection->getName()}.{$path}' is outside the write projection.");
+				}
+
 				continue;
 			}
 			$relation = $mapping?->getDefinition() ?? ($collection->hasRelation($path) ? $collection->getRelation($path) : null);

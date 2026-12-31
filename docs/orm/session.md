@@ -95,7 +95,9 @@ $user->givenName = 'Grace';
 $session->flush();
 ~~~
 
-For array writes, pass the same projection to `create()` or `update()`. A direct collection write takes the logical field name.
+For array writes, pass the same projection to `create()` or `update()`. Use the projected names at each level, including on nested creates. In this example, the projection accepts `givenName`. Supplying `firstName` or another field outside the projection rejects the entire write before it is queued. Implicit identity fields remain available for identification.
+
+Direct collection writes take logical field names. DTOs can carry additional properties, such as class defaults, without triggering this array input check.
 
 ~~~php
 $session->create(['id' => 8, 'givenName' => 'Ada'], $schema);

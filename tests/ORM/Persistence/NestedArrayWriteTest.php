@@ -70,6 +70,62 @@ final class NestedArrayWriteTest extends TestCase
 		));
 	}
 
+	#[TestWith(['create', ['preferences' => null]])]
+	#[TestWith(['update', ['preferences' => ['theme' => 'dark']]])]
+	#[TestWith(['update', ['displayName' => 'Bypass']])]
+	public function testProjectionRejectsUnselectedCollectionFieldsBeforeQueueing(string $operation, array $extra): void
+	{
+		[$db, $registry] = $this->fixture();
+		$session = new Session($db, $registry);
+		$schema = new RepresentationSchema($registry->getCollection('users'), ['label' => 'displayName']);
+		$id = $operation === 'create' ? 2 : 1;
+
+		try {
+			$session->{$operation}(['userId' => $id, 'label' => 'Grace'] + $extra, $schema);
+			self::fail('Expected the projection to reject an additional collection field.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('users.' . array_key_first($extra), $error->getMessage());
+		}
+		self::assertTrue($session->flush());
+		self::assertSame([['id' => 1, 'nickname' => null]], $db->fetchAll('SELECT id, nickname FROM users'));
+	}
+
+	public function testNestedCreateRejectsAnExtraChildFieldBeforeQueueingTheParent(): void
+	{
+		[$db, $registry] = $this->fixture();
+		$session = new Session($db, $registry);
+		$schema = new RepresentationSchema($registry->getCollection('users'), ['notes' => ['text']]);
+
+		try {
+			$session->create(['userId' => 2, 'notes' => [['text' => 'First'], ['text' => 'Second', 'user' => 2]]], $schema);
+			self::fail('Expected an extra child field to reject the whole write.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('notes.user', $error->getMessage());
+		}
+		self::assertTrue($session->flush());
+		self::assertSame([['id' => 1]], $db->fetchAll('SELECT id FROM users'));
+		self::assertSame([], $db->fetchAll('SELECT * FROM notes'));
+	}
+
+	public function testApplyingANarrowSchemaCancelsAnInvalidArrayPatchAndKeepsOtherWrites(): void
+	{
+		[$db, $registry] = $this->fixture();
+		$session = new Session($db, $registry);
+		$users = $registry->getCollection('users');
+		$schema = new RepresentationSchema($users, ['label' => 'displayName']);
+		$session->update(['userId' => 1, 'label' => 'Grace'], $schema);
+		$patch = $session->update(['userId' => 1, 'preferences' => ['theme' => 'dark']], $users);
+
+		try {
+			$patch->withSchema($schema);
+			self::fail('Expected the late projection to reject an extra field.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString('users.preferences', $error->getMessage());
+		}
+		self::assertTrue($session->flush());
+		self::assertSame(['nickname' => 'Grace', 'settings' => null], $db->fetchOne('SELECT nickname, settings FROM users'));
+	}
+
 	public function testGroupedAndDirectAliasesMustAgreeBeforeConversion(): void
 	{
 		[$db, $registry] = $this->fixture();
