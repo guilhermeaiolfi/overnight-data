@@ -189,7 +189,7 @@ final class BulkBuilder
 	}
 
 	/**
-	 * Queue a collective DELETE for flush() (captures criteria immutably; respects SoftDeletesBehavior).
+	 * Queue a collective DELETE for flush() (captures criteria immutably).
 	 */
 	public function delete(): void
 	{
