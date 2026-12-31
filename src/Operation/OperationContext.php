@@ -6,6 +6,7 @@ namespace ON\Data\Operation;
 
 use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Hook\Metadata;
 use ON\Data\Key;
 use UnitEnum;
 
@@ -17,13 +18,13 @@ use UnitEnum;
 final class OperationContext
 {
 	public readonly UnitEnum $permission;
+	public readonly Metadata $metadata;
 
 	/**
 	 * Omit the operation for a standalone permission check.
 	 *
 	 * @param array<string, mixed> $data
 	 * @param array<int|string, mixed> $fields
-	 * @param object|null $flushId Opaque identity shared by all operations in one session flush.
 	 */
 	public function __construct(
 		public readonly CollectionInterface $collection,
@@ -35,10 +36,11 @@ final class OperationContext
 		public readonly ?self $parent = null,
 		public readonly ?string $relation = null,
 		?UnitEnum $permission = null,
-		public readonly ?object $flushId = null,
 		public readonly bool $checkingWriteResult = false,
+		?Metadata $metadata = null,
 	) {
 		$collection->assertBuilt(self::class);
+		$this->metadata = $metadata ?? $parent?->metadata ?? new Metadata();
 		$this->permission = $permission ?? $operation ?? throw new InvalidArgumentException('An operation or permission is required.');
 	}
 

@@ -75,6 +75,8 @@ final class BuiltinBehaviors
 		}
 
 		$factories = [
+			FieldGenerators::class => static fn () => new FieldGenerators(),
+			InverseRelations::class => static fn () => new InverseRelations(),
 			Timestamps::class => static fn (ContainerInterface $container) => new Timestamps($container->get(Clock::class)),
 			Blameable::class => static fn (ContainerInterface $container) => new Blameable($container->get(ActorId::class)),
 			SoftDeletes::class => static fn (ContainerInterface $container) => new SoftDeletes($container->get(Clock::class)),
@@ -86,8 +88,8 @@ final class BuiltinBehaviors
 			),
 		];
 		foreach ($factories as $class => $factory) {
-			if (! $container->has($class)) {
-				$container->factory($class, $factory);
+			if (! $container->hasBinding($class)) {
+				$container->shared($class, $factory);
 			}
 		}
 

@@ -10,6 +10,7 @@ use ON\Data\Database\StorageValues;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
+use ON\Data\Hook\Metadata;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\StorageRepresentation;
@@ -54,15 +55,22 @@ use ON\Database\Schema\SchemaNaming;
 use UnitEnum;
 
 /** Applies logical authorization and scope to session operations. */
-final readonly class SessionAccess
+final class SessionAccess
 {
-	private StorageValues $storage;
+	private readonly StorageValues $storage;
+	private ?Metadata $metadata = null;
+
+	/** @internal Link scope planning and permission checks to the active flush. */
+	public function bind(?Metadata $metadata): void
+	{
+		$this->metadata = $metadata;
+	}
 
 	public function __construct(
-		private Database $database,
-		private ScopeContext $base,
-		private ?Execution $execution,
-		private ConversionGateway $gateway,
+		private readonly Database $database,
+		private readonly ScopeContext $base,
+		private readonly ?Execution $execution,
+		private readonly ConversionGateway $gateway,
 	) {
 		$this->storage = new StorageValues($gateway);
 	}
@@ -90,7 +98,7 @@ final readonly class SessionAccess
 
 	public function operationFor(CollectionInterface $collection, UnitEnum $permission): ChangeOperation
 	{
-		return match ($this->execution?->behaviors->operationFor($collection, $permission)) {
+		return match ($this->execution?->behaviors->operationFor($collection, $permission, $this->metadata, $this->execution->user)) {
 			Action::Update => ChangeOperation::Update,
 			Action::Delete => ChangeOperation::Delete,
 			default => $this->deny(),
@@ -132,6 +140,7 @@ final readonly class SessionAccess
 			relation: $relation,
 			permission: $permission,
 			checkingWriteResult: $checkingWriteResult,
+			metadata: $this->metadata,
 		);
 	}
 
@@ -557,7 +566,7 @@ final readonly class SessionAccess
 	public function authorizeDeleteFields(CollectionInterface $collection, array $fields, ConditionList $where): void
 	{
 		$scope = $this->execution === null ? $this->base : $this->authorizeAndPlan(
-			new OperationContext($collection, Action::List, $this->execution->user, fields: $fields),
+			new OperationContext($collection, Action::List, $this->execution->user, fields: $fields, metadata: $this->metadata),
 		);
 		// Never narrow a write to satisfy a reader. Require each visibility predicate
 		// to already be enforced by the DELETE itself, including its bound values.

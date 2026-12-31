@@ -799,6 +799,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		try {
 			return $this->flushAttempt($now, $forceRollback);
 		} finally {
+			$this->access->bind(null);
 			$this->flushInProgress = false;
 			$this->batchCaptured = false;
 		}
@@ -826,6 +827,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 				->forExecution(new TransactionQueryExecutor($this->queryExecutor, $check)),
 		);
 
+		$this->access->bind($attempt->metadata);
 		$hooks = $this->hooks;
 		$stage = 'execution';
 		/** @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|RelationMutationInterface> $batch */
@@ -846,6 +848,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 						->withoutBehaviors();
 				},
 				$this->execution->user,
+				$this->registry,
 			);
 
 			$beforeHandlers = $hooks->handlersFor(FlushHook::Before);

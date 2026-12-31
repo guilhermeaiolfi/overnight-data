@@ -4,15 +4,17 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Runtime;
 
-use ON\Data\Behavior\FlushBehaviorInterface;
+use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\On;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
+use ON\Data\Hook\HookScope;
 use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Hook\BeforeCommit;
 use ON\Data\ORM\Hook\ExecutionHook;
 use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\FlushHook;
 use ON\Data\ORM\Hook\FlushStatus;
-use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
@@ -36,7 +38,7 @@ final class BehaviorHandlerIdentityTest extends TestCase
 		$registry = $definitions->build();
 		$trace = new AttemptTraceBehavior();
 		$runtime = DataRuntime::fromDatabase($db, container: new SimpleContainer([AttemptTraceBehavior::class => $trace]));
-		$session = $runtime->session($registry, behaviors: $runtime->getBehaviors()->with(AttemptTraceBehavior::class));
+		$session = $runtime->session($registry, behaviors: $runtime->getBehaviors()->forFlush(AttemptTraceBehavior::class));
 		$session->create(['id' => 1, 'title' => 'Post', 'comments' => [['title' => 'Reply']]], $registry->getCollection('posts'));
 		self::assertFalse($session->flush(forceRollback: true));
 		self::assertSame([], $db->fetchAll('SELECT id FROM posts'));
@@ -51,39 +53,48 @@ final class BehaviorHandlerIdentityTest extends TestCase
 	}
 }
 
-final class AttemptTraceBehavior implements FlushBehaviorInterface
+final class AttemptTraceBehavior extends Behavior
 {
 	/** @var list<stdClass> */
 	public array $attempts = [];
 	/** @var list<bool> */
 	public array $commits = [];
 
-	public function registerFlush(HooksInterface $hooks, array $options, mixed $user): void
+	#[On(FlushHook::Before)]
+	public function begin(mixed $now, HookScope $scope): void
 	{
-		$token = null;
-		$seen = [];
-		$hooks->on(FlushHook::Before, static function () use (&$token, &$seen): void {
-			$token = new stdClass();
-			$seen = [];
-		});
-		$hooks->on(ExecutionHook::After, static function (Outcome $outcome) use (&$token, &$seen): void {
-			TestCase::assertInstanceOf(stdClass::class, $token);
-			$seen[$outcome->command->getCollection()->getName()] = $token;
-		});
-		$hooks->on(ReportHook::BeforeCommit, static function (array $outcomes) use (&$token, &$seen): void {
-			TestCase::assertCount(2, $outcomes);
-			TestCase::assertSame(['posts' => $token, 'comments' => $token], $seen);
-		});
-		$hooks->on(FinishHook::Finished, function (bool $committed, FlushStatus $status) use (&$token): void {
-			$error = $status->getError();
-			TestCase::assertInstanceOf(stdClass::class, $token);
-			if ($committed) {
-				TestCase::assertNull($error);
-			} else {
-				TestCase::assertInstanceOf(RuntimeException::class, $error);
-			}
-			$this->attempts[] = $token;
-			$this->commits[] = $committed;
-		});
+		TestCase::assertNull($scope->getMetadata('token'));
+		$scope->metadata('token', new stdClass());
+	}
+
+	#[On(ExecutionHook::After)]
+	public function record(Outcome $outcome, HookScope $scope): void
+	{
+		$seen = $scope->getMetadata('seen', []);
+		$seen[$outcome->command->getCollection()->getName()] = $scope->getMetadata('token');
+		$scope->metadata('seen', $seen);
+	}
+
+	#[On(ReportHook::BeforeCommit)]
+	public function verify(array $outcomes, BeforeCommit $scope): void
+	{
+		$token = $scope->getMetadata('token');
+		TestCase::assertCount(2, $outcomes);
+		TestCase::assertSame(['posts' => $token, 'comments' => $token], $scope->getMetadata('seen'));
+	}
+
+	#[On(FinishHook::Finished)]
+	public function finish(bool $committed, FlushStatus $status): void
+	{
+		$token = $status->getMetadata('token');
+		$error = $status->getError();
+		TestCase::assertInstanceOf(stdClass::class, $token);
+		if ($committed) {
+			TestCase::assertNull($error);
+		} else {
+			TestCase::assertInstanceOf(RuntimeException::class, $error);
+		}
+		$this->attempts[] = $token;
+		$this->commits[] = $committed;
 	}
 }

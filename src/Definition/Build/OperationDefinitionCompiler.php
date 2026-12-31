@@ -7,9 +7,9 @@ namespace ON\Data\Definition\Build;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Behavior\Behavior;
-use ON\Data\Behavior\BehaviorHandlers;
-use ON\Data\Behavior\RegistryBehavior;
+use ON\Data\Behavior\BehaviorSet;
 use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\CollectionHook;
 use ON\Data\Definition\DefinitionMetadata;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\CollectionContributorInterface;
@@ -23,7 +23,7 @@ use ReflectionClass;
  */
 final class OperationDefinitionCompiler
 {
-	/** @var array<class-string<RegistryBehavior>, array<string, mixed>> */
+	/** @var array<class-string<Behavior>, array<string, mixed>> */
 	private array $registryBehaviors = [];
 
 	/** @var list<array{behavior: class-string<Behavior>, options: array<string, mixed>, only: list<string>, except: list<string>}> */
@@ -45,7 +45,7 @@ final class OperationDefinitionCompiler
 			}
 
 			$defined[$next] = $pending[$next];
-			$next::define($definitions, $pending[$next]);
+			$next::define($definitions, null, $pending[$next]);
 		}
 
 		foreach ($pending as $class => $options) {
@@ -59,6 +59,17 @@ final class OperationDefinitionCompiler
 			$definitions->metadata(DefinitionMetadata::REGISTRY_BEHAVIORS, $pending);
 		}
 
+		foreach ($this->globals as $rule) {
+			$definitions->on(CollectionHook::Define, static function (Collection $collection) use ($rule): void {
+				$name = $collection->getName();
+				if (! $collection->isHidden() && ! $collection->isGenerated()
+					&& ($rule['only'] === [] || in_array($name, $rule['only'], true))
+					&& ! in_array($name, $rule['except'], true)) {
+					$collection->use($rule['behavior'], $rule['options']);
+				}
+			});
+		}
+		$hooks = $definitions->beginCollections();
 		$contributed = [];
 		// A behavior may create a collection or add a behavior to an earlier collection.
 		do {
@@ -67,7 +78,7 @@ final class OperationDefinitionCompiler
 				if (isset($this->collections[$name]) && ! $collection->hasPendingOperationDeclarations()) {
 					continue;
 				}
-				$this->defineCollection($collection);
+				$this->defineCollection($collection, $hooks);
 				$changed = true;
 			}
 			if ($changed) {
@@ -87,10 +98,19 @@ final class OperationDefinitionCompiler
 		} while ($changed);
 	}
 
-	private function defineCollection(Collection $collection): void
+	private function defineCollection(Collection $collection, array $hooks): void
 	{
 		$name = $collection->getName();
 		$pending = $collection->consumePendingOperationDeclarations();
+		if ($hooks !== [] && ! isset($this->collections[$name])) {
+			// Declarations made directly on the collection take precedence over defaults.
+			foreach ($hooks as $hook) {
+				$hook($collection);
+			}
+			$defaults = $collection->consumePendingOperationDeclarations();
+			$pending['policy'] ??= $defaults['policy'];
+			$pending['overrides'] = array_replace($defaults['overrides'], $pending['overrides']);
+		}
 		$policy = $pending['policy'];
 		if ($policy !== null) {
 			if (! is_a($policy, CollectionPolicyInterface::class, true) || (new ReflectionClass($policy))->isAbstract()) {
@@ -100,11 +120,9 @@ final class OperationDefinitionCompiler
 		}
 
 		$previous = $this->collections[$name] ?? [];
-		$defaults = $this->collections[$name] ?? $this->globalsFor($collection);
-		$merged = array_replace($defaults, $pending['overrides']);
-		$behaviors = BehaviorHandlers::registrations(
+		$merged = array_replace($previous, $pending['overrides']);
+		$behaviors = BehaviorSet::registrations(
 			array_filter($merged, static fn ($options): bool => $options !== null),
-			Behavior::class,
 		);
 		foreach ($previous as $class => $options) {
 			if (($behaviors[$class] ?? null) !== $options) {
@@ -117,7 +135,7 @@ final class OperationDefinitionCompiler
 			$collection->metadata(DefinitionMetadata::BEHAVIORS, $behaviors);
 		}
 		foreach (array_diff_key($behaviors, $previous) as $class => $options) {
-			$class::define($collection, $options);
+			$class::define($collection->getDefinitions(), $collection, $options);
 		}
 	}
 
@@ -126,12 +144,12 @@ final class OperationDefinitionCompiler
 		$this->assertDeclarationsFinal($definitions);
 		foreach ($definitions->getCollections() as $name => $collection) {
 			foreach ($this->collections[$name] as $class => $options) {
-				$class::validate($collection, $options);
+				$class::validate($definitions, $collection, $options);
 			}
 		}
 
 		foreach ($this->registryBehaviors as $class => $options) {
-			$class::afterDefine($definitions, $options);
+			$class::validate($definitions, null, $options);
 		}
 		$this->assertDeclarationsFinal($definitions);
 	}
@@ -150,24 +168,5 @@ final class OperationDefinitionCompiler
 				throw new LogicException("Declare '{$name}' and its behaviors before relation generation.");
 			}
 		}
-	}
-
-	/** @return array<class-string<Behavior>, array<string, mixed>> */
-	private function globalsFor(Collection $collection): array
-	{
-		if ($collection->isHidden() || $collection->isGenerated()) {
-			return [];
-		}
-
-		$name = $collection->getName();
-		$globals = [];
-		foreach ($this->globals as $rule) {
-			if (($rule['only'] === [] || in_array($name, $rule['only'], true))
-				&& ! in_array($name, $rule['except'], true)) {
-				$globals[$rule['behavior']] = $rule['options'];
-			}
-		}
-
-		return $globals;
 	}
 }

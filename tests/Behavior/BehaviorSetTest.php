@@ -12,13 +12,12 @@ use ON\Data\Behavior\BehaviorSet;
 use ON\Data\Behavior\BuiltinBehaviors;
 use ON\Data\Behavior\DefaultBehaviors;
 use ON\Data\Behavior\FieldGenerators;
-use ON\Data\Behavior\FlushBehaviorInterface;
 use ON\Data\Behavior\InverseRelations;
+use ON\Data\Behavior\On;
 use ON\Data\Behavior\SoftDeletes;
 use ON\Data\Behavior\TenantResolverInterface;
 use ON\Data\Behavior\TenantScoped;
 use ON\Data\Behavior\Timestamps;
-use ON\Data\Behavior\WriteBehaviorInterface;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -26,14 +25,17 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\GenerationContext;
 use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
 use ON\Data\Definition\Registry;
+use ON\Data\Hook\HookScope;
 use ON\Data\Operation\Execution;
+use ON\Data\Operation\OperationHook;
+use ON\Data\Operation\Scoping;
 use ON\Data\ORM\Hook\CommandHook;
-use ON\Data\ORM\Hook\HooksInterface;
+use ON\Data\ORM\Hook\Enrichment;
+use ON\Data\ORM\Hook\FlushHook;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
-use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
 use PDO;
@@ -181,10 +183,11 @@ final class BehaviorSetTest extends TestCase
 		$definitions = new Definitions();
 		$definitions->collection('posts')->primaryKey('id')->field('id', 'int');
 		$registry = $definitions->build();
-		$handler = new class () implements FlushBehaviorInterface {
+		$handler = new class () extends Behavior {
 			public int $calls = 0;
 
-			public function registerFlush(HooksInterface $hooks, array $options, mixed $user): void
+			#[On(FlushHook::Before)]
+			public function before(mixed $now, HookScope $scope): void
 			{
 				if (++$this->calls === 1) {
 					throw new RuntimeException('Registration failed');
@@ -192,7 +195,7 @@ final class BehaviorSetTest extends TestCase
 			}
 		};
 		$runtime = DataRuntime::fromDatabase(Database::fromPdo($pdo), container: new SimpleContainer([$handler::class => $handler]));
-		$session = $runtime->session($registry, behaviors: $runtime->getBehaviors()->with($handler::class));
+		$session = $runtime->session($registry, behaviors: $runtime->getBehaviors()->forFlush($handler::class));
 		$session->create(['id' => 1], $registry->getCollection('posts'));
 		$pdo->beginTransaction();
 
@@ -244,46 +247,46 @@ final class LabelGenerator implements PhpFieldGeneratorInterface
 	}
 }
 
-final class SetLabel implements WriteBehaviorInterface
+final class SetLabel extends Behavior
 {
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(CommandHook::Enrich)]
+	public function enrich(Command $command, Enrichment $scope): void
 	{
-		$hooks->on(CommandHook::Enrich, static function (Command $command) use ($options): void {
-			$command->values->set('label', $options['label']);
-		});
+		$command->values->set('label', $scope->getOptions()['label']);
 	}
 }
 
-final class AppendLabel implements WriteBehaviorInterface
+final class AppendLabel extends Behavior
 {
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(CommandHook::Enrich)]
+	public function enrich(Command $command, Enrichment $scope): void
 	{
-		$hooks->on(CommandHook::Enrich, static function (Command $command): void {
-			$command->values->set('label', $command->values->get('label') . '!');
-		});
+		$command->values->set('label', $command->values->get('label') . '!');
 	}
 }
 
-final class ChannelBehavior extends Behavior implements WriteBehaviorInterface
+final class ChannelBehavior extends Behavior
 {
 	public function __construct(private readonly string $channel)
 	{
 	}
 
-	public static function define(Collection $collection, array $options): void
+	public static function define(Definitions $definitions, ?Collection $collection, array $options): void
 	{
 		$collection->field($options['field'], 'string');
 	}
 
-	public function scope(mixed $user, ScopeContext $scope, array $options): Scope
+	#[On(OperationHook::Scope)]
+	public function filter(CollectionInterface $collection, Scoping $scope): Scope
 	{
+		$options = $scope->getOptions();
+
 		return new Scope('channel', fn (FieldSourceInterface $row) => $row->field($options['field'])->eq($this->channel), required: true);
 	}
 
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(CommandHook::Enrich)]
+	public function enrich(Command $command, Enrichment $scope): void
 	{
-		$hooks->on(CommandHook::Enrich, function (Command $command) use ($options): void {
-			$command->values->set($options['field'], $this->channel);
-		});
+		$command->values->set($scope->getOptions()['field'], $this->channel);
 	}
 }

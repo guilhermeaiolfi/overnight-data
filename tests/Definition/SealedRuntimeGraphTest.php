@@ -34,6 +34,7 @@ use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\MappingOptions;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\OperationHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Relation\Planning\HasManyPlanner;
 use ON\Data\ORM\Write\EntityRef;
@@ -309,7 +310,7 @@ final class SealedRuntimeGraphTest extends TestCase
 			'OperationContext::__construct' => fn () => new OperationContext($unbuiltUsers, Action::List),
 			'PolicyResolver::forCollection' => fn () => (new PolicyResolver())->forCollection($unbuiltUsers),
 			'BehaviorResolver::has' => fn () => BehaviorResolver::has($unbuiltUsers, SealedNoopBehavior::class),
-			'BehaviorResolver::forCollection' => fn () => (new BehaviorResolver())->forCollection($unbuiltUsers),
+			'BehaviorResolver::handlers' => fn () => (new BehaviorResolver())->handlers(OperationHook::Scope, $unbuiltUsers, null),
 			'BehaviorResolver::operationFor' => fn () => (new BehaviorResolver())->operationFor($unbuiltUsers, Action::List),
 			'BehaviorSet::forCollection' => fn () => BehaviorSet::empty()->forCollection($unbuiltUsers, SealedNoopBehavior::class),
 		];

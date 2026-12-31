@@ -10,15 +10,19 @@ use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Relation\ForeignKeySpec;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
+use ON\Data\Operation\OperationHook;
+use ON\Data\Operation\Scoping;
 use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Hook\BeforeCommit;
 use ON\Data\ORM\Hook\BeforeExecution;
 use ON\Data\ORM\Hook\CommandHook;
-use ON\Data\ORM\Hook\HooksInterface;
+use ON\Data\ORM\Hook\Enrichment;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -27,20 +31,20 @@ use ON\Data\Query\Condition\ConditionInterface;
 use ON\Data\Query\Expression\RecordLiteral;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
-use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Record\ValueRef;
 use ON\Database\Query\Write\WriteReadback;
-use WeakMap;
 
 /**
  * Enforces multi-tenant isolation through a required `tenant_id` scope, server-owned
  * tenant stamping, forged `tenant_id` rejection, and relation-owned cross-tenant
  * reference validation derived from {@see ForeignKeySpec}s.
  */
-final class TenantScoped extends Behavior implements WriteBehaviorInterface
+final class TenantScoped extends Behavior
 {
+	use AppliesToCollections;
+
 	private const LOOKUP_PARAMETER_BUDGET = 900;
 	private const LOOKUP_TUPLE_LIMIT = 400;
 
@@ -50,7 +54,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 	{
 	}
 
-	public static function define(Collection $collection, array $options): void
+	private static function defineCollection(Collection $collection, array $options): void
 	{
 		$type = $options['type'] ?? 'int';
 		if (! is_string($type) || trim($type) === '') {
@@ -61,11 +65,10 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 		$collection->getDefinitions()->removeMetadata(self::REFERENCES);
 	}
 
-	public static function validate(Collection $collection, array $options): void
+	public static function validate(Definitions $definitions, ?Collection $collection, array $options): void
 	{
 		// Index both directions once after key generation, without hydrating unrelated
 		// collections in a cached registry on every write.
-		$definitions = $collection->getDefinitions();
 		if ($definitions->hasMetadata(self::REFERENCES)) {
 			return;
 		}
@@ -98,9 +101,10 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 		$definitions->metadata(self::REFERENCES, $references);
 	}
 
-	public function scope(mixed $user, ScopeContext $scope, array $options): Scope
+	#[On(OperationHook::Scope)]
+	public function filter(CollectionInterface $collection, Scoping $scope): Scope
 	{
-		$tenant = $this->tenant($user);
+		$tenant = $this->tenant($scope->getUser());
 
 		return new Scope(
 			'tenant',
@@ -109,171 +113,187 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 		);
 	}
 
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(CommandHook::Enrich)]
+	public function enrich(Command $command, Enrichment $scope): void
 	{
+		$runtime = $scope->getRuntime();
+		$user = $scope->getUser();
+		$collection = $command->getCollection();
 		$tenantColumn = 'tenant_id';
 		$key = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
+		$tenant = $runtime->getGateway()->to(
+			PhpRepresentation::class,
+			$this->tenant($user),
+			StorageRepresentation::class,
+			LeafNodeResolution::fromField(
+				$collection->getFields()->get($tenantColumn),
+			)
+		);
+		$incomingValues = $this->tenantValues($command, $tenantColumn);
+		foreach ($incomingValues as $incoming) {
+			if (! $incoming instanceof ValueRef && $incoming !== $tenant) {
+				throw AccessDeniedException::forUser($user);
+			}
+		}
+
+		if ($command->kind === ChangeOperation::Create) {
+			// Keep a relation's ValueRef intact so its dependency is still visible to planning.
+			if ($incomingValues === []) {
+				$command->values->set($tenantColumn, $tenant);
+			}
+		}
+
+		// Request DELETE keys only after seeing a write that may need final-state validation.
+		if ($command->kind !== ChangeOperation::Delete) {
+			$scope->metadata(self::class, true, $collection);
+		}
+		if ($scope->getMetadata(self::class, false, $collection) && $key !== []) {
+			$command->returning->add(...$key);
+		}
+		$scope->metadata(self::class, [], $command);
+	}
+
+	#[On(CommandHook::BeforeExecute)]
+	public function check(Command $command, BeforeExecution $scope): void
+	{
+		$runtime = $scope->getRuntime();
+		$user = $scope->getUser();
+		$collection = $command->getCollection();
+		$tenantColumn = 'tenant_id';
+		$key = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
+		if ($scope->getMetadata(self::class, null, $command) === null || ($command->kind !== ChangeOperation::Delete && $key === [])) {
+			throw AccessDeniedException::forUser($user);
+		}
+
+		// Execution order can differ from enrichment order. An individual DELETE
+		// already targets one exact key, including keys generated in this flush.
+		if ($command->kind === ChangeOperation::Delete && ($record = $command->getRecord()) !== null) {
+			$scope->metadata(self::class, $scope->getResult($record)->getKey()?->getValues() ?? [], $command);
+		}
+
+		$tenant = $runtime->getGateway()->to(
+			PhpRepresentation::class,
+			$this->tenant($user),
+			StorageRepresentation::class,
+			LeafNodeResolution::fromField(
+				$collection->getFields()->get($tenantColumn),
+			)
+		);
+		$submitted = array_intersect_key($command->getAuthorizedValues(), [$tenantColumn => true]);
+		foreach ([...$submitted, ...$this->tenantValues($command, $tenantColumn)] as $incoming) {
+			if ($incoming instanceof ValueRef) {
+				$incoming = $scope->resolve($incoming);
+			}
+			if ($incoming !== $tenant) {
+				throw AccessDeniedException::forUser($user);
+			}
+		}
+	}
+
+	/** @param list<Outcome> $outcomes */
+	#[On(ReportHook::BeforeCommit)]
+	public function checkReferences(array $outcomes, BeforeCommit $scope): void
+	{
+		$runtime = $scope->getRuntime();
+		$user = $scope->getUser();
+		$collection = $scope->getCollection();
+		$key = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
 		$references = $this->references($collection);
-		$prepared = new WeakMap();
-		$hasWriteToValidate = false;
 		$fields = [];
 		foreach ($references as $reference) {
 			$fields += $reference['fields'];
 		}
-
-		$hooks->on(CommandHook::Enrich, function (Command $command) use ($runtime, $collection, $user, $tenantColumn, $key, $prepared, &$hasWriteToValidate): void {
-			$tenant = $runtime->getGateway()->to(
-				PhpRepresentation::class,
-				$this->tenant($user),
-				StorageRepresentation::class,
-				LeafNodeResolution::fromField(
-					$collection->getFields()->get($tenantColumn),
-				)
-			);
-			$incomingValues = $this->tenantValues($command, $tenantColumn);
-			foreach ($incomingValues as $incoming) {
-				if (! $incoming instanceof ValueRef && $incoming !== $tenant) {
-					throw AccessDeniedException::forUser($user);
+		$tenant = $this->tenant($user);
+		$keyFields = array_fill_keys($key, true);
+		$seen = [];
+		$pending = [];
+		$readback = WriteReadback::Standard;
+		// Validate the final state of each row after every scheduled round has run.
+		/** @var Outcome $outcome */
+		foreach (array_reverse($outcomes) as $outcome) {
+			$command = $outcome->command;
+			if ($command->getCollection() !== $collection || ! $outcome->applied()) {
+				continue;
+			}
+			if ($command->kind === ChangeOperation::Delete && $key === []) {
+				continue;
+			}
+			if ($command->kind === ChangeOperation::Update && $command->getRecord() === null) {
+				$readback = $runtime->database()->dialect()->getWriteReadback();
+			}
+			$rows = $outcome->getRows();
+			$prepared = $scope->getMetadata(self::class, [], $command);
+			if ($command->kind === ChangeOperation::Delete && $outcome->affectedRows === 1 && ! empty($prepared)) {
+				$rows = [($rows[0] ?? []) + $prepared];
+			}
+			if (count($rows) !== ($outcome->matchedRows ?? $outcome->affectedRows)) {
+				if ($command->kind === ChangeOperation::Delete) {
+					continue;
 				}
-			}
 
-			if ($command->kind === ChangeOperation::Create) {
-				// Keep a relation's ValueRef intact so its dependency is still visible to planning.
-				if ($incomingValues === []) {
-					$command->values->set($tenantColumn, $tenant);
-				}
-			}
-
-			// Request DELETE keys only after seeing a write that may need final-state validation.
-			$hasWriteToValidate = $hasWriteToValidate || $command->kind !== ChangeOperation::Delete;
-			if ($hasWriteToValidate && $key !== []) {
-				$command->returning->add(...$key);
-			}
-			$prepared[$command] = [];
-		});
-
-		$hooks->on(CommandHook::BeforeExecute, function (Command $command, BeforeExecution $before) use ($runtime, $collection, $user, $tenantColumn, $key, $prepared): void {
-			if (! isset($prepared[$command]) || ($command->kind !== ChangeOperation::Delete && $key === [])) {
 				throw AccessDeniedException::forUser($user);
 			}
-
-			// Execution order can differ from enrichment order. An individual DELETE
-			// already targets one exact key, including keys generated in this flush.
-			if ($command->kind === ChangeOperation::Delete && ($record = $command->getRecord()) !== null) {
-				$prepared[$command] = $before->getResult($record)->getKey()?->getValues() ?? [];
-			}
-
-			$tenant = $runtime->getGateway()->to(
-				PhpRepresentation::class,
-				$this->tenant($user),
-				StorageRepresentation::class,
-				LeafNodeResolution::fromField(
-					$collection->getFields()->get($tenantColumn),
-				)
-			);
-			$submitted = array_intersect_key($command->getAuthorizedValues(), [$tenantColumn => true]);
-			foreach ([...$submitted, ...$this->tenantValues($command, $tenantColumn)] as $incoming) {
-				if ($incoming instanceof ValueRef) {
-					$incoming = $before->resolve($incoming);
-				}
-				if ($incoming !== $tenant) {
+			foreach ($rows as $row) {
+				$identity = array_intersect_key($row, $keyFields);
+				if (count($identity) !== count($key) || in_array(null, $identity, true)) {
 					throw AccessDeniedException::forUser($user);
 				}
+				$identity = array_replace($keyFields, $identity);
+				$token = serialize($identity);
+				if (isset($seen[$token])) {
+					continue;
+				}
+				$seen[$token] = true;
+				if ($command->kind === ChangeOperation::Delete) {
+					continue;
+				}
+				$pending[] = $identity;
 			}
-		});
+		}
 
-		$hooks->on(ReportHook::BeforeCommit, function (array $outcomes) use ($collection, $user, $runtime, $key, $references, $fields, $prepared): void {
-			$tenant = $this->tenant($user);
-			$keyFields = array_fill_keys($key, true);
-			$seen = [];
-			$pending = [];
-			$readback = WriteReadback::Standard;
-			// Validate the final state of each row after every scheduled round has run.
-			/** @var Outcome $outcome */
-			foreach (array_reverse($outcomes) as $outcome) {
-				$command = $outcome->command;
-				if ($command->getCollection() !== $collection || ! $outcome->applied()) {
-					continue;
-				}
-				if ($command->kind === ChangeOperation::Delete && $key === []) {
-					continue;
-				}
-				if ($command->kind === ChangeOperation::Update && $command->getRecord() === null) {
-					$readback = $runtime->database()->dialect()->getWriteReadback();
-				}
-				$rows = $outcome->getRows();
-				if ($command->kind === ChangeOperation::Delete && $outcome->affectedRows === 1 && ! empty($prepared[$command])) {
-					$rows = [($rows[0] ?? []) + $prepared[$command]];
-				}
-				if (count($rows) !== ($outcome->matchedRows ?? $outcome->affectedRows)) {
-					if ($command->kind === ChangeOperation::Delete) {
-						continue;
-					}
-
+		if ($pending === []) {
+			return;
+		}
+		$targets = [];
+		foreach ($this->validateTuples($readback, $runtime, $collection, $pending, array_keys($fields), $tenant, $user) as $values) {
+			foreach ($references as $reference) {
+				$referenceValues = array_intersect_key($values, $reference['fields']);
+				if (count($referenceValues) !== count($reference['fields'])) {
 					throw AccessDeniedException::forUser($user);
 				}
-				foreach ($rows as $row) {
-					$identity = array_intersect_key($row, $keyFields);
-					if (count($identity) !== count($key) || in_array(null, $identity, true)) {
-						throw AccessDeniedException::forUser($user);
-					}
-					$identity = array_replace($keyFields, $identity);
-					$token = serialize($identity);
-					if (isset($seen[$token])) {
-						continue;
-					}
-					$seen[$token] = true;
-					if ($command->kind === ChangeOperation::Delete) {
-						continue;
-					}
-					$pending[] = $identity;
+				if (in_array(null, $referenceValues, true)) {
+					continue;
 				}
-			}
 
-			if ($pending === []) {
-				return;
-			}
-			$targets = [];
-			foreach ($this->validateTuples($readback, $runtime, $collection, $pending, array_keys($fields), $tenant, $user) as $values) {
-				foreach ($references as $reference) {
-					$referenceValues = array_intersect_key($values, $reference['fields']);
-					if (count($referenceValues) !== count($reference['fields'])) {
-						throw AccessDeniedException::forUser($user);
-					}
-					if (in_array(null, $referenceValues, true)) {
-						continue;
-					}
-
-					$tuple = [];
+				$tuple = [];
+				foreach ($reference['fields'] as $owner => $referenced) {
+					$tuple[$referenced] = $referenceValues[$owner];
+				}
+				$target = $reference['target'];
+				if (count($tuple) !== count($referenceValues)) {
+					// A custom spec can require several owner fields to match the same target field.
+					$query = $this->tenantQuery($runtime, $target, $tenant);
+					$query->select($query->field('tenant_id'));
 					foreach ($reference['fields'] as $owner => $referenced) {
-						$tuple[$referenced] = $referenceValues[$owner];
+						$query->where(x()->eq($query->field($referenced), new RecordLiteral($referenceValues[$owner])));
 					}
-					$target = $reference['target'];
-					if (count($tuple) !== count($referenceValues)) {
-						// A custom spec can require several owner fields to match the same target field.
-						$query = $this->tenantQuery($runtime, $target, $tenant);
-						$query->select($query->field('tenant_id'));
-						foreach ($reference['fields'] as $owner => $referenced) {
-							$query->where(x()->eq($query->field($referenced), new RecordLiteral($referenceValues[$owner])));
-						}
-						$executor = new SelectExecutor($runtime->database(), $runtime->getGateway());
-						if ($executor->fetchForVerification($query->limit(1), $readback) === []) {
-							throw AccessDeniedException::forUser($user);
-						}
+					$executor = new SelectExecutor($runtime->database(), $runtime->getGateway());
+					if ($executor->fetchForVerification($query->limit(1), $readback) === []) {
+						throw AccessDeniedException::forUser($user);
+					}
 
-						continue;
-					}
-					ksort($tuple);
-					$group = serialize([$target->getName(), array_keys($tuple)]);
-					$targets[$group]['collection'] = $target;
-					$targets[$group]['tuples'][serialize($tuple)] = $tuple;
+					continue;
 				}
+				ksort($tuple);
+				$group = serialize([$target->getName(), array_keys($tuple)]);
+				$targets[$group]['collection'] = $target;
+				$targets[$group]['tuples'][serialize($tuple)] = $tuple;
 			}
+		}
 
-			foreach ($targets as $target) {
-				$this->validateTuples($readback, $runtime, $target['collection'], array_values($target['tuples']), [], $tenant, $user);
-			}
-		});
+		foreach ($targets as $target) {
+			$this->validateTuples($readback, $runtime, $target['collection'], array_values($target['tuples']), [], $tenant, $user);
+		}
 	}
 
 	/** @return list<mixed> */

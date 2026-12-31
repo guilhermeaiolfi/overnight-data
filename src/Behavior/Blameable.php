@@ -5,24 +5,26 @@ declare(strict_types=1);
 namespace ON\Data\Behavior;
 
 use InvalidArgumentException;
-use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
-use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\ORM\Hook\HooksInterface;
+use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\Enrichment;
+use ON\Data\ORM\Planning\Command;
 use ON\Data\Policy\Exception\AccessDeniedException;
 
 /**
  * Maintains server-owned `created_by` and `updated_by` actor fields on inserts and updates.
  */
-final class Blameable extends Behavior implements WriteBehaviorInterface
+final class Blameable extends Behavior
 {
-	use RegistersServerStamps;
+	use AppliesToCollections;
+
+	use ServerStamps;
 
 	public function __construct(private readonly ActorId $actors)
 	{
 	}
 
-	public static function define(Collection $collection, array $options): void
+	private static function defineCollection(Collection $collection, array $options): void
 	{
 		$type = $options['type'] ?? 'int';
 		if (! is_string($type) || trim($type) === '') {
@@ -33,9 +35,10 @@ final class Blameable extends Behavior implements WriteBehaviorInterface
 		$collection->field('updated_by', $type)->nullable(true);
 	}
 
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(CommandHook::Enrich)]
+	public function enrich(Command $command, Enrichment $scope): void
 	{
-		$this->registerStamps($hooks, $collection, 'created_by', 'updated_by', $this->stamps(...), $user, $runtime->getGateway());
+		$this->applyStamps($command, $scope, 'created_by', 'updated_by');
 	}
 
 	/** @return array<string, mixed> */

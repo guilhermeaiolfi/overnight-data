@@ -14,6 +14,25 @@ use stdClass;
 
 final class SimpleContainerTest extends TestCase
 {
+	public function testSharedFactoriesAreLazyAndRefreshOnReconfiguration(): void
+	{
+		$calls = 0;
+		$container = new SimpleContainer([ResolverDependency::class => new ResolverDependency('first')]);
+		$container->shared(ResolverWithDependency::class, static function (ContainerInterface $services) use (&$calls): ResolverWithDependency {
+			$calls++;
+
+			return new ResolverWithDependency($services->get(ResolverDependency::class));
+		});
+		self::assertSame(0, $calls);
+		$first = $container->get(ResolverWithDependency::class);
+		self::assertSame($first, $container->get(ResolverWithDependency::class));
+		self::assertSame(1, $calls);
+		$replacement = new ResolverDependency('second');
+		$container->instance(ResolverDependency::class, $replacement);
+		self::assertSame($replacement, $container->get(ResolverWithDependency::class)->dependency);
+		self::assertSame(2, $calls);
+	}
+
 	public function testResolvesExplicitInstancesTransientFactoriesAndDependencyFreeConstructors(): void
 	{
 		$shared = new ResolverDependency('shared');

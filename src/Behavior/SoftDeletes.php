@@ -7,11 +7,13 @@ namespace ON\Data\Behavior;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Hook\HookScope;
 use ON\Data\Key;
 use ON\Data\Operation\Action;
-use ON\Data\Operation\OperationContext;
+use ON\Data\Operation\OperationHook;
+use ON\Data\Operation\Scoping;
 use ON\Data\ORM\Hook\CommandHook;
-use ON\Data\ORM\Hook\HooksInterface;
+use ON\Data\ORM\Hook\FlushScope;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Command;
@@ -22,19 +24,19 @@ use ON\Data\ORM\Write\Origin;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
-use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use UnitEnum;
-use WeakMap;
 
 /**
  * Turns ordinary deletes into `deleted_at` soft-deletes, scopes live rows by default,
  * and exposes explicit {@see SoftDeletePermission} operations for trash inspection,
  * restoration, and permanent deletion.
  */
-final class SoftDeletes extends Behavior implements WriteBehaviorInterface
+final class SoftDeletes extends Behavior
 {
+	use AppliesToCollections;
+
 	public function __construct(private readonly Clock $clock)
 	{
 	}
@@ -70,48 +72,51 @@ final class SoftDeletes extends Behavior implements WriteBehaviorInterface
 		return $session->flush();
 	}
 
-	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	#[On(PlanHook::Plan)]
+	public function plan(ChangeSet $change, Planning $planning): void
 	{
-		$field = self::getField($options);
-		$gateway = $runtime->getGateway();
-		$deletions = new WeakMap();
-		$hooks->on(PlanHook::Plan, function (ChangeSet $change, Planning $planning) use ($field, $user, $gateway, $deletions): void {
-			if ($change->values->has($field) || ($change->permission instanceof SoftDeletePermission && ! $change->values->isEmpty())) {
-				throw AccessDeniedException::forUser($user);
-			}
-			if ($change->permission === SoftDeletePermission::Restore) {
-				$command = Command::fromChangeSet($change);
-				$command->values->set($field, null, Origin::Behavior);
-			} elseif ($change->operation === ChangeOperation::Delete && $change->permission !== SoftDeletePermission::ForceDelete) {
-				$command = Command::fromChangeSet($change, ChangeOperation::Update);
-				$stamp = FieldValues::fromPhp($change->getCollection(), [$field => $this->clock->now()], $gateway);
-				$command->values->set($stamp, origin: Origin::Behavior);
-				$deletions[$command] = $stamp[$field];
-			} else {
-				return;
-			}
-			$planning->replacePrimaryCommand($change, $command);
-		});
-
-		$guard = static function (Command $command) use ($field, $user, $deletions): void {
-			$valid = match (true) {
-				$command->permission === SoftDeletePermission::ForceDelete =>
-					$command->kind === ChangeOperation::Delete && $command->values->isEmpty(),
-				$command->permission === SoftDeletePermission::Restore =>
-					$command->kind === ChangeOperation::Update && $command->values->has($field) && $command->values->get($field) === null,
-				$command->logicalOperation === ChangeOperation::Delete =>
-					isset($deletions[$command]) && $command->values->get($field) === $deletions[$command],
-				default => $command->kind !== ChangeOperation::Delete && ! $command->values->has($field),
-			};
-			if (! $valid) {
-				throw AccessDeniedException::forUser($user);
-			}
-		};
-		$hooks->on(CommandHook::Enrich, $guard);
-		$hooks->on(CommandHook::BeforeExecute, $guard);
+		$field = self::getField($planning->getOptions());
+		$user = $planning->getUser();
+		if ($change->values->has($field) || ($change->permission instanceof SoftDeletePermission && ! $change->values->isEmpty())) {
+			throw AccessDeniedException::forUser($user);
+		}
+		if ($change->permission === SoftDeletePermission::Restore) {
+			$command = Command::fromChangeSet($change);
+			$command->values->set($field, null, Origin::Behavior);
+		} elseif ($change->operation === ChangeOperation::Delete && $change->permission !== SoftDeletePermission::ForceDelete) {
+			$command = Command::fromChangeSet($change, ChangeOperation::Update);
+			$stamp = FieldValues::fromPhp($change->getCollection(), [$field => $this->clock->now()], $planning->getRuntime()->getGateway());
+			$command->values->set($stamp, origin: Origin::Behavior);
+			$planning->metadata(self::class, $stamp[$field], $command);
+		} else {
+			return;
+		}
+		$planning->replacePrimaryCommand($change, $command);
 	}
 
-	public function operationFor(UnitEnum $permission, array $options): ?Action
+	#[On(CommandHook::Enrich)]
+	#[On(CommandHook::BeforeExecute)]
+	public function guard(Command $command, FlushScope $scope): void
+	{
+		$field = self::getField($scope->getOptions());
+		$user = $scope->getUser();
+		$stamp = $scope->getMetadata(self::class, null, $command);
+		$valid = match (true) {
+			$command->permission === SoftDeletePermission::ForceDelete =>
+				$command->kind === ChangeOperation::Delete && $command->values->isEmpty(),
+			$command->permission === SoftDeletePermission::Restore =>
+				$command->kind === ChangeOperation::Update && $command->values->has($field) && $command->values->get($field) === null,
+			$command->logicalOperation === ChangeOperation::Delete =>
+				isset($stamp) && $command->values->get($field) === $stamp,
+			default => $command->kind !== ChangeOperation::Delete && ! $command->values->has($field),
+		};
+		if (! $valid) {
+			throw AccessDeniedException::forUser($user);
+		}
+	}
+
+	#[On(OperationHook::Permission)]
+	public function action(UnitEnum $permission, HookScope $scope): ?Action
 	{
 		return match ($permission) {
 			SoftDeletePermission::ViewTrashed => Action::List,
@@ -126,27 +131,24 @@ final class SoftDeletes extends Behavior implements WriteBehaviorInterface
 		return $options['field'] ?? 'deleted_at';
 	}
 
-	public static function define(Collection $collection, array $options): void
+	private static function defineCollection(Collection $collection, array $options): void
 	{
 		$collection->field(self::getField($options), 'datetime')->nullable(true);
 	}
 
-	public function scope(mixed $user, ScopeContext $scope, array $options): Scope
+	#[On(OperationHook::Scope)]
+	public function filter(CollectionInterface $collection, Scoping $scope): Scope
 	{
-		return new Scope('live', static fn (FieldSourceInterface $row) => x()->isNull($row->field(self::getField($options))), required: true);
-	}
-
-	public function operationScope(OperationContext $context, ScopeContext $scope, array $options): Scope
-	{
-		if ($context->checkingWriteResult && $context->permission === SoftDeletePermission::Restore) {
-			return $this->scope($context->user, $scope, $options);
+		$context = $scope->getOperation();
+		$field = self::getField($scope->getOptions());
+		$trashed = $context?->permission instanceof SoftDeletePermission;
+		if ($context?->checkingWriteResult) {
+			$trashed = $context->permission === Action::Delete || ($trashed && $context->permission !== SoftDeletePermission::Restore);
 		}
-		if ($context->permission instanceof SoftDeletePermission
-			|| ($context->checkingWriteResult && $context->permission === Action::Delete)
-		) {
-			return new Scope('trashed', static fn (FieldSourceInterface $row) => x()->isNotNull($row->field(self::getField($options))), required: true);
+		if ($trashed) {
+			return new Scope('trashed', static fn (FieldSourceInterface $row) => x()->isNotNull($row->field($field)), required: true);
 		}
 
-		return $this->scope($context->user, $scope, $options);
+		return new Scope('live', static fn (FieldSourceInterface $row) => x()->isNull($row->field($field)), required: true);
 	}
 }

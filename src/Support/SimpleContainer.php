@@ -12,12 +12,15 @@ use ReflectionClass;
 
 /**
  * Default standalone {@see ContainerInterface} supporting explicit instances,
- * transient factories, and dependency-free constructors without magic autowiring.
+ * lazy shared or transient factories, and dependency-free constructors without magic autowiring.
  */
 final class SimpleContainer implements ContainerInterface
 {
 	/** @var array<string, object> */
 	private array $bindings = [];
+
+	/** @var array<string, object|null> Shared factories, reset when the container is reconfigured. */
+	private array $shared = [];
 
 	/** @var array<string, true> */
 	private array $resolving = [];
@@ -73,9 +76,31 @@ final class SimpleContainer implements ContainerInterface
 			));
 		}
 
-		$this->bindings[$id] = $instance;
+		$this->configure($id, $instance);
 
 		return $this;
+	}
+
+	/** Resolve on first use and share the successful result. */
+	public function shared(string $id, Closure $factory): self
+	{
+		$this->factory($id, $factory);
+		$this->shared[$id] = null;
+
+		return $this;
+	}
+
+	private function configure(string $id, object $binding): void
+	{
+		$this->bindings[$id] = $binding;
+		unset($this->shared[$id]);
+		// A replacement can affect dependencies of any lazily constructed service.
+		$this->shared = array_fill_keys(array_keys($this->shared), null);
+	}
+
+	public function hasBinding(string $id): bool
+	{
+		return isset($this->bindings[$id]);
 	}
 
 	/**
@@ -87,14 +112,14 @@ final class SimpleContainer implements ContainerInterface
 	{
 		$this->assertValidId($id);
 
-		$this->bindings[$id] = $factory;
+		$this->configure($id, $factory);
 
 		return $this;
 	}
 
 	public function has(string $id): bool
 	{
-		if (isset($this->bindings[$id])) {
+		if ($this->hasBinding($id)) {
 			return true;
 		}
 
@@ -114,6 +139,9 @@ final class SimpleContainer implements ContainerInterface
 	 */
 	public function get(string $id): object
 	{
+		if (isset($this->shared[$id])) {
+			return $this->shared[$id];
+		}
 		$entry = $this->bindings[$id] ?? null;
 		if ($entry === null) {
 			if (! class_exists($id)) {
@@ -154,6 +182,10 @@ final class SimpleContainer implements ContainerInterface
 				$id,
 				get_debug_type($resolved),
 			));
+		}
+
+		if (array_key_exists($id, $this->shared)) {
+			$this->shared[$id] = $resolved;
 		}
 
 		return $resolved;
