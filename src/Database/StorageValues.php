@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace ON\Data\ORM\Execution;
+namespace ON\Data\Database;
 
 use InvalidArgumentException;
-use ON\Data\Database\DatabaseRepresentation;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
@@ -33,19 +33,19 @@ final readonly class StorageValues
 	{
 		$columns = [];
 		foreach ($values as $name => $value) {
-			$columns[self::column($collection, $name)] = $this->encodeValue($collection, $name, $value);
+			$columns[self::column($collection, $name)] = $this->encodeValue($collection->getFields()->get($name), $value);
 		}
 
 		return $columns;
 	}
 
-	public function encodeValue(CollectionInterface $collection, string $name, mixed $value): mixed
+	public function encodeValue(FieldInterface $field, mixed $value): mixed
 	{
-		Record::assertValue($name, $value);
+		Record::assertValue($field->getName(), $value);
 		if ($value === null) {
 			return null;
 		}
-		$leaf = LeafNodeResolution::fromField($collection->getFields()->get($name));
+		$leaf = LeafNodeResolution::fromField($field);
 		$manager = $this->gateway->getMapperManager();
 		$type = $manager->resolveFieldType($leaf);
 		if ($type !== null && $manager->resolveFieldTypeCodec($type, DatabaseRepresentation::class) !== $manager->resolveFieldTypeCodec($type, StorageRepresentation::class)) {
@@ -64,16 +64,18 @@ final readonly class StorageValues
 		$fields = [];
 		foreach ($collection->mapRowFromColumns($values) as $name => $value) {
 			$field = $collection->getFields()->get($name);
-			$fields[$name] = $this->gateway->to(
-				DatabaseRepresentation::class,
-				$value,
-				StorageRepresentation::class,
-				LeafNodeResolution::fromField($field),
-			);
-			Record::assertValue($name, $fields[$name]);
+			$fields[$name] = $this->decodeValue($field, $value);
 		}
 
 		return $fields;
+	}
+
+	public function decodeValue(FieldInterface $field, mixed $value): mixed
+	{
+		$value = $this->gateway->to(DatabaseRepresentation::class, $value, StorageRepresentation::class, LeafNodeResolution::fromField($field));
+		Record::assertValue($field->getName(), $value);
+
+		return $value;
 	}
 
 	/**

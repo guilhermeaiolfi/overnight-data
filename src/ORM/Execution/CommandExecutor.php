@@ -14,6 +14,7 @@ use function array_replace;
 use function in_array;
 use InvalidArgumentException;
 use LogicException;
+use ON\Data\Database\StorageValues;
 use ON\Data\Database\WriteReadback;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\When;
@@ -622,7 +623,7 @@ final class CommandExecutor
 				$column = $ref->getFieldName();
 				$value = $this->attempt->readReference($ref);
 
-				return new LiteralExpr($this->storage->encodeValue($collection, $column, $value));
+				return new LiteralExpr($this->storage->encodeValue($collection->getFields()->get($column), $value));
 			}
 			if ($rawTable !== $qualifier && $expr instanceof ColumnExpr && $expr->qualifier === $rawTable) {
 				return new ColumnExpr($expr->name, $qualifier);
@@ -658,7 +659,7 @@ final class CommandExecutor
 			return new ComparisonCondition(
 				$condition->left,
 				$condition->operator,
-				new LiteralExpr($this->storage->encodeValue($collection, $column, $value)),
+				new LiteralExpr($this->storage->encodeValue($collection->getFields()->get($column), $value)),
 			);
 		}
 
