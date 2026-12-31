@@ -17,6 +17,7 @@ use function max;
 use function min;
 use ON\Data\Database\StorageValues;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -169,21 +170,65 @@ final readonly class BulkReadback
 	public function refreshCascades(CollectionInterface $collection, array $updatedFields): void
 	{
 		$registry = $collection->getRegistry();
-		foreach ($registry->getUpdateCascades($collection->getName(), $updatedFields) as $name => $fields) {
-			$dependent = $registry->resolveCollection($name);
-			if ($dependent === null) {
-				throw new LogicException("Unknown cascade target '{$name}'.");
+		$affected = $this->getCascadingFields($collection, $updatedFields);
+		if ($affected === []) {
+			return;
+		}
+		foreach ($this->recordStore->getCollections() as $dependent) {
+			$fields = $affected[$dependent->getName()] ?? [];
+			if ($fields === [] || $dependent->getRegistry() !== $registry) {
+				continue;
 			}
 			$this->invalidateUpdatedIndexes($dependent, $fields);
-			$mask = array_fill_keys($fields, true);
 			$tracked = [];
 			foreach ($this->recordStore->query($dependent) as $record) {
-				if (array_intersect_key($record->getFields(), $mask) !== [] && $this->recordStore->isConfirmed($record)) {
-					$tracked[] = $record;
+				if (! $this->recordStore->isConfirmed($record)) {
+					continue;
+				}
+				foreach ($fields as $field) {
+					if (isset($record->getFields()[$field])) {
+						$tracked[] = $record;
+
+						break;
+					}
 				}
 			}
-			$this->reconfirmTracked($dependent, $tracked, $fields);
+			$this->reconfirmTracked($dependent, $tracked, ChangeOperation::Update, $fields);
 		}
+	}
+
+	/**
+	 * @param list<string> $updatedFields
+	 * @return array<string, list<string>>
+	 */
+	private function getCascadingFields(CollectionInterface $collection, array $updatedFields): array
+	{
+		$registry = $collection->getRegistry();
+		$pending = [[$collection->getName(), $updatedFields]];
+		$affected = [];
+		while ($pending !== []) {
+			[$source, $fields] = array_pop($pending);
+			foreach ($registry->getReferencingForeignKeys($source) as $spec) {
+				$changed = array_intersect($spec->referencedFields, $fields);
+				if ($changed === []) {
+					continue;
+				}
+
+				$target = $spec->owningCollection;
+				$changes = match ($spec->onUpdate) {
+					ForeignKeyAction::CASCADE => array_intersect_key($spec->owningFields, $changed),
+					ForeignKeyAction::SET_NULL, ForeignKeyAction::SET_DEFAULT => $spec->owningFields,
+					default => [],
+				};
+				$new = array_diff($changes, $affected[$target] ?? []);
+				if ($new !== []) {
+					$affected[$target] = [...($affected[$target] ?? []), ...$new];
+					$pending[] = [$target, $new];
+				}
+			}
+		}
+
+		return $affected;
 	}
 
 	/** @param list<Record> $matched
@@ -215,7 +260,7 @@ final readonly class BulkReadback
 
 			return;
 		}
-		$this->reconfirmTracked($collection, $tracked);
+		$this->reconfirmTracked($collection, $tracked, ChangeOperation::Delete);
 	}
 
 	/**
@@ -305,6 +350,7 @@ final readonly class BulkReadback
 	private function reconfirmTracked(
 		CollectionInterface $col,
 		array $candidates,
+		ChangeOperation $operation,
 		array $fields = [],
 	): void {
 		if ($candidates === []) {
@@ -316,18 +362,14 @@ final readonly class BulkReadback
 		[$groups, $unidentifiable] = $this->groupTrackedByKey($col, $candidates);
 		foreach ($groups as $group) {
 			$extra = array_values(array_diff($fields, $group['fields']));
-			$rows = $this->selectTrackedRows(
-				$col,
-				$group['fields'],
-				$group['items'],
-				fields: $extra,
-				readback: $this->database->dialect()->getWriteReadback(),
-			);
+			// Our cascades are visible to a plain read. Locking every candidate
+			// would also lock unrelated owners' rows until commit.
+			$rows = $this->selectTrackedRows($col, $group['fields'], $group['items'], fields: $extra);
 			foreach ($group['items'] as $item) {
 				$record = $item['record'];
 				$row = $rows[$item['encoded']] ?? null;
 				if ($row === null) {
-					$this->recordStore->remove($record, rememberDeletion: true);
+					$this->recordStore->remove($record, rememberDeletion: $operation === ChangeOperation::Delete);
 
 					continue;
 				}

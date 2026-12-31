@@ -14,7 +14,7 @@ use ON\Data\Definition\Internal\DefinitionEnvelope;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Definition\Internal\MetadataPath;
 use ON\Data\Definition\Internal\PlainData;
-use ON\Data\Definition\Relation\ForeignKeyAction;
+use ON\Data\Definition\Relation\ForeignKeySpec;
 
 /**
  * Sealed runtime registry of validated schema definitions.
@@ -22,13 +22,14 @@ use ON\Data\Definition\Relation\ForeignKeyAction;
  * Obtain an instance from {@see Definitions::build()} (cold build) or
  * {@see Registry::fromArray()} (warm restore from canonical exported cache data).
  *
+ * @phpstan-import-type Constraint from ForeignKeySpec
  * @phpstan-consistent-constructor
  */
 class Registry implements CollectionLookupInterface
 {
 	public const string FORMAT_KIND = 'registry';
 
-	public const int FORMAT_VERSION = 3;
+	public const int FORMAT_VERSION = 4;
 
 	/** @var array<string, array<string, mixed>> */
 	private array $rawCollections;
@@ -42,18 +43,20 @@ class Registry implements CollectionLookupInterface
 	/** @var array<string, mixed> */
 	private array $passthrough;
 
-	/** @var array<string, array<string, list<array{string, string}>>>|null Referenced field to dependent fields. */
-	private ?array $updateCascades = null;
+	/** @var array<string, list<ForeignKeySpec>> */
+	private array $referencingForeignKeys = [];
 
 	/**
 	 * @param array<string, array<string, mixed>> $collections
 	 * @param array<string, mixed> $metadata
 	 * @param array<string, mixed> $passthrough
+	 * @param array<string, list<Constraint>> $foreignKeys
 	 */
 	final protected function __construct(
 		array $collections = [],
 		array $metadata = [],
 		array $passthrough = [],
+		private readonly array $foreignKeys = [],
 	) {
 		$this->rawCollections = $collections;
 		$this->collections = $collections === []
@@ -87,7 +90,10 @@ class Registry implements CollectionLookupInterface
 			? PlainData::sanitizeArray($parsed['metadata'], 'registry[metadata]')
 			: [];
 
-		$registry = new static($parsed['collections'], $metadata, $parsed['passthrough']);
+		/** @var array<string, list<Constraint>> $foreignKeys */
+		$foreignKeys = PlainData::sanitizeArray($parsed['passthrough']['foreignKeys'] ?? [], 'registry[foreignKeys]');
+		unset($parsed['passthrough']['foreignKeys']);
+		$registry = new static($parsed['collections'], $metadata, $parsed['passthrough'], $foreignKeys);
 		foreach ($parsed['collections'] as $name => $payload) {
 			$fields = $payload['fields'] ?? [];
 			if (! is_array($fields) || count($fields) < 2) {
@@ -149,6 +155,10 @@ class Registry implements CollectionLookupInterface
 			'collections' => $collections,
 		];
 
+		if ($this->foreignKeys !== []) {
+			$result['foreignKeys'] = $this->foreignKeys;
+		}
+
 		if ($this->metadata !== []) {
 			$result['metadata'] = PlainData::sanitizeArray($this->metadata, 'registry[metadata]');
 		}
@@ -202,55 +212,26 @@ class Registry implements CollectionLookupInterface
 	}
 
 	/**
-	 * Logical fields reachable through declared ON UPDATE CASCADE constraints.
+	 * Effective incoming constraints, including generated collections.
+	 * Lookup by name keeps intermediate collections lazy on a cache hit.
 	 *
-	 * @internal
-	 * @param list<string> $fields
-	 * @return array<string, list<string>> Fields by dependent collection, including intermediate tables.
+	 * @return list<ForeignKeySpec>
 	 */
-	public function getUpdateCascades(string $collection, array $fields): array
+	public function getReferencingForeignKeys(string $collection): array
 	{
-		$this->updateCascades ??= $this->indexUpdateCascades();
-		if (! isset($this->updateCascades[$collection])) {
+		if (! isset($this->foreignKeys[$collection])) {
 			return [];
 		}
-
-		$pending = [];
-		foreach ($fields as $field) {
-			$pending[] = [$collection, $field];
-		}
-		$affected = [];
-		while ($pending !== []) {
-			[$source, $field] = array_pop($pending);
-			foreach ($this->updateCascades[$source][$field] ?? [] as [$target, $foreignKey]) {
-				if (! isset($affected[$target][$foreignKey])) {
-					$affected[$target][$foreignKey] = true;
-					$pending[] = [$target, $foreignKey];
-				}
-			}
+		if (isset($this->referencingForeignKeys[$collection])) {
+			return $this->referencingForeignKeys[$collection];
 		}
 
-		return array_map(array_keys(...), $affected);
-	}
-
-	/** @return array<string, array<string, list<array{string, string}>>> */
-	private function indexUpdateCascades(): array
-	{
-		$index = [];
-		foreach ($this->allCollections() as $collection) {
-			foreach ($collection->getRelations() as $relation) {
-				foreach ($relation->getForeignKeySpecs() as $spec) {
-					if (! $spec->enabled || $spec->onUpdate !== ForeignKeyAction::CASCADE) {
-						continue;
-					}
-					foreach ($spec->referencedFields as $i => $field) {
-						$index[$spec->referencedCollection][$field][] = [$spec->owningCollection, $spec->owningFields[$i]];
-					}
-				}
-			}
+		$specs = [];
+		foreach ($this->foreignKeys[$collection] as $constraint) {
+			$specs[] = ForeignKeySpec::resolve($collection, $constraint);
 		}
 
-		return $index;
+		return $this->referencingForeignKeys[$collection] = $specs;
 	}
 
 	/**

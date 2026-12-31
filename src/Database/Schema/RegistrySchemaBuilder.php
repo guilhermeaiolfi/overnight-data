@@ -11,8 +11,6 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\ForeignKeyAction;
-use ON\Data\Definition\Relation\ForeignKeySpec;
-use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\StorageType;
 
@@ -248,146 +246,38 @@ final class RegistrySchemaBuilder
 		array $included,
 		array $tableNames,
 	): array {
-		/** @var array<string, array{
-		 *     owningTable: string,
-		 *     columns: non-empty-list<string>,
-		 *     referencedTable: string,
-		 *     referencedColumns: non-empty-list<string>,
-		 *     suppressed: bool,
-		 *     sources: list<array{label: string, onDelete: ?ForeignKeyAction, onUpdate: ?ForeignKeyAction}>
-		 * }> $candidates
-		 */
-		$candidates = [];
-
-		foreach ($included as $collection) {
-			foreach ($collection->getRelations() as $relation) {
-				try {
-					$specs = $relation->getForeignKeySpecs();
-				} catch (LogicException $exception) {
-					throw new SchemaException(sprintf(
-						'Invalid foreign key metadata on relation "%s.%s": %s',
-						$collection->getName(),
-						$relation->getName(),
-						$exception->getMessage(),
-					), 0, $exception);
-				}
-
-				foreach ($specs as $spec) {
-					$this->addForeignKeySpec($spec, $registry, $included, $tableNames, $relation, $candidates);
-				}
-			}
-		}
-
 		$byTable = [];
-		foreach ($candidates as $candidate) {
-			if ($candidate['suppressed']) {
-				continue;
+		foreach ($included as $name => $referenced) {
+			try {
+				$specs = $registry->getReferencingForeignKeys($name);
+			} catch (LogicException $exception) {
+				throw new SchemaException($exception->getMessage(), 0, $exception);
 			}
 
-			$onDelete = self::resolveAction($candidate['sources'], 'onDelete', $candidate['owningTable']);
-			$onUpdate = self::resolveAction($candidate['sources'], 'onUpdate', $candidate['owningTable']);
-			$fkName = SchemaNaming::foreignKeyName($candidate['owningTable'], $candidate['columns']);
+			foreach ($specs as $spec) {
+				$owning = $included[$spec->owningCollection] ?? null;
+				if ($owning === null) {
+					continue;
+				}
+				$table = $tableNames[$spec->owningCollection];
+				$columns = self::resolveColumns($owning, $spec->owningFields, $spec->sourceLabel);
+				$referencedColumns = self::resolveColumns($referenced, $spec->referencedFields, $spec->sourceLabel);
+				if (count($columns) !== count($referencedColumns)) {
+					throw new SchemaException("Relation '{$spec->sourceLabel}' foreign key column count mismatch.");
+				}
 
-			$byTable[$candidate['owningTable']][] = new ForeignKeySchema(
-				name: $fkName,
-				columns: $candidate['columns'],
-				referencedTable: $candidate['referencedTable'],
-				referencedColumns: $candidate['referencedColumns'],
-				onDelete: $onDelete,
-				onUpdate: $onUpdate,
-			);
+				$byTable[$table][] = new ForeignKeySchema(
+					name: SchemaNaming::foreignKeyName($table, $columns),
+					columns: $columns,
+					referencedTable: $tableNames[$name],
+					referencedColumns: $referencedColumns,
+					onDelete: $spec->onDelete ?? ForeignKeyAction::NO_ACTION,
+					onUpdate: $spec->onUpdate ?? ForeignKeyAction::NO_ACTION,
+				);
+			}
 		}
 
 		return $byTable;
-	}
-
-	/**
-	 * @param array<string, CollectionInterface> $included
-	 * @param array<string, string> $tableNames
-	 * @param array<string, array{
-	 *     owningTable: string,
-	 *     columns: non-empty-list<string>,
-	 *     referencedTable: string,
-	 *     referencedColumns: non-empty-list<string>,
-	 *     suppressed: bool,
-	 *     sources: list<array{label: string, onDelete: ?ForeignKeyAction, onUpdate: ?ForeignKeyAction}>
-	 * }> $candidates
-	 */
-	private function addForeignKeySpec(
-		ForeignKeySpec $spec,
-		Registry $registry,
-		array $included,
-		array $tableNames,
-		RelationInterface $relation,
-		array &$candidates,
-	): void {
-		$owning = $registry->resolveCollection($spec->owningCollection);
-		if ($owning === null) {
-			throw new SchemaException(sprintf(
-				'Relation "%s.%s" references unknown owning collection "%s".',
-				$relation->getParent()->getName(),
-				$relation->getName(),
-				$spec->owningCollection,
-			));
-		}
-
-		$referenced = $registry->resolveCollection($spec->referencedCollection);
-		if ($referenced === null) {
-			throw new SchemaException(sprintf(
-				'Relation "%s.%s" references unknown target collection "%s".',
-				$relation->getParent()->getName(),
-				$relation->getName(),
-				$spec->referencedCollection,
-			));
-		}
-
-		if (! isset($included[$owning->getName()], $included[$referenced->getName()])) {
-			return;
-		}
-
-		$owningTable = $tableNames[$owning->getName()];
-		$referencedTable = $tableNames[$referenced->getName()];
-		$columns = self::resolveColumns($owning, $spec->owningFields, $relation);
-		$referencedColumns = self::resolveColumns($referenced, $spec->referencedFields, $relation);
-
-		if (count($columns) !== count($referencedColumns)) {
-			throw new SchemaException(sprintf(
-				'Relation "%s.%s" foreign key column count mismatch (%d vs %d).',
-				$relation->getParent()->getName(),
-				$relation->getName(),
-				count($columns),
-				count($referencedColumns),
-			));
-		}
-
-		$signature = sprintf(
-			'%s(%s)->%s(%s)',
-			$owningTable,
-			implode(',', $columns),
-			$referencedTable,
-			implode(',', $referencedColumns),
-		);
-
-		if (! isset($candidates[$signature])) {
-			$candidates[$signature] = [
-				'owningTable' => $owningTable,
-				'columns' => $columns,
-				'referencedTable' => $referencedTable,
-				'referencedColumns' => $referencedColumns,
-				'suppressed' => false,
-				'sources' => [],
-			];
-		}
-
-		if (! $spec->enabled) {
-			$candidates[$signature]['suppressed'] = true;
-		}
-
-		$candidates[$signature]['sources'][] = [
-			'label' => $spec->sourceLabel,
-			'onDelete' => $spec->onDelete,
-			'onUpdate' => $spec->onUpdate,
-		];
 	}
 
 	/**
@@ -397,13 +287,12 @@ final class RegistrySchemaBuilder
 	private static function resolveColumns(
 		CollectionInterface $collection,
 		array $fieldNames,
-		RelationInterface $relation,
+		string $sourceLabel,
 	): array {
 		if ($fieldNames === []) {
 			throw new SchemaException(sprintf(
-				'Relation "%s.%s" requires at least one key field on collection "%s".',
-				$relation->getParent()->getName(),
-				$relation->getName(),
+				'Relation "%s" requires at least one key field on collection "%s".',
+				$sourceLabel,
 				$collection->getName(),
 			));
 		}
@@ -413,9 +302,8 @@ final class RegistrySchemaBuilder
 			$field = $collection->getField($fieldName);
 			if ($field === null) {
 				throw new SchemaException(sprintf(
-					'Relation "%s.%s" references unknown field "%s" on collection "%s".',
-					$relation->getParent()->getName(),
-					$relation->getName(),
+					'Relation "%s" references unknown field "%s" on collection "%s".',
+					$sourceLabel,
 					$fieldName,
 					$collection->getName(),
 				));
@@ -425,39 +313,5 @@ final class RegistrySchemaBuilder
 		}
 
 		return $columns;
-	}
-
-	/**
-	 * @param list<array{label: string, onDelete: ?ForeignKeyAction, onUpdate: ?ForeignKeyAction}> $sources
-	 * @param 'onDelete'|'onUpdate' $key
-	 */
-	private static function resolveAction(array $sources, string $key, string $owningTable): ForeignKeyAction
-	{
-		$chosen = null;
-		$chosenSource = null;
-
-		foreach ($sources as $source) {
-			$action = $source[$key];
-			if ($action === null) {
-				continue;
-			}
-
-			if ($chosen !== null && $chosen !== $action) {
-				throw new SchemaException(sprintf(
-					'Conflicting foreign key %s actions on table "%s": "%s" declares %s while "%s" declares %s.',
-					$key,
-					$owningTable,
-					$chosenSource,
-					$chosen->value,
-					$source['label'],
-					$action->value,
-				));
-			}
-
-			$chosen = $action;
-			$chosenSource = $source['label'];
-		}
-
-		return $chosen ?? ForeignKeyAction::NO_ACTION;
 	}
 }
