@@ -32,7 +32,7 @@ final class DecimalFieldType implements FieldTypeInterface, StorageTypeProviderI
 		return self::convertToDecimalString($value, $field);
 	}
 
-	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): string
+	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return self::convertToDecimalString($value, $field);
 	}

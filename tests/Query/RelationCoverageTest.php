@@ -27,7 +27,6 @@ use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use stdClass;
-use Tests\ON\Data\Fixture\IntStatusEnum;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class RelationCoverageTest extends TestCase
@@ -82,13 +81,11 @@ final class RelationCoverageTest extends TestCase
 		$this->registry = $defs->build();
 	}
 
-	#[TestWith(['int', 'integer', [1, 2]])]
-	#[TestWith([IntStatusEnum::class, 'int', [1, 0]])]
-	#[TestWith(['bool', 'boolean', [true, false]])]
-	#[TestWith(['float', 'double', [1.5, 2.5]])]
-	#[TestWith(['bigint', 'string', ['1', '2']])]
-	#[TestWith(['string', 'string', ['1', '01']])]
-	public function testCompatibleKeysAgreeOnLoadedMembersAndFullCoverage(string $source, string $target, array $values): void
+	#[TestWith(['int', [1, 2]])]
+	#[TestWith(['bool', [true, false]])]
+	#[TestWith(['float', [1.5, 2.5]])]
+	#[TestWith(['string', ['1', '01']])]
+	public function testMatchingKeyTypesAgreeOnLoadedMembersAndFullCoverage(string $type, array $values): void
 	{
 		$column = is_string($values[0]) ? 'TEXT' : 'NUMERIC';
 		$this->pdo->exec("ALTER TABLE users ADD COLUMN code {$column}; ALTER TABLE posts ADD COLUMN owner_code {$column}");
@@ -98,8 +95,8 @@ final class RelationCoverageTest extends TestCase
 			$this->pdo->prepare('UPDATE posts SET owner_code = ? WHERE id = ?')->execute([$key, 10 * ($index + 1)]);
 		}
 		$definitions = new Definitions();
-		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('code', $source)->end();
-		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('owner', $target)->column('owner_code');
+		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('code', $type)->end();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('owner', $type)->column('owner_code');
 		$users->hasMany('posts', 'posts')->innerKey('code')->outerKey('owner');
 		$user = $definitions->build()->getCollection('users');
 

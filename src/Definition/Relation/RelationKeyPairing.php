@@ -5,9 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Definition\Relation;
 
 use InvalidArgumentException;
-use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Exception\RelationException;
-use ON\Data\Mapper\Mapping;
 
 final class RelationKeyPairing
 {
@@ -111,35 +108,6 @@ final class RelationKeyPairing
 	public function getMap(): array
 	{
 		return array_combine($this->leftFields, $this->rightFields);
-	}
-
-	public function assertCompatible(CollectionInterface $source, CollectionInterface $target, string $relation): void
-	{
-		foreach ($this->pairs as ['left' => $left, 'right' => $right]) {
-			$from = $source->getField($left);
-			$to = $target->getField($right);
-			if ($from === null || $to === null) {
-				throw new RelationException("Unknown field in relation key '{$source->getName()}.{$left}' to '{$target->getName()}.{$right}'.");
-			}
-			if ($from->getType() === $to->getType()) {
-				continue;
-			}
-
-			$mapper = Mapping::getDefaultGateway()->getMapperManager();
-			$scalar = $mapper->getStorageScalarType($from);
-			if ($scalar === null || $scalar !== $mapper->getStorageScalarType($to)) {
-				throw new InvalidArgumentException(sprintf(
-					'Relation %1$s.%2$s expects %1$s.%3$s (%4$s) to match %5$s.%6$s (%7$s).',
-					$source->getName(),
-					$relation,
-					$left,
-					$from->getType(),
-					$target->getName(),
-					$right,
-					$to->getType(),
-				));
-			}
-		}
 	}
 
 	public function count(): int

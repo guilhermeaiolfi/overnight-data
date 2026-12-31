@@ -28,7 +28,7 @@ final class BigIntFieldType implements FieldTypeInterface, StorageTypeProviderIn
 		return self::convertToIntegerString($value, $field);
 	}
 
-	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): string
+	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return self::convertToIntegerString($value, $field);
 	}

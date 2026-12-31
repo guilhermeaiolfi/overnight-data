@@ -24,8 +24,6 @@ use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Definition\Relation\ResolvesRelationSchema;
-use ON\Data\Mapper\ConversionGateway;
-use ON\Data\Mapper\Mapping;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
@@ -36,6 +34,7 @@ use RuntimeException;
 final class RelationSchemaTest extends TestCase
 {
 	#[TestWith(['hasMany', 'string'])]
+	#[TestWith(['hasMany', 'integer'])]
 	#[TestWith(['hasOne', 'bool'])]
 	#[TestWith(['hasMany', 'bigint'])]
 	#[TestWith(['hasMany', 'customCode'])]
@@ -54,7 +53,7 @@ final class RelationSchemaTest extends TestCase
 	public function testBuildChecksEveryComponentOfACompositeKey(): void
 	{
 		$definitions = new Definitions();
-		$users = $definitions->collection('users')->primaryKey('region', 'code')->field('region', 'integer')->end()->field('code', 'string')->end();
+		$users = $definitions->collection('users')->primaryKey('region', 'code')->field('region', 'int')->end()->field('code', 'string')->end();
 		$definitions->collection('posts')->field('region', 'int')->end()->field('author', 'int');
 		$users->hasMany('posts', 'posts')->innerKey(['region', 'code'])->outerKey(['region', 'author']);
 
@@ -70,7 +69,7 @@ final class RelationSchemaTest extends TestCase
 		$definitions = new Definitions();
 		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
 		$definitions->collection('tags')->primaryKey('code')->field('code', 'string');
-		$links = $definitions->collection('links')->primaryKey('user', 'tag')->field('user', 'integer')->end()->field('tag', 'string')->end();
+		$links = $definitions->collection('links')->primaryKey('user', 'tag')->field('user', 'int')->end()->field('tag', 'string')->end();
 		$users->manyToMany('tags', 'tags')->innerKey('id')->outerKey('code')
 			->through('links')->innerKey('user')->outerKey('tag');
 		self::assertTrue($definitions->build()->hasCollection('links'));
@@ -84,7 +83,7 @@ final class RelationSchemaTest extends TestCase
 	public function testBuildChecksAllDeclaredMorphTargets(): void
 	{
 		$definitions = new Definitions();
-		$definitions->collection('posts')->primaryKey('id')->field('id', 'integer');
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int');
 		$definitions->collection('videos')->primaryKey('id')->field('id', 'string');
 		$comments = $definitions->collection('comments')->field('kind', 'string')->end()->field('subjectId', 'int')->end();
 		$comments->relation('subject', MorphToRelation::class)->discriminator('kind')->innerKey('subjectId')
@@ -95,31 +94,22 @@ final class RelationSchemaTest extends TestCase
 		$definitions->build();
 	}
 
-	public function testBuiltAndRestoredLinksTrustTheBuildTimeTypeCheck(): void
+	public function testMatchingCustomTypesWorkInBuiltAndRestoredRelations(): void
 	{
 		$definitions = new Definitions();
-		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
-		$posts = $definitions->collection('posts')->field('owner', 'integer')->end()->field('kind', 'string')->end();
+		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'customCode')->end();
+		$posts = $definitions->collection('posts')->field('owner', 'customCode')->end()->field('kind', 'string')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('owner');
 		$posts->relation('author', MorphToRelation::class)->discriminator('kind')->innerKey('owner')->targets(['user' => 'users']);
 		$posts->relation('subject', DynamicSubject::class)->innerKey('owner');
 		$built = $definitions->build();
-		$payload = $built->toArray();
 
-		$default = Mapping::getDefaultGateway();
-
-		try {
-			// An empty gateway cannot resolve the int and integer aliases.
-			Mapping::setDefaultGateway(new ConversionGateway());
-			foreach ([$built, Registry::fromArray($payload)] as $registry) {
-				$user = $registry->getCollection('users');
-				$post = $registry->getCollection('posts');
-				self::assertSame($post, $user->getRelation('posts')->getRelationPath()->fixedStep()->target);
-				self::assertSame($user, $post->getRelation('author')->getRelationPath()->resolveStep(0, ['kind' => 'user'])->target);
-				self::assertSame($user, $post->getRelation('subject')->getRelationPath()->resolveStep(0, ['kind' => 'users'])->target);
-			}
-		} finally {
-			Mapping::setDefaultGateway($default);
+		foreach ([$built, Registry::fromArray($built->toArray())] as $registry) {
+			$user = $registry->getCollection('users');
+			$post = $registry->getCollection('posts');
+			self::assertSame($post, $user->getRelation('posts')->getRelationPath()->fixedStep()->target);
+			self::assertSame($user, $post->getRelation('author')->getRelationPath()->resolveStep(0, ['kind' => 'user'])->target);
+			self::assertSame($user, $post->getRelation('subject')->getRelationPath()->resolveStep(0, ['kind' => 'users'])->target);
 		}
 	}
 

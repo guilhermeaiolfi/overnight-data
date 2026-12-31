@@ -54,7 +54,7 @@ class MorphToRelation extends RelationDefinition implements RelationSchemaResolv
 		parent::validate($context);
 		foreach (array_keys($this->getArray('targets')) as $type) {
 			$link = $this->resolveSchema([$this->getDiscriminator() => $type]);
-			$link->keys->assertCompatible($link->source, $link->target, $this->getName());
+			$this->validateKeyTypes($link->target, $link->keys);
 		}
 	}
 

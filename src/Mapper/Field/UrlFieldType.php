@@ -31,7 +31,7 @@ final class UrlFieldType implements FieldTypeInterface, StorageTypeProviderInter
 		return self::normalizeUrl($value, $field);
 	}
 
-	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): ?string
+	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return self::normalizeUrl($value, $field);
 	}

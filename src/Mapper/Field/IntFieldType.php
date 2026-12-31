@@ -30,7 +30,7 @@ final class IntFieldType implements FieldTypeInterface, StorageTypeProviderInter
 		return self::convertToInt($value, $field);
 	}
 
-	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): int
+	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
 	{
 		return self::convertToInt($value, $field);
 	}

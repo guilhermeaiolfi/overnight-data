@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Collection\Collection;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\DefinitionInterface;
 use ON\Data\Definition\DefinitionNode;
 use ON\Data\Definition\Exception\InvalidRelationParentException;
@@ -277,6 +278,21 @@ abstract class RelationDefinition extends DefinitionNode implements RelationInte
 					$parent->getName(),
 					$innerKey,
 				));
+			}
+		}
+	}
+
+	protected function validateKeyTypes(CollectionInterface $target, RelationKeyPairing $keys): void
+	{
+		$source = $this->requireCollectionParent(static::class);
+		foreach ($keys->getPairs() as ['left' => $left, 'right' => $right]) {
+			$sourceType = $source->getFields()->get($left)->getType();
+			$targetType = $target->getFields()->get($right)->getType();
+			if ($sourceType !== $targetType) {
+				throw new InvalidArgumentException(
+					"Relation {$source->getName()}.{$this->getName()} expects {$source->getName()}.{$left} ({$sourceType})"
+					. " to match {$target->getName()}.{$right} ({$targetType}).",
+				);
 			}
 		}
 	}

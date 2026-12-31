@@ -95,11 +95,9 @@ The sealed registry stores plain metadata under `data.policy`, `data.behaviors` 
 
 ### Relation key types
 
-Each pair of logical fields must use the same canonical storage scalar. For example, `users.id` of type `int` can match `posts.authorId` of type `integer`. A `string` or `bigint` author ID fails validation because both encode as strings. SQL may treat `1` and `'1'` as equal, but records compare them strictly. Disabling the foreign key does not change this rule.
+Declare the same field type on both sides of each relation key. If `users.id` is `int`, declare `posts.authorId` as `int` too. The build compares type names exactly, so even `integer` fails in this example. The same rule applies to custom types and relations with foreign keys disabled.
 
 `build()` checks every key component, each side of a pivot independently, and every declared morph target. Built and restored registries trust that validation. A [custom relation](definition-extension-guide.md) that chooses a target unavailable during the build must guarantee compatible keys for that target.
-
-Use the same type name on both ends for custom types. For different names, the default mapper must be able to identify the same scalar from both storage encoders' `fromPhp()` return types or enum backing types. A runtime-specific mapper must preserve that storage contract.
 
 ### Services and operation lifetimes
 

@@ -14,8 +14,8 @@ interface RelationSchemaResolverInterface
 	public function getResolverFields(): array;
 
 	/**
-	 * Return a link with compatible storage keys. Validate declared targets during
-	 * the build. The resolver guarantees compatibility for targets known only at runtime.
+	 * Paired fields must have the same declared type. Validate known targets
+	 * during the build. The resolver guarantees this for runtime-only targets.
 	 *
 	 * @param array<string, mixed> $sourceValues Non-null values for the declared inputs.
 	 */
