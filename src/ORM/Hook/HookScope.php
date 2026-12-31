@@ -11,6 +11,7 @@ use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
 
 /** Capability valid until the end of the cooperative hook point, including its continuations. */
@@ -45,6 +46,11 @@ trait HookScope
 	private function active(): Attempt
 	{
 		return $this->attempt ?? throw new LogicException('Hook scope has expired.');
+	}
+
+	public function getResult(Record $target): Record
+	{
+		return $this->active()->getResult($target);
 	}
 
 	public function resolve(ValueRef $reference): int|float|string|bool|null|ValueRef

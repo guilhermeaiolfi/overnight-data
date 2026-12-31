@@ -74,11 +74,27 @@ final class ProvisionalFieldTest extends TestCase
 		$command = Command::fromChangeSet(ChangeSet::create($item)->set([$input => 'A']));
 		$attempt->addCommand($command);
 		$links = $registry->getCollection('links');
-		$pending = $attempt->upsertInsert($links, ['code' => $item->ref('code')]);
-		self::assertSame($pending, $attempt->upsertInsert($links, ['code' => 'A']));
+		$pending = $attempt->upsert($links, ['code' => $item->ref('code')]);
+		self::assertSame($pending, $attempt->upsert($links, ['code' => 'A']));
 		$command->freeze();
 		$attempt->recordOutcome(new Outcome($command, 1));
 		self::assertSame('A', $attempt->resolve($item->ref('code')));
+	}
+
+	public function testRecoveryNeverResolvesAnOmittedFieldFromUnwrittenInputs(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('label', 'string');
+		$pending = new Record($definitions->build()->getCollection('items'));
+		$attempt = new Attempt(new DateTimeImmutable());
+		$command = Command::fromChangeSet(ChangeSet::create($pending)->set(['id' => 1, 'label' => 'proposal']))->recoverOn('id');
+		$attempt->addCommand($command);
+		$command->freeze();
+		$attempt->recordOutcome(new Outcome($command, 0, 1, rows: [['id' => 1]]));
+		$reference = $pending->ref('label');
+		self::assertSame($reference, $attempt->resolve($reference));
 	}
 
 	public function testUnresolvedAssignmentShadowsOlderValuesForHooksAndUniqueMatches(): void
@@ -113,9 +129,9 @@ final class ProvisionalFieldTest extends TestCase
 		AfterExecution::dispatch([static function (Outcome $outcome, AfterExecution $scope) use ($reference): void {
 			self::assertSame($reference, $scope->resolve($reference));
 		}], $outcome, $attempt);
-		$new = $attempt->upsertInsert($links, ['code' => $reference]);
-		self::assertFalse($new->hasKey());
-		self::assertNotSame($new, $attempt->upsertInsert($links, ['code' => 'stored']));
+		$new = $attempt->upsert($links, ['code' => $reference]);
+		self::assertFalse($new->getRecord()->hasKey());
+		self::assertNull($attempt->upsert($links, ['code' => 'stored']));
 
 		$clear = Command::fromChangeSet(ChangeSet::update($item)->set(['code' => null]));
 		$clear->freeze();

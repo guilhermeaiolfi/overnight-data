@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Execution;
 
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
+use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
+use ON\Data\Policy\AbstractPolicy;
+use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
@@ -198,7 +202,7 @@ final class GeneratedIdentityTest extends TestCase
 		$database->sql("INSERT INTO notes VALUES (42, 'draft', 17)");
 		[$session, $notes] = $this->fixture($database, generatedStamp: true, uniqueTitle: true);
 		$session->on(CommandHook::Enrich, static function (Command $command): void {
-			$command->ignoreIfExists();
+			$command->recoverOn('title');
 		});
 		$outcome = null;
 		$session->on(ReportHook::Committed, static function (array $outcomes) use (&$outcome): void {
@@ -315,6 +319,190 @@ final class GeneratedIdentityTest extends TestCase
 		}
 	}
 
+	#[RequiresPhpExtension('pdo_sqlite')]
+	#[TestWith([true, true])]
+	#[TestWith([true, false])]
+	#[TestWith([false, true])]
+	public function testDependentWritesUseTheActualCompositeKeyAfterRollbackAndRetry(bool $recover, bool $submitLabel): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE parents (tenant INTEGER, row_no INTEGER DEFAULT 17, code TEXT UNIQUE, label TEXT, PRIMARY KEY (tenant, row_no))');
+		$db->sql('CREATE TABLE copies (id INTEGER PRIMARY KEY, tenant INTEGER, parent INTEGER, label TEXT)');
+		$definitions = new Definitions();
+		$parent = $definitions->collection('parents')->primaryKey('tenant', 'number');
+		$parent->field('tenant', 'int');
+		$parent->field('number', 'int')->column('row_no');
+		$parent->field('code', 'string');
+		$parent->index('code', unique: true);
+		$parent->field('label', 'string');
+		$copy = $definitions->collection('copies')->primaryKey('id');
+		$copy->field('id', 'int');
+		$copy->field('tenant', 'int');
+		$copy->field('parent', 'int');
+		$copy->field('label', 'string');
+		$registry = $definitions->build();
+		$parents = $registry->getCollection('parents');
+		$session = new Session($db, $registry);
+		$session->forCollection($parents)->on(CommandHook::Enrich, static fn (Command $command) => $command->recoverOn('code'));
+		$committed = [];
+		$session->on(ReportHook::Committed, static function (array $outcomes) use (&$committed): void {
+			$committed = $outcomes;
+		});
+		$input = ['tenant' => 1, 'code' => 'abc'];
+		if ($submitLabel) {
+			$input['label'] = 'new';
+		}
+		if ($recover) {
+			$db->sql("INSERT INTO parents VALUES (2, 42, 'abc', 'stored')");
+			$input['number'] = 99;
+		}
+		$intent = $session->create($input, $parents);
+		$pending = $intent->getInternalRecord();
+		$session->create([
+			'id' => 1,
+			'tenant' => $intent->ref('tenant'),
+			'parent' => $intent->ref('number'),
+			'label' => $intent->ref('label'),
+		], $registry->getCollection('copies'));
+
+		self::assertNull($intent->getKey());
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertNull($intent->getKey());
+		self::assertSame([], $db->fetchAll('SELECT * FROM copies'));
+		self::assertSame([], $session->recordStore->query($parents)->getAll());
+		self::assertTrue($session->flush());
+		$key = $recover ? ['tenant' => 2, 'number' => 42] : ['tenant' => 1, 'number' => 17];
+		self::assertSame($recover, $committed[0]->wasRecovered());
+		self::assertSame(! $recover, $committed[0]->wasInserted());
+		self::assertSame($key, $committed[0]->getKey()->getValues());
+		self::assertSame($key, $intent->getKey()->getValues());
+		self::assertNull($pending->getKey());
+		self::assertSame($intent->getInternalRecord(), $session->recordStore->find($parents->getKey($key)));
+		self::assertSame([['tenant' => $key['tenant'], 'parent' => $key['number'], 'label' => $recover ? 'stored' : 'new']], $db->fetchAll('SELECT tenant, parent, label FROM copies'));
+		self::assertTrue($session->flush());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	#[TestWith(['other', 'No matching row'])]
+	#[TestWith(['second', 'Ambiguous INSERT conflict'])]
+	public function testUnrelatedOrAmbiguousConflictsNeverPublishAResult(string $title, string $message): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE notes (note_key INTEGER PRIMARY KEY, title TEXT UNIQUE)');
+		$db->sql("INSERT INTO notes VALUES (1, 'first'), (2, 'second')");
+		[$session, $notes] = $this->fixture($db, uniqueTitle: true);
+		$session->on(CommandHook::Enrich, static fn (Command $command) => $command->recoverOn('title'));
+		$intent = $session->create(['noteId' => 1, 'title' => $title], $notes);
+
+		try {
+			$session->flush();
+			self::fail('The conflict must fail.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString($message, $error->getMessage());
+		}
+		self::assertNull($intent->getKey());
+		self::assertTrue($session->recordStore->query($notes)->isEmpty());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testRecoveryChecksTheStoredRowAgainstTheWriteScope(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE notes (note_key INTEGER PRIMARY KEY, title TEXT UNIQUE, db_stamp INTEGER)');
+		$db->sql("INSERT INTO notes VALUES (42, 'draft', 17)");
+		$scope = new Scope('drafts', static fn (FieldSourceInterface $source) => $source->field('stamp')->eq(99), required: true);
+		[$session, $notes] = $this->fixture($db, generatedStamp: true, uniqueTitle: true, scope: $scope);
+		$session->on(CommandHook::Enrich, static fn (Command $command) => $command->recoverOn('title'));
+		$intent = $session->create(['noteId' => 7, 'title' => 'draft'], $notes);
+
+		try {
+			$session->flush();
+			self::fail('The existing row is outside the write scope.');
+		} catch (AccessDeniedException) {
+			self::assertNull($intent->getKey());
+			self::assertTrue($session->recordStore->query($notes)->isEmpty());
+		}
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	#[TestWith([AllowAllPolicy::class, null])]
+	#[TestWith([AllowAllPolicy::class, '*'])]
+	#[TestWith([LimitedNotes::class, null])]
+	#[TestWith([LimitedNotes::class, 'note'])]
+	public function testRecoveryReadsOnlyTheRequiredProjection(string $policy, ?string $returning): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE notes (note_id INTEGER PRIMARY KEY, title TEXT UNIQUE, internal_note TEXT, secret TEXT)');
+		$db->sql("INSERT INTO notes VALUES (42, 'draft', 'stored', 'hidden')");
+		$definitions = new Definitions();
+		$notes = $definitions->collection('notes')->primaryKey('id')->policy($policy);
+		$notes->field('id', 'int')->column('note_id');
+		$notes->field('title', 'string');
+		$notes->field('note', 'string')->column('internal_note');
+		$notes->field('secret', 'string')->hidden(true);
+		$notes->index('title', unique: true);
+		$registry = $definitions->build();
+		$notes = $registry->getCollection('notes');
+		$session = DataRuntime::fromDatabase($db)->forUser(7)->session($registry);
+		$session->on(CommandHook::Enrich, static function (Command $command) use ($returning): void {
+			$command->recoverOn('title');
+			if ($returning !== null) {
+				$command->returning->add($returning);
+			}
+		});
+		$outcome = null;
+		$session->on(ReportHook::Committed, static function (array $results) use (&$outcome): void {
+			$outcome = $results[0];
+		});
+		$intent = $session->create(['title' => 'draft'], $notes);
+		if ($returning === 'note') {
+			$this->expectException(AccessDeniedException::class);
+		}
+		self::assertTrue($session->flush());
+		$expected = ['id' => 42, 'title' => 'draft'];
+		if ($returning === '*') {
+			$expected['note'] = 'stored';
+		}
+		self::assertSame($expected, $outcome->getFirstRow());
+		self::assertSame($expected, $intent->getInternalRecord()->getFields());
+		self::assertSame($expected, $session->recordStore->find($notes->getKey(42))->getFields());
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	#[TestWith([42])]
+	#[TestWith([7])]
+	public function testCreatePermissionAloneCannotRecoverAnExistingRow(int $proposedId): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT UNIQUE)');
+		$db->sql("INSERT INTO notes VALUES (42, 'draft')");
+		$definitions = new Definitions();
+		$notes = $definitions->collection('notes')->primaryKey('id')->policy(CreateOnlyNotes::class);
+		$notes->field('id', 'int');
+		$notes->field('title', 'string');
+		$notes->index('title', unique: true);
+		$registry = $definitions->build();
+		$notes = $registry->getCollection('notes');
+		$session = DataRuntime::fromDatabase($db)->forUser(7)->session($registry);
+		$session->on(CommandHook::Enrich, static function (Command $command) use ($proposedId): void {
+			$command->recoverOn('title');
+			if ($command->values->has('id')) {
+				$command->requireSame('id', $proposedId);
+			}
+		});
+		$session->create(['title' => 'new'], $notes);
+		self::assertTrue($session->flush());
+		$intent = $session->create(['id' => $proposedId, 'title' => 'draft'], $notes);
+
+		try {
+			$session->flush();
+			self::fail('Recovery must require access to the existing row.');
+		} catch (AccessDeniedException) {
+			self::assertNull($intent->getKey());
+			self::assertNull($session->recordStore->find($notes->getKey(42)));
+		}
+	}
+
 	private function connection(DatabaseFamily $family): ConnectionInterface&MockObject
 	{
 		$connection = $this->createMock(ConnectionInterface::class);
@@ -364,5 +552,26 @@ final class GeneratedIdentityTest extends TestCase
 		$scopeContext = $scope === null ? null : ScopeContext::fromSet(ScopeSet::empty()->with($notes, $scope));
 
 		return [new Session($database, $registry, scopeContext: $scopeContext), $notes];
+	}
+}
+
+final class CreateOnlyNotes extends AbstractPolicy
+{
+	public function create(OperationContext $context): bool
+	{
+		return true;
+	}
+}
+
+final class LimitedNotes extends AbstractPolicy
+{
+	public function before(OperationContext $context): ?bool
+	{
+		return true;
+	}
+
+	public function readableFields(OperationContext $context): array
+	{
+		return ['id', 'title'];
 	}
 }

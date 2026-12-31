@@ -59,7 +59,16 @@ After deletion, `$record->get('name')` still reads the observed value if it was 
 
 A complete alternate unique tuple can locate an existing row for a partial update. An observation without a complete primary key stays local until you pass it to `$store->ingest($collection, $remainingFields, $partial)` with the missing components. If that key already exists, only fields supplied in the completion call update the managed row. Collections without a primary key stay outside the store even when they declare a unique index. This includes unkeyed through rows.
 
-Use `$record->ref('fieldName')` for each referenced field, including each component of a composite key. A pending insert gains a database identity through its execution result. After commit use the write intent's `getKey()` to look up the row. A retained draft never changes.
+Reference each logical field of a pending insert with `$intent->ref('fieldName')`. Existing observations also support `$record->ref('fieldName')`. Use one reference per component of a composite key. A proposed key is input to the insert. The intent's `getKey()` remains `null` until commit, and the original pending target stays keyless.
+
+```php
+$parent = $session->create(['code' => 'ACME'], $accounts);
+$session->create([
+    'tenant' => $parent->ref('tenant'),
+    'accountId' => $parent->ref('id'),
+], $invoices);
+$session->flush();
+```
 
 ### Record values and DTO edits
 
@@ -108,7 +117,7 @@ The record stores only `firstName`. A field alias preserves the field's write pe
 | Veto a write or react to a commit | Register `ReportHook::BeforeCommit` or `ReportHook::Committed`. Check the [outcome contract](#what-a-successful-flush-means) before moving external effects. |
 | Restore or permanently delete a soft-deleted record, or persist audit events through `Auditable` | Use `SoftDeletes::restore()` and `forceDelete()` for a separate flush, or stage a keyed `perform()` in the current session. Mandatory audit entries run before commit. Best-effort entries run after commit. See the [working example](../behaviors.md#runnable-standalone-example). |
 
-A child can use the provisional primary key of a new parent. Each flush uses a private copy of the record store. Before SQL commit, the session applies the ordered write results to that copy and checks the indexes. If a check fails or a hook vetoes the transaction, the session discards the copy and keeps the pending edits for retry. After SQL commit is confirmed, the session swaps in the new state before running `BeforeReconciliation`. At that point a lookup sees the committed row, while the DTO still holds its earlier projection.
+The dependency plan orders each insert before commands that use its result. Each flush uses a private copy of the record store. Before SQL commit, the session applies the ordered write results to that copy and checks the indexes. If a check fails or a hook vetoes the transaction, the session discards the copy and keeps the pending edits for retry. After SQL commit is confirmed, the session swaps in the new state before running `BeforeReconciliation`. At that point a lookup sees the committed row, while the DTO still holds its earlier projection.
 
 Collections can declare a schema-qualified table such as `crm.posts`. With the `app_` prefix, ON\Database addresses the table as `crm.app_posts`. Column expressions use the query alias or `app_posts` for an unaliased target. [SQLite coverage](../../tests/Database/Query/SchemaQualifiedTableTest.php) exercises reads, scoped writes and bulk operations with a homonymous table in another schema.
 
@@ -116,11 +125,19 @@ Collections can declare a schema-qualified table such as `crm.posts`. With the `
 
 A session checks that the connection is idle before invoking the first flush hook. The initial plan runs outside the transaction. All command enrichment runs inside the transaction, including the first round. An enrichment failure therefore triggers rollback. A later round scheduled by an `After` hook plans and enriches inside that same transaction and can see earlier writes.
 
-- Add or replace commands during `Plan`. Use `primaryCommandFor()` to inspect the current command. Ordering with `after()` only references commands in the plan or completed in an earlier round.
+- The entire batch of change sets is frozen before the first planning hook. Add or replace commands during `Plan`. Use `primaryCommandFor()` to inspect the current command. Ordering with `after()` only references commands in the plan or completed in an earlier round.
 - Enrich the current command through its values, conditions, dependencies and requested return fields. The executor freezes it after enrichment. Freezing it during planning is rejected.
 - Schedule additional changes through `AfterExecution::schedule()`. The session checks the registry of commands, change sources and relation targets, including scheduled work. A failure in a later round rolls back earlier writes.
 
 For flat projections, `$intent->create('company')` can link a direct relation. A deeper creation such as `create('company.city')` is rejected before execution. Create the city through its immediate owner. Updating a mapped nested source with an explicit key remains supported.
+
+## Insert conflicts
+
+In a `CommandHook::Enrich` handler for a create command, call `$command->recoverOn('tenant', 'code')` to accept a matching existing row. The fields must include a declared unique key. By default a conflict fails. Recovery also fails when the specified values disagree, different unique keys identify different rows, or the user lacks access to the existing row. The write scope still applies.
+
+Recovery reads the primary key, match fields, submitted fields, database-generated values and fields requested by the command or referenced by dependent commands in the same round. A wildcard requests visible fields. Recovery requires permission to read the returned fields through `Get` for keyed rows or `List` for keyless rows. The session verifies read access before checking agreements against stored values. A missing recovered field never falls back to the proposed insert value.
+
+Use `$outcome->wasInserted()` and `$outcome->wasRecovered()` to distinguish the two results. `$outcome->getKey()` returns the actual insert key, including explicit or generated composite components. A keyless row returns `null`. In an execution hook, `$scope->getResult($target)` gives the insert observation. Use `$scope->resolve($target->ref('field'))` for a field that a later command may have changed.
 
 ## Flush outcomes
 
@@ -230,9 +247,9 @@ Use policies for access decisions. An authorized collective physical delete chec
 
 Per-key authorization and delete subscriptions require ON\Database to return the affected rows. For large deletes this consumes memory proportional to the number of matches. Without either requirement the session checks only tracked candidates for removal.
 
-Each subscription receives the full primary key and its own requested logical fields in canonical storage form. Omit `returning()` for identities only. `records()` maps the outcome rows to detached snapshots. Missing fields throw on access. The database retrieves the combined projection once and the ORM keeps additional fields out of other hooks and reports. A hook needs list and field permission. If the write does not enforce all required read predicates, the attempt fails closed. No deleted record is loaded afterward.
+Each subscription receives the full primary key and its own requested logical fields in canonical storage form. Omit `returning()` for identities only. `getRecords()` maps the outcome rows to detached snapshots. Missing fields throw on access. The database retrieves the combined projection once and the ORM keeps additional fields out of other hooks and reports. A hook needs list and field permission. If the write does not enforce all required read predicates, the attempt fails closed. No deleted record is loaded afterward.
 
-The optional second argument is `AfterExecution`. Use it to schedule transactional changes. Results remain provisional until commit. Defer external effects to confirmed publication or a transactional outbox. Regular execution and report hooks can use `records()` on their own outcome projection. UPDATE rows describe the resulting values, not an old-value history.
+The optional second argument is `AfterExecution`. Use it to schedule transactional changes. Results remain provisional until commit. Defer external effects to confirmed publication or a transactional outbox. Regular execution and report hooks can use `getRecords()` on their own outcome projection. UPDATE rows describe the resulting values, not an old-value history.
 
 ### Choosing the evidence for a relation change
 
@@ -253,8 +270,8 @@ Use the [relation metadata keys](../definition-extension-guide.md#relation-loade
 
 - `Session::query()` and `Session::loadRelation()` use the same `ON\Data\Query\Relation\Loader\LoaderInterface` and session service resolver. A standalone query without a resolver constructs loaders without arguments. The [session tests](../../tests/ORM/Relation/SessionRelationMetadataTest.php) cover custom factories, explicit loads, copies and related queries.
 - `Session::navigate()` and reconciliation use the same read-only record index. A loader implementing `MatchesByKeyInterface` permits navigation through `RelationPath::navigationPath()` without constructing a service. A single unrestricted link also permits inverse inference. For a custom rule, implement `ON\Data\Record\RecordNavigatorInterface` on the loader. The session resolves it through the same services and passes a `RecordIndexInterface`. Navigation must use confirmed records only and must issue no SQL. A custom navigator alone grants no inverse inference. Without either guarantee navigation returns unknown coverage.
-- Register custom planners with `ON\Data\ORM\Relation\Planning\RelationPlannerInterface`. The existing metadata keys select this planner for all sessions.
-- Call `Attempt::upsertInsert()` when you need the record. Use `Attempt::upsertInsertCommand()` when you need to attach dependencies or contributions to the write. It returns the new or reused command, or `null` when the link already exists and needs no changes. Both methods match complete declared unique keys. Two references to the same pending record and field match before the key is generated. A missing or null key component alone cannot establish identity.
+- Implement `ON\Data\ORM\Relation\Planning\RelationPlannerInterface::plan($relation, $mutation, $planning)`. The `Planning` scope expires when the planner returns. Use `getRecords()` for read-only navigation, `addCommand()` for a new command, and `assign()` to merge inferred assignments with a primary command. The scope associates these commands with the mutation automatically.
+- Use `$planning->upsert($collection, $values)` to reuse a pending or existing row by a complete declared unique key. It returns a command or `null` when no write is needed. Two references to the same pending target and field match before key generation. A missing or null key component alone cannot establish identity.
 
 ## Atomic record operations
 
@@ -278,7 +295,7 @@ The store combines fields from selected sources and relation loaders by declared
 
 A known-key relation load uses the same publication process. The owner tuple is only a correlation input. Unkeyed through rows supply neither persistent identities nor complete through-row coverage.
 
-A projection can know its related endpoints even when the through collection has no primary key. For unique endpoint pairs, the database establishes whether a link exists. Attaching the same pair again preserves the existing row and its attributes, even without a tracked DTO. A confirmed targeted unlink removes that endpoint. For attaches and replacements on tracked owners, the session verifies visible membership before commit using scoped list queries batched by relation and owner key. These queries run with the session's read permissions. Projections of the same owner share the result. Filtered projections retain their limited coverage, and reconciliation runs without querying the database.
+A projection can know its related endpoints even when the through collection has no primary key. For unique endpoint pairs, the database establishes whether a link exists. Attaching the same pair again preserves the existing row and its attributes in the database, even without a tracked DTO. To load an additional attribute from an existing link into the store, request it with `$command->returning->add('note')` in the through collection's enrichment hook. A confirmed targeted unlink removes that endpoint. For attaches and replacements on tracked owners, the session verifies visible membership before commit using scoped list queries batched by relation and owner key. These queries run with the session's read permissions. Projections of the same owner share the result. Filtered projections retain their limited coverage, and reconciliation runs without querying the database.
 
 A direct write to an unkeyed collection may lack enough information to identify which owners changed. In that case the session withdraws the completeness guarantee for affected paths without inferring that their membership is empty. Reload the relation to obtain current membership.
 

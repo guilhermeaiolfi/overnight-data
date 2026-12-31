@@ -12,15 +12,13 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Definition\Relation\RelationTarget;
-use ON\Data\ORM\Planning\Attempt;
+use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\Origin;
-use ON\Data\ORM\Write\RelationLink;
-use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
@@ -102,7 +100,7 @@ function inverseOwnerForeignKeyValues(
 	RelationInterface $relation,
 	Record $owner,
 	array $foreignKey,
-	Attempt $attempt,
+	Planning $planning,
 	bool $allowUnpersisted,
 ): array {
 	$values = mapRefs($owner, $foreignKey);
@@ -111,7 +109,7 @@ function inverseOwnerForeignKeyValues(
 		if ($value === null) {
 			throw new RuntimeException("Relation '{$name}' cannot guard ownership with null owner key for '{$column}'.");
 		}
-		if (! $allowUnpersisted && $value instanceof ValueRef && $attempt->primaryCommandFor($owner)?->kind !== ChangeOperation::Create) {
+		if (! $allowUnpersisted && $value instanceof ValueRef && $planning->primaryCommandFor($owner)?->kind !== ChangeOperation::Create) {
 			throw new RuntimeException("Relation '{$name}' cannot verify ownership without a confirmed owner key for '{$column}'.");
 		}
 	}
@@ -125,8 +123,7 @@ function planInverseForeignKeyUnlink(
 	Record $owner,
 	Record $child,
 	array $foreignKey,
-	RelationLink|RelationReplace $realized,
-	Attempt $attempt,
+	Planning $planning,
 	?ExpectedAffectedRows $expectedRows = null,
 ): Command {
 	$exclusive = $relation->isExclusive();
@@ -139,13 +136,13 @@ function planInverseForeignKeyUnlink(
 	$conditions = [];
 	if ($owner->hasKey() && array_diff(array_values($foreignKey), $owner->collection->getPrimaryKey()) !== []) {
 		// Read the current owner by identity. The limited derived source supports self-table writes.
-		$source = $attempt->ownershipSource($owner, array_values($foreignKey));
+		$source = $planning->ownershipSource($owner, array_values($foreignKey));
 		foreach ($foreignKey as $childColumn => $ownerColumn) {
 			$value = $source->asSource('relation_owner')->select(Expr::column($ownerColumn, 'relation_owner'));
 			$conditions[] = FieldRef::forCollection($child->collection, $childColumn)->eq(new SubqueryExpr($value));
 		}
 	} else {
-		$values = inverseOwnerForeignKeyValues($relation, $owner, $foreignKey, $attempt, allowUnpersisted: false);
+		$values = inverseOwnerForeignKeyValues($relation, $owner, $foreignKey, $planning, allowUnpersisted: false);
 		foreach ($values as $column => $value) {
 			$conditions[] = FieldRef::forCollection($child->collection, $column)->eq($value);
 		}
@@ -157,15 +154,15 @@ function planInverseForeignKeyUnlink(
 		ChangeSet::relational($owner, Origin::User),
 		ownerConditions: $conditions,
 		expectedRows: $expectedRows ?? ExpectedAffectedRows::zeroOrOne(),
-	)->realizes($realized);
+	);
 	if (! $exclusive) {
 		$command->values->set(array_fill_keys(array_keys($foreignKey), null), origin: Origin::Inferred);
 	}
-	$ownerUpdate = $attempt->primaryCommandFor($owner);
+	$ownerUpdate = $planning->primaryCommandFor($owner);
 	if ($ownerUpdate !== null && ! $ownerUpdate->isFrozen() && pendingJoinInputs($ownerUpdate, $foreignKey) !== []) {
 		$ownerUpdate->after($command);
 	}
-	$attempt->addUnlinkCommand($command, $owner, $relation->getName(), $child);
+	$planning->unlink($command, $owner, $relation->getName(), $child);
 
 	return $command;
 }
@@ -181,22 +178,20 @@ function planForeignKey(
 	array $foreignKey,
 	Record $parent,
 	Record $child,
-	Attempt $attempt,
+	Planning $planning,
 	?string $ownerRelation = null,
-	RelationLink|RelationReplace|null $realized = null,
 	?Record $unlinkOwner = null,
 	?Record $unlinkTarget = null,
 ): Command {
 	if ($action === 'link') {
-		$existing = $attempt->primaryCommandFor($child);
-		$parentCommand = $attempt->primaryCommandFor($parent);
+		$existing = $planning->primaryCommandFor($child);
+		$parentCommand = $planning->primaryCommandFor($parent);
 		$values = mapRefs($parent, $foreignKey);
 		$pending = pendingJoinInputs($parentCommand, $foreignKey);
-		$orderedReplace = $realized instanceof RelationReplace && $realized->submissionPhase !== null;
 		$merge = $existing !== null
 			&& ! $existing->isFrozen()
 			&& $existing->kind !== ChangeOperation::Delete
-			&& (! $orderedReplace || $attempt->canMergeReplacementIntoCreate($existing))
+			&& $planning->canMerge($existing)
 			&& ! $existing->getConditions()->hasTag('relation.guard')
 			&& ! $existing->getConditions()->hasTag(ConditionTag::CORRELATION);
 
@@ -208,18 +203,7 @@ function planForeignKey(
 		}
 
 		if ($merge) {
-			foreach ($values as $col => $val) {
-				$input = $col;
-				// A new DTO may hold a null placeholder until the parent key is generated.
-				if ($existing->values->getOrigin($input) === Origin::User
-					&& ($existing->kind !== ChangeOperation::Create || $existing->values->get($input) !== null)) {
-					$existing->requireSame($col, $existing->values->get($input));
-				}
-				$existing->values->set($col, $val, Origin::Inferred);
-			}
-			if ($realized !== null) {
-				$existing->realizes($realized);
-			}
+			$planning->assign($existing, $values);
 			if ($parentCommand !== null && $pending !== [] && $existing !== $parentCommand) {
 				$existing->after($parentCommand);
 			}
@@ -230,10 +214,7 @@ function planForeignKey(
 		if ($parentCommand !== null && $pending !== []) {
 			$cmd->after($parentCommand);
 		}
-		if ($realized !== null) {
-			$cmd->realizes($realized);
-		}
-		$attempt->addCommand($cmd);
+		$planning->addCommand($cmd);
 
 		return $cmd;
 	}
@@ -252,17 +233,14 @@ function planForeignKey(
 			$cs->where(FieldRef::forCollection($child->collection, $col)->eq($val), 'relation.guard');
 		}
 		$command = Command::fromChangeSet($cs);
-		if ($realized !== null) {
-			$command->realizes($realized);
-		}
-		$parentUpdate = $attempt->primaryCommandFor($parent);
+		$parentUpdate = $planning->primaryCommandFor($parent);
 		if ($parentUpdate !== null && ! $parentUpdate->isFrozen() && pendingJoinInputs($parentUpdate, $foreignKey) !== []) {
 			$parentUpdate->after($command);
 		}
 		if ($ownerRelation !== null) {
-			$attempt->addUnlinkCommand($command, $unlinkOwner ?? $parent, $ownerRelation, $unlinkTarget ?? $child);
+			$planning->unlink($command, $unlinkOwner ?? $parent, $ownerRelation, $unlinkTarget ?? $child);
 		} else {
-			$attempt->addCommand($command);
+			$planning->addCommand($command);
 		}
 
 		return $command;

@@ -111,7 +111,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 				throw new InvalidArgumentException('Bulk updates cannot change slug source or grouping fields.');
 			}
 
-			$key = $record?->getKey();
+			$key = $record === null ? null : $scope->getResult($record)->getKey();
 			$missing = array_diff_key($columns, $values);
 			if (! $insert && $missing !== []) {
 				if ($key === null) {

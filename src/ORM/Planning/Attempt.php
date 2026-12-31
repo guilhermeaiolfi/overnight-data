@@ -60,28 +60,16 @@ final class Attempt
 	/** @var list<ChangeSet> */
 	private array $scheduled = [];
 
-	/** @var array<array-key, Command> */
-	private array $primaryCommands = [];
+	private readonly Plan $plan;
 
 	private ?Command $planningPrimary = null;
 
 	private ?RecordStore $references = null;
 
-	/** @var array<array-key, int> CREATEs per Record identity in the open round. */
-	private array $pendingCreates = [];
-
-	/** @var list<Command> */
-	private array $commands = [];
-
-	private int $nextCommand = 0;
-
 	private ?ServiceResolverInterface $planningServices = null;
 
-	/** @var list<Outcome> */
+	/** @var array<int, Outcome> In execution order, keyed by command object identity. */
 	private array $outcomes = [];
-
-	/** @var array<int, Outcome> INSERT outcomes by pending command target. */
-	private array $inserts = [];
 
 	/** @var array<int, array{Record, string, Record}> Links removed per command. */
 	private array $unlinkCommands = [];
@@ -111,7 +99,7 @@ final class Attempt
 			$link = $this->unlinkCommands[spl_object_id($outcome->command)] ?? null;
 			if ($link !== null && $outcome->applied()) {
 				[$owner, $name, $target] = $link;
-				$removed[$owner->getIdentity()][$name][$target->getIdentity()] = true;
+				$removed[$this->getResult($owner)->getIdentity()][$name][$this->getResult($target)->getIdentity()] = true;
 			}
 		}
 
@@ -159,6 +147,7 @@ final class Attempt
 		private readonly ?SessionAccess $access = null,
 		private readonly ?Closure $bindCollection = null,
 	) {
+		$this->plan = new Plan();
 	}
 
 	/**
@@ -207,48 +196,17 @@ final class Attempt
 	}
 
 	/**
-	 * Schedule an INSERT for a Record (or reuse a managed/pending Record when a declared unique key matches,
-	 * including via ValueRef::equals()). Never merges when no declared unique key matches.
+	 * Reuse a matching write or row by a complete declared unique key.
+	 * A match with no changes needs no command.
 	 *
 	 * @param array<string, mixed> $values
 	 * @param list<array{0: string, 1: mixed}> $agreements
 	 */
-	public function upsertInsert(
+	public function upsert(
 		CollectionInterface $collection,
 		array $values,
 		array $agreements = [],
-		bool $ignoreIfExists = false,
-	): Record {
-		return $this->planUpsertInsert($collection, $values, $agreements, $ignoreIfExists)[0];
-	}
-
-	/**
-	 * Same resolution as upsertInsert(), returning the mutable Command created or coalesced by this call,
-	 * or null when an existing record requires no write.
-	 *
-	 * @param array<string, mixed> $values
-	 * @param list<array{0: string, 1: mixed}> $agreements
-	 */
-	public function upsertInsertCommand(
-		CollectionInterface $collection,
-		array $values,
-		array $agreements = [],
-		bool $ignoreIfExists = false,
 	): ?Command {
-		return $this->planUpsertInsert($collection, $values, $agreements, $ignoreIfExists)[1];
-	}
-
-	/**
-	 * @param array<string, mixed> $values
-	 * @param list<array{0: string, 1: mixed}> $agreements
-	 * @return array{0: Record, 1: ?Command}
-	 */
-	private function planUpsertInsert(
-		CollectionInterface $collection,
-		array $values,
-		array $agreements,
-		bool $ignoreIfExists,
-	): array {
 		$this->bindCollection?->__invoke($collection);
 		$uniqueKeys = $collection->getUniqueKeys();
 		foreach ($uniqueKeys as $uk) {
@@ -256,7 +214,7 @@ final class Attempt
 			if ($tuple === null) {
 				continue;
 			}
-			$existing = $this->findProvisionalInsert($collection, $uk, $tuple)
+			$existing = $this->findInsertedRow($collection, $uk, $tuple)
 				?? $this->recordStore?->query(new RecordSlice($collection, $uk, $tuple))->getOne();
 			if ($existing === null) {
 				continue;
@@ -269,34 +227,28 @@ final class Attempt
 				}
 				$this->addCommand($cmd);
 
-				return [$existing, $cmd];
+				return $cmd;
 			}
 
-			return [$existing, null];
+			return null;
 		}
 
 		$pending = $this->findMatchingPendingCreate($collection, $uniqueKeys, $values);
 		if ($pending !== null) {
 			$this->coalescePendingCreate($collection, $pending, $values, $agreements);
 
-			/** @var Record $pendingRecord */
-			$pendingRecord = $pending->getRecord();
-
-			return [$pendingRecord, $pending];
+			return $pending;
 		}
 
 		$record = new Record($collection);
 		$cs = ChangeSet::create($record)->set($values);
 		$cmd = Command::fromChangeSet($cs);
-		if ($ignoreIfExists) {
-			$cmd->ignoreIfExists(true);
-		}
 		foreach ($agreements as [$f, $v]) {
 			$cmd->requireSame($f, $v);
 		}
 		$this->addCommand($cmd);
 
-		return [$record, $cmd];
+		return $cmd;
 	}
 
 	/**
@@ -312,7 +264,7 @@ final class Attempt
 			return null;
 		}
 
-		foreach ($this->commands as $pending) {
+		foreach ($this->plan->getCommands() as $pending) {
 			if ($pending->isFrozen() || $pending->kind !== ChangeOperation::Create || $pending->getRecord() === null || $pending->getCollection() !== $collection) {
 				continue;
 			}
@@ -356,13 +308,13 @@ final class Attempt
 	}
 
 	/** @param list<string> $columns @param list<scalar> $tuple */
-	private function findProvisionalInsert(CollectionInterface $collection, array $columns, array $tuple): ?Record
+	private function findInsertedRow(CollectionInterface $collection, array $columns, array $tuple): ?Record
 	{
 		foreach (array_reverse($this->outcomes) as $outcome) {
 			$command = $outcome->command;
-			$record = $command->getRecord();
-			if (! $outcome->applied() || $command->kind !== ChangeOperation::Create || $record === null
-				|| $command->getCollection() !== $collection || $this->isProvisionallyDeleted($record)) {
+			$record = $outcome->insertResult;
+			if ($record === null
+				|| $command->getCollection() !== $collection || $this->isDeleted($record)) {
 				continue;
 			}
 			$values = [];
@@ -420,33 +372,14 @@ final class Attempt
 			$replacement->inheritAuthorizedValuesFrom($source);
 		}
 
-		$replaced = false;
-		foreach ($this->commands as $idx => $existing) {
-			if ($existing->source === $source && $existing->target === $source->target) {
-				if ($existing->isFrozen()) {
-					throw new LogicException('Cannot replace an already frozen Command.');
-				}
-				$this->nestedCreations?->transfer($existing, $replacement);
-				$this->adjustPendingCreates($existing, -1);
-				$this->commands[$idx] = $replacement;
-				$replaced = true;
-
-				break;
-			}
+		$previous = $this->plan->add($replacement, $source);
+		if ($previous !== null) {
+			$this->nestedCreations?->transfer($previous, $replacement);
 		}
-
-		if (! $replaced) {
-			$this->commands[] = $replacement;
-		}
-		$this->adjustPendingCreates($replacement, 1);
 		if ($this->planningPrimary?->source === $source) {
 			$this->planningPrimary = $replacement;
 		}
 
-		$rec = $replacement->getRecord();
-		if ($rec !== null) {
-			$this->primaryCommands[$rec->getIdentity()] = $replacement;
-		}
 		$this->participate($replacement->getCollection());
 		$this->replacedStrategies[$srcOid] = true;
 		$this->progressVersion++;
@@ -487,38 +420,15 @@ final class Attempt
 			return $this->planningPrimary;
 		}
 
-		return $this->primaryCommands[$record->getIdentity()] ?? null;
-	}
-
-	/** @internal A later replacement must write its own link after intervening mutations. */
-	public function canMergeReplacementIntoCreate(Command $command): bool
-	{
-		if ($command->kind !== ChangeOperation::Create) {
-			return false;
-		}
-		foreach ($command->getRealizedItems() as $item) {
-			if ($item instanceof RelationReplace && $item->submissionPhase !== null) {
-				return false;
-			}
-		}
-
-		return true;
+		return $this->plan->getPrimary($record);
 	}
 
 	/** Add an independent or derived command to the attempt (without replacing the primary command). */
 	public function addCommand(Command $command): void
 	{
 		$this->admitCommand($command);
-		$this->commands[] = $command;
-		$this->adjustPendingCreates($command, 1);
+		$this->plan->add($command);
 		$this->participate($command->getCollection());
-		$rec = $command->getRecord();
-		if ($rec !== null) {
-			$rowId = $rec->getIdentity();
-			if (! isset($this->primaryCommands[$rowId]) || $this->primaryCommands[$rowId]->isFrozen()) {
-				$this->primaryCommands[$rowId] = $command;
-			}
-		}
 	}
 
 	private function admitCommand(Command $command): void
@@ -545,41 +455,39 @@ final class Attempt
 	/** @internal Includes frozen CREATEs while the round is still being prepared. */
 	public function hasPendingCreate(Record $record): bool
 	{
-		return ($this->pendingCreates[$record->getIdentity()] ?? 0) > 0;
-	}
+		$producer = $this->plan->getProducer($record);
 
-	private function adjustPendingCreates(Command $command, int $delta): void
-	{
-		if ($command->kind === ChangeOperation::Create && ($record = $command->getRecord()) !== null) {
-			$id = $record->getIdentity();
-			$this->pendingCreates[$id] = ($this->pendingCreates[$id] ?? 0) + $delta;
-		}
+		return $producer !== null && ! isset($this->outcomes[spl_object_id($producer)]);
 	}
 
 	/** @return list<Command> */
 	public function getCommands(): array
 	{
-		return $this->commands;
+		return $this->plan->getCommands();
 	}
 
-	/**
-	 * @internal Prepare commands already registered during planning.
-	 * @param Closure(Command): void $prepare
-	 * @return list<Command>
-	 */
-	public function preparePendingCommands(Closure $prepare): array
+	/** @internal @return list<Command> */
+	public function getPending(): array
 	{
-		$batch = array_slice($this->commands, $this->nextCommand);
-		foreach ($batch as $command) {
-			$prepare($command);
+		return $this->plan->getPending();
+	}
+
+	/** @internal @return list<string> */
+	public function getReferencedFields(Command $producer): array
+	{
+		return $this->plan->getReferencedFields($producer);
+	}
+
+	/** @internal @return list<Command> */
+	public function order(): array
+	{
+		foreach ($this->plan->getPending() as $command) {
 			foreach ($command->getDependencies() as $dependency) {
 				$this->bindCollection?->__invoke($dependency->getCollection());
 			}
 		}
-		$this->nextCommand = count($this->commands);
-		$this->pendingCreates = [];
 
-		return $batch;
+		return $this->plan->order($this->outcomes);
 	}
 
 	/**
@@ -599,10 +507,12 @@ final class Attempt
 		$this->nestedCreations ??= $nestedCreations;
 		$this->planningServices = $services ?? $this->planningServices;
 		$services = $this->planningServices;
-		$roundStart = count($this->commands);
+		$roundStart = count($this->plan->getCommands());
 		foreach ($changeSets as $change) {
 			$this->admitChange($change);
 			$change->freeze();
+		}
+		foreach ($changeSets as $change) {
 			$this->participate($change->getCollection());
 			$cmd = null;
 			if ($change->operation !== null) {
@@ -674,14 +584,14 @@ final class Attempt
 			RelationDispatcher::plan($relation, $mutation, $recordStore, $this, $services);
 		}
 
-		$roundEnd = count($this->commands);
+		$roundEnd = count($this->plan->getCommands());
 		$replacementCount = count($this->replacedStrategies);
-		$round = array_slice($this->commands, $roundStart);
+		$round = array_slice($this->plan->getCommands(), $roundStart);
 		KnownInverses::observe($changeSets, $round, $recordStore, $this, $hooks);
 
 		// Inverse hooks may append or replace commands.
-		if (count($this->commands) !== $roundEnd || count($this->replacedStrategies) !== $replacementCount) {
-			return array_slice($this->commands, $roundStart);
+		if (count($this->plan->getCommands()) !== $roundEnd || count($this->replacedStrategies) !== $replacementCount) {
+			return array_slice($this->plan->getCommands(), $roundStart);
 		}
 
 		return $round;
@@ -735,29 +645,22 @@ final class Attempt
 	/** @internal Record a provisional Outcome in exact execution order. */
 	public function recordOutcome(Outcome $outcome): void
 	{
-		$this->outcomes[] = $outcome;
-		$target = $outcome->command->getRecord();
-		if ($target !== null && $outcome->insertResult !== null) {
-			$this->inserts[spl_object_id($target)] = $outcome;
-		}
+		$this->outcomes[spl_object_id($outcome->command)] = $outcome;
 		$this->progressVersion++;
 	}
 
 	/** @return list<Outcome> */
 	public function getOutcomes(): array
 	{
-		return $this->outcomes;
+		return array_values($this->outcomes);
 	}
 
 	/** An INSERT result owns its database identity. Pending targets never acquire one. */
 	public function getResult(Record $target): Record
 	{
-		return $this->inserts[spl_object_id($target)]->insertResult ?? $target;
-	}
+		$producer = $this->plan->getProducer($target);
 
-	public function provisionalKey(Record $record): ?Key
-	{
-		return $this->getResult($record)->getKey();
+		return $producer === null ? $target : ($this->outcomes[spl_object_id($producer)]->insertResult ?? $target);
 	}
 
 	/** The active execution sees full readback, even when an Outcome projects fewer fields. */
@@ -768,10 +671,11 @@ final class Attempt
 		}
 
 		$field = $reference->getFieldName();
-		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
-			$outcome = $this->outcomes[$i];
+		$record = $this->getResult($reference->record);
+		foreach (array_reverse($this->outcomes) as $outcome) {
 			$command = $outcome->command;
-			if (! $outcome->applied() || $reference->record->getIdentity() !== $command->getRecord()?->getIdentity()) {
+			$target = $command->getRecord();
+			if (! $outcome->applied() || $target === null || $record->getIdentity() !== $this->getResult($target)->getIdentity()) {
 				continue;
 			}
 			if ($command->logicalOperation === ChangeOperation::Delete) {
@@ -780,6 +684,10 @@ final class Attempt
 			$row = $outcome->insertResult?->getFields() ?? $outcome->getFirstRow() ?? [];
 			if (array_key_exists($field, $row)) {
 				return $row[$field];
+			}
+			if ($outcome->wasRecovered()) {
+				// No input was written. Only the recovered row can supply this value.
+				return $reference;
 			}
 			if ($command->values->has($field)) {
 				// A later unresolved assignment supersedes any previous value.
@@ -791,11 +699,11 @@ final class Attempt
 	}
 
 	/** Report whether a physical delete command has already applied to this Record in the attempt. */
-	public function isProvisionallyDeleted(Record $record): bool
+	private function isDeleted(Record $record): bool
 	{
-		for ($i = count($this->outcomes) - 1; $i >= 0; $i--) {
-			$outcome = $this->outcomes[$i];
-			if ($outcome->applied() && $record->getIdentity() === $outcome->command->getRecord()?->getIdentity() && $outcome->command->kind === ChangeOperation::Delete) {
+		foreach (array_reverse($this->outcomes) as $outcome) {
+			$target = $outcome->command->getRecord();
+			if ($outcome->applied() && $target !== null && $record->getIdentity() === $this->getResult($target)->getIdentity() && $outcome->command->kind === ChangeOperation::Delete) {
 				return true;
 			}
 		}
@@ -868,7 +776,7 @@ final class Attempt
 		}
 		$field = $value->getFieldName();
 		$resolved = $this->resolve($value);
-		if (! $resolved instanceof ValueRef || isset($this->inserts[spl_object_id($value->record)])) {
+		if (! $resolved instanceof ValueRef || $this->getResult($value->record) !== $value->record) {
 			return $resolved;
 		}
 		$key = $value->record->getIdentity() . ':' . $field;
@@ -876,22 +784,12 @@ final class Attempt
 			return $value;
 		}
 		$visiting[$key] = true;
-		foreach ($this->commands as $cmd) {
-			if ($cmd->kind !== ChangeOperation::Create || $value->record->getIdentity() !== $cmd->getRecord()?->getIdentity()) {
-				continue;
-			}
-			if ($cmd->values->has($field)) {
-				$candidate = $cmd->values->get($field);
-				// NULL is a placeholder for a generated key. Keep the record identity
-				// until the database supplies the key, even when both IDs are null.
-				if ($candidate === null) {
-					return $value;
-				}
-
-				return $candidate instanceof ValueRef ? $this->resolveKnownPendingValue($candidate, $visiting) : $candidate;
-			}
+		$producer = $this->plan->getProducer($value->record);
+		if ($producer === null || ! $producer->values->has($field)) {
+			return $value;
 		}
+		$candidate = $producer->values->get($field);
 
-		return $value;
+		return $candidate instanceof ValueRef ? $this->resolveKnownPendingValue($candidate, $visiting) : ($candidate ?? $value);
 	}
 }

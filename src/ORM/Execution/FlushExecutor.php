@@ -106,15 +106,12 @@ final class FlushExecutor
 				$executor = new CommandExecutor($this->database, $attempt, $publication, $this->access, $this->storage);
 				/** @var WeakMap<Command, FieldGenerators> $generators */
 				$generators = new WeakMap();
-				/** @var WeakMap<Command, true> $executed */
-				$executed = new WeakMap();
 				$stage = 'planning';
-				$pending = $this->prepareRound($attempt, $hooks, $generators, $publication->getWorkingValues());
+				$ordered = $this->prepareRound($attempt, $hooks, $generators, $publication->getWorkingValues());
 
-				while ($pending !== []) {
+				while ($ordered !== []) {
 					$stage = 'planning';
 					$attempt->checkRelations($this->access);
-					$ordered = CommandOrderer::sort($pending, $executed);
 					if ($this->behaviors !== null) {
 						$checkedCollections = [];
 						foreach ($ordered as $command) {
@@ -129,8 +126,6 @@ final class FlushExecutor
 
 					$stage = 'execution';
 					foreach ($ordered as $command) {
-						$executed[$command] = true;
-
 						$outcome = $executor->execute($command, $hooks, $generators[$command] ?? null);
 						unset($generators[$command]);
 
@@ -142,7 +137,7 @@ final class FlushExecutor
 
 					$stage = 'planning';
 					$attempt->planScheduled($hooks, $services);
-					$pending = $this->prepareRound($attempt, $hooks, $generators, $publication->getWorkingValues());
+					$ordered = $this->prepareRound($attempt, $hooks, $generators, $publication->getWorkingValues());
 				}
 
 				$stage = 'execution';
@@ -288,7 +283,7 @@ final class FlushExecutor
 		WeakMap $generators,
 		array $workingValues,
 	): array {
-		return $attempt->preparePendingCommands(function (Command $cmd) use ($attempt, $hooks, $generators, $workingValues): void {
+		foreach ($attempt->getPending() as $cmd) {
 			if ($cmd->isFrozen()) {
 				throw new LogicException('A planned command cannot be frozen before enrichment.');
 			}
@@ -305,7 +300,9 @@ final class FlushExecutor
 			if ($fields->hasDeferredWork() || $fields->databaseFields() !== []) {
 				$generators[$cmd] = $fields;
 			}
-		});
+		}
+
+		return $attempt->order();
 	}
 
 	private static function commandFingerprint(Command $cmd): string

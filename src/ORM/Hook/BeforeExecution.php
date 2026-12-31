@@ -7,5 +7,4 @@ namespace ON\Data\ORM\Hook;
 final class BeforeExecution
 {
 	use HookScope;
-	use ProvisionalValues;
 }

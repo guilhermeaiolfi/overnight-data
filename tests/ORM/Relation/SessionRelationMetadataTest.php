@@ -16,8 +16,8 @@ use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Hook\PlanHook;
+use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Planning\Attempt;
 use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use function ON\Data\ORM\Relation\planForeignKey;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
@@ -39,7 +39,6 @@ use function ON\Data\Query\x;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordNavigatorInterface;
-use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
@@ -780,15 +779,14 @@ readonly class MetadataRelationPlanner implements RelationPlannerInterface
 	{
 	}
 
-	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $recordStore, Attempt $attempt): void
+	public function plan(RelationInterface $relation, RelationMutation $mutation, Planning $planning): void
 	{
 		$command = planForeignKey(
 			$mutation->action,
 			foreignKeyFieldMap($relation, onOwner: false),
 			$mutation->owner,
 			$mutation->targets[0],
-			$attempt,
-			realized: $mutation->contribution($relation),
+			$planning,
 		);
 		$command->values->set('label', $this->label, Origin::Inferred);
 	}

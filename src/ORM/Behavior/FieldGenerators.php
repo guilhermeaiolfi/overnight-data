@@ -172,6 +172,7 @@ final class FieldGenerators
 			$this->generators[$name] = $generator;
 		}
 		$record = $cmd->getRecord();
+		$record = $record === null ? null : $scope->getResult($record);
 		$original = $record?->getFields() ?? [];
 		$provisional = $record === null ? [] : ($workingValues[$record->getIdentity()] ?? []);
 		$current = array_replace($original, $provisional, $changes);

@@ -49,7 +49,6 @@ final class Command
 	public readonly ReturningFields $returning;
 
 	private ConditionList $conditions;
-	private ?ConditionList $frozenConditions = null;
 	private ExpectedAffectedRows $expectedRows;
 	private bool $allowAll = false;
 	private bool $frozen = false;
@@ -72,8 +71,8 @@ final class Command
 	/** @var list<ChangeSet|RelationLink> */
 	private array $observes = [];
 
-	/** @var list<string>|null Null requires an insert. An empty list permits any declared unique key. */
-	private ?array $conflictFields = null;
+	/** @var list<string> An empty policy requires a new row. */
+	private array $recoveryFields = [];
 
 	/** @var list<array{0: string, 1: mixed}> Shared-column value agreements (validated after resolving ValueRefs). */
 	private array $agreements = [];
@@ -232,8 +231,8 @@ final class Command
 	 */
 	public function getConditions(): ConditionList
 	{
-		if ($this->frozenConditions !== null) {
-			return $this->frozenConditions->cloneList();
+		if ($this->frozen) {
+			return $this->conditions->cloneList();
 		}
 
 		return $this->conditions;
@@ -313,24 +312,34 @@ final class Command
 		return $this->observes;
 	}
 
-	/** @param list<string> $fields Logical fields that must match the existing row. */
-	public function ignoreIfExists(bool $ignore = true, array $fields = []): self
+	/** Accept an existing row only when these logical fields agree with the insert. */
+	public function recoverOn(string $field, string ...$others): self
 	{
 		$this->assertMutable();
-		$this->conflictFields = $ignore ? $fields : null;
+		if ($this->kind !== ChangeOperation::Create) {
+			throw new LogicException('Only INSERT commands can recover an existing row.');
+		}
+		$fields = array_unique([$field, ...$others]);
+		foreach ($fields as $name) {
+			if (! $this->getCollection()->hasField($name)) {
+				throw new InvalidArgumentException("Unknown recovery field '{$name}'.");
+			}
+		}
+		foreach ($this->getCollection()->getUniqueKeys() as $key) {
+			if (array_diff($key, $fields) === []) {
+				$this->recoveryFields = array_values($fields);
 
-		return $this;
+				return $this;
+			}
+		}
+
+		throw new InvalidArgumentException('INSERT recovery must include a complete declared unique key.');
 	}
 
-	public function ignoresIfExists(): bool
+	/** @return list<string> */
+	public function getRecoveryFields(): array
 	{
-		return $this->conflictFields !== null;
-	}
-
-	/** @return list<string>|null */
-	public function getConflictFields(): ?array
-	{
-		return $this->conflictFields;
+		return $this->recoveryFields;
 	}
 
 	public function requireSame(string $field, mixed $value): self
@@ -480,7 +489,7 @@ final class Command
 		}
 
 		$this->captureAuthorizedValues();
-		$this->frozenConditions = $this->conditions->cloneList();
+		$this->conditions = $this->conditions->cloneList();
 		$this->frozen = true;
 		$this->values->freeze();
 		$this->returning->freeze();

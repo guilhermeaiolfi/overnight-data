@@ -11,11 +11,14 @@ use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\Operation\Execution;
+use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Relation\Planning\ManyToManyPlanner;
 use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 
@@ -170,7 +173,9 @@ final class PivotLinkTest extends TestCase
 		self::assertSame(3, $db->fetchOne('SELECT other_id FROM post_tags')['other_id']);
 	}
 
-	public function testSelfRelationUsesDirectedLogicalLinksWithoutDdlSpecifications(): void
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testSelfRelationUsesDirectedLogicalLinksWithoutDdlSpecifications(bool $readNote): void
 	{
 		$db = Database::sqliteMemory();
 		$db->sql('CREATE TABLE people (person_id INTEGER PRIMARY KEY)');
@@ -197,13 +202,24 @@ final class PivotLinkTest extends TestCase
 		$users = $registry->getCollection('people');
 		$links = $registry->getCollection('follows');
 		self::assertFalse($links->isGenerated());
+		if ($readNote) {
+			$session->forCollection($links)->on(CommandHook::Enrich, static function (Command $command): void {
+				if ($command->getRecoveryFields() !== []) {
+					$command->returning->add('note');
+				}
+			});
+		}
 		$known = $session->identify($links, 11)->getInternalRecord();
 		$owner = $session->identify($users, 1);
 		$session->relation($owner, 'following')->replace([2, 3]);
 		$session->create(['follower' => 1, 'followed' => 1, 'note' => 'later'], $links);
 		self::assertTrue($session->flush());
 		self::assertSame($known->getIdentity(), $session->recordStore->find($links->getKey(11))->getIdentity());
-		self::assertSame('keep', $session->recordStore->getCurrent($known)->getFields()['note']);
+		$recovered = $session->recordStore->getCurrent($known);
+		self::assertSame($readNote, $recovered->has('note'));
+		if ($readNote) {
+			self::assertSame('keep', $recovered->get('note'));
+		}
 		self::assertSame([
 			['follower_id' => 1, 'followed_id' => 2, 'note' => 'keep'],
 			['follower_id' => 2, 'followed_id' => 1, 'note' => 'reverse'],

@@ -14,7 +14,6 @@ use function array_map;
 use function array_replace;
 use function count;
 use function intdiv;
-use function is_array;
 use LogicException;
 use function max;
 use function min;
@@ -76,27 +75,10 @@ final class RecordPublication
 		return $this->workingValues;
 	}
 
-	/** @param array<string, mixed> $values Existing row recovered after a conflict. */
-	public function stageExisting(Record $provisional, array $values): void
+	public function stageInsert(Outcome $outcome): void
 	{
-		$collection = $provisional->collection;
-		$key = $collection->hasPrimaryKey() ? $collection->getPrimaryKey() : [];
-		$tuple = $key === [] ? null : KeyTuple::extract($key, $values);
-		$known = $tuple === null ? null : $this->recordStore?->find($collection->getKey($tuple));
-		if ($known !== null && $this->stillOccupies($known, $key, $tuple)) {
-			// Commands may still reference the provisional record until publication.
-			$this->workingValues[$provisional->getIdentity()] = $values;
-			$this->stageInsert($known, $values);
-
-			return;
-		}
-
-		$this->stageInsert($provisional, $values);
-	}
-
-	/** @param array<string, mixed> $values */
-	public function stageInsert(Record $record, array $values): void
-	{
+		$record = $outcome->insertResult ?? throw new RuntimeException('Missing insert result.');
+		$values = $record->getFields();
 		$collection = $record->collection;
 		if ($this->recordStore !== null) {
 			foreach ($collection->getUniqueKeys() as $key) {
@@ -105,7 +87,7 @@ final class RecordPublication
 					continue;
 				}
 				$existing = $this->recordStore->query(new RecordSlice($collection, $key, $tuple))->getOne();
-				if ($existing !== null && $record->getIdentity() !== $existing->getIdentity() && $this->stillOccupies($existing, $key, $tuple)) {
+				if ($existing !== null && (! $outcome->wasRecovered() || $record->getIdentity() !== $existing->getIdentity()) && $this->stillOccupies($existing, $key, $tuple)) {
 					throw new RuntimeException(
 						"Identity collision on '{$collection->getName()}': inserted key already exists in RecordStore for another Record.",
 					);
@@ -140,6 +122,7 @@ final class RecordPublication
 	/** @param array<string, mixed> $values */
 	public function stageUpdate(Record $record, array $values): void
 	{
+		$record = $this->attempt->getResult($record);
 		$id = $record->getIdentity();
 		$this->workingValues[$id] = array_replace($this->workingValues[$id] ?? ($this->recordStore?->getCurrent($record) ?? $record)->getFields(), $values);
 		$this->effects[] = ['type' => 'ingest', 'record' => $record, 'values' => $values];
@@ -344,6 +327,7 @@ final class RecordPublication
 	private function stageRemoval(Record $record, bool $rememberDeletion = false): void
 	{
 		// Keep removal distinct from a row untouched by this attempt.
+		$record = $this->attempt->getResult($record);
 		$this->workingValues[$record->getIdentity()] = null;
 		$this->effects[] = ['type' => 'remove', 'record' => $record, 'rememberDeletion' => $rememberDeletion];
 	}
@@ -361,10 +345,9 @@ final class RecordPublication
 			if ($item['type'] === 'ingest') {
 				/** @var Record $rec */
 				$rec = $item['record'];
-				$target = $this->attempt->getResult($rec);
 				/** @var array<string, mixed> $vals */
 				$vals = $item['values'];
-				$rec = $recordStore->ingest($rec->collection, $vals, $target);
+				$rec = $recordStore->ingest($rec->collection, $vals, $rec);
 				$rowId = $rec->getIdentity();
 				foreach (array_keys($vals) as $col) {
 					$publishedFields[$rowId][$col] = true;
@@ -373,7 +356,7 @@ final class RecordPublication
 				continue;
 			}
 			match ($item['type']) {
-				'remove' => $recordStore->remove($this->attempt->getResult($item['record']), rememberDeletion: $item['rememberDeletion']),
+				'remove' => $recordStore->remove($item['record'], rememberDeletion: $item['rememberDeletion']),
 				'invalidate_slice' => $recordStore->markCoverage($item['slice'], RelationCoverage::Unknown),
 				'invalidate_collection' => $recordStore->invalidateCollection($item['col']),
 			};
@@ -408,40 +391,10 @@ final class RecordPublication
 		throw new LogicException("UPDATE readback on '{$collection->getName()}' requires a stable unique key.");
 	}
 
-	/**
-	 * @param array<string, mixed> $resolved
-	 * @param list<string> $required Additional columns that must agree with the unique match.
-	 * @return array<string, mixed>|null
-	 */
-	public function findExistingByUniqueKey(CollectionInterface $col, array $resolved, array $required = []): ?array
-	{
-		$table = $col->getTable();
-		foreach ($col->getUniqueKeyColumns() as $uk) {
-			$select = $this->database->table($table)->select('*')->limit(1);
-			$complete = true;
-			foreach (array_unique([...$uk, ...$required]) as $c) {
-				if (! array_key_exists($c, $resolved) || $resolved[$c] === null) {
-					$complete = false;
-
-					break;
-				}
-				$select->where(new ComparisonCondition(Expr::column($c), ComparisonOperator::EQ, Expr::literal($resolved[$c])));
-			}
-			if (! $complete) {
-				continue;
-			}
-			$row = $select->fetchOne();
-			if (is_array($row)) {
-				return $row;
-			}
-		}
-
-		return null;
-	}
-
 	public function resolve(ValueRef $reference): int|float|string|bool|null|ValueRef
 	{
-		$id = $reference->record->getIdentity();
+		$record = $this->attempt->getResult($reference->record);
+		$id = $record->getIdentity();
 		if (array_key_exists($id, $this->workingValues) && $this->workingValues[$id] === null) {
 			return $reference;
 		}
@@ -459,58 +412,6 @@ final class RecordPublication
 		$field = $reference->getFieldName();
 
 		throw new RuntimeException("Unresolved ValueRef '{$reference->record->collection->getName()}.{$field}'.");
-	}
-
-	/**
-	 * @return array<string, scalar>|null
-	 */
-	public function getResolvedIdentity(Record $record): ?array
-	{
-		$pk = $record->getKey()?->getValues();
-		if ($pk !== null) {
-			return $pk;
-		}
-		$provisional = $this->attempt->provisionalKey($record);
-		if ($provisional !== null) {
-			return $provisional->getValues();
-		}
-		$rowId = $record->getIdentity();
-		if (! isset($this->workingValues[$rowId])) {
-			return null;
-		}
-		$pkCols = $record->collection->hasPrimaryKey() ? $record->collection->getPrimaryKey() : [];
-		if ($pkCols === []) {
-			return null;
-		}
-		$map = [];
-		foreach ($pkCols as $pkCol) {
-			$val = $this->workingValues[$rowId][$pkCol] ?? null;
-			if (! is_scalar($val)) {
-				return null;
-			}
-			$map[$pkCol] = $val;
-		}
-
-		return $map;
-	}
-
-	public function resolveKey(Record $record): Key
-	{
-		$rowId = $record->getIdentity();
-		$source = $this->workingValues[$rowId] ?? $record->getFields();
-		$pkCols = $record->collection->hasPrimaryKey() ? $record->collection->getPrimaryKey() : [];
-		if ($pkCols === []) {
-			throw new RuntimeException("Record '{$record->collection->getName()}' has no primary key defined.");
-		}
-		$values = [];
-		foreach ($pkCols as $pkCol) {
-			if (! array_key_exists($pkCol, $source) || $source[$pkCol] === null) {
-				throw new RuntimeException("Record '{$record->collection->getName()}' lacks primary key '{$pkCol}'.");
-			}
-			$values[$pkCol] = $source[$pkCol];
-		}
-
-		return new Key($record->collection, $values);
 	}
 
 	/**

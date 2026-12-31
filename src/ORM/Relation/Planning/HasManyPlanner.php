@@ -5,11 +5,10 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Relation\Planning;
 
 use function array_keys;
-use function array_values;
 use function count;
 use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\ORM\Planning\Attempt;
+use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
 use function ON\Data\ORM\Relation\foreignKeyFieldMap;
@@ -21,10 +20,7 @@ use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\Origin;
-use ON\Data\ORM\Write\RelationLink;
-use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Record\ValueRef;
 use ON\Database\Query\Expr;
@@ -33,19 +29,18 @@ use function sprintf;
 
 final readonly class HasManyPlanner implements RelationPlannerInterface
 {
-	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $recordStore, Attempt $attempt): void
+	public function plan(RelationInterface $relation, RelationMutation $mutation, Planning $planning): void
 	{
 		if (! $relation instanceof HasManyRelation) {
 			throw new RuntimeException('HasManyPlanner requires HasManyRelation.');
 		}
 
 		$fk = foreignKeyFieldMap($relation, onOwner: false);
-		$realized = $mutation->contribution($relation);
 		$exclusive = $relation->isExclusive();
 		$nullable = $relation->isNullable();
 
 		if ($mutation->action === 'replace') {
-			$this->planReplace($relation, $mutation, $fk, $exclusive, $nullable, $realized, $recordStore, $attempt);
+			$this->planReplace($relation, $mutation, $fk, $exclusive, $nullable, $planning);
 
 			return;
 		}
@@ -53,12 +48,12 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$child = $mutation->targets[0] ?? throw new RuntimeException('HasMany mutation requires a target.');
 
 		if ($mutation->action === 'unlink') {
-			planInverseForeignKeyUnlink($relation, $mutation->owner, $child, $fk, $realized, $attempt);
+			planInverseForeignKeyUnlink($relation, $mutation->owner, $child, $fk, $planning);
 
 			return;
 		}
 
-		planForeignKey($mutation->action, $fk, $mutation->owner, $child, $attempt, $relation->getName(), realized: $realized);
+		planForeignKey($mutation->action, $fk, $mutation->owner, $child, $planning, $relation->getName());
 	}
 
 	/** @param array<string, string> $fk */
@@ -68,21 +63,19 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		array $fk,
 		bool $exclusive,
 		bool $nullable,
-		RelationLink|RelationReplace $realized,
-		RecordStore $recordStore,
-		Attempt $attempt,
+		Planning $planning,
 	): void {
 		$owner = $mutation->owner;
 		$childCol = $relation->getCollection();
 		$targets = self::deduplicateRecords($mutation->targets);
-		$fkMap = inverseOwnerForeignKeyValues($relation, $owner, $fk, $attempt, allowUnpersisted: true);
+		$fkMap = inverseOwnerForeignKeyValues($relation, $owner, $fk, $planning, allowUnpersisted: true);
 
 		if (! $exclusive && ! $nullable) {
-			$this->assertNoRemovalsForRequiredReplace($relation, $owner, $targets, $fkMap, $recordStore, $attempt);
+			$this->assertNoRemovalsForRequiredReplace($relation, $owner, $targets, $fkMap, $planning);
 			foreach ($targets as $child) {
-				planForeignKey('link', $fk, $owner, $child, $attempt, realized: $realized);
+				planForeignKey('link', $fk, $owner, $child, $planning);
 			}
-			$attempt->markCoverageOnCommit($childCol, array_keys($fk), array_values($fkMap), RelationCoverage::Full);
+			$planning->coverage($childCol, $fkMap, RelationCoverage::Full);
 
 			return;
 		}
@@ -98,7 +91,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 			ChangeSet::relational($owner, Origin::User),
 			ownerConditions: $ownerConds,
 			expectedRows: ExpectedAffectedRows::any(),
-		)->realizes($realized);
+		);
 
 		if (! $exclusive) {
 			foreach (array_keys($fk) as $fkCol) {
@@ -132,13 +125,13 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 			$removeCmd->where(Expr::not($keptPred), 'relation.replace_except');
 		}
 
-		$attempt->addCommand($removeCmd);
+		$planning->addCommand($removeCmd);
 
 		foreach ($targets as $child) {
-			planForeignKey('link', $fk, $owner, $child, $attempt, realized: $realized);
+			planForeignKey('link', $fk, $owner, $child, $planning);
 		}
 
-		$attempt->markCoverageOnCommit($childCol, array_keys($fk), array_values($fkMap), RelationCoverage::Full);
+		$planning->coverage($childCol, $fkMap, RelationCoverage::Full);
 	}
 
 	/**
@@ -155,15 +148,14 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		Record $owner,
 		array $keptTargets,
 		array $fkMap,
-		RecordStore $recordStore,
-		Attempt $attempt,
+		Planning $planning,
 	): void {
-		$ownerCmd = $attempt->primaryCommandFor($owner);
+		$ownerCmd = $planning->primaryCommandFor($owner);
 		if (! $owner->hasKey() && $ownerCmd !== null && $ownerCmd->kind === ChangeOperation::Create) {
 			return;
 		}
 
-		$loaded = $recordStore->follow($owner, $relation->resolveSchema());
+		$loaded = $planning->getRecords()->follow($owner, $relation->resolveSchema());
 		if ($loaded['coverage'] !== RelationCoverage::Full) {
 			throw new RuntimeException(sprintf(
 				"Relation '%s.%s' cannot replace targets by nulling foreign keys because the relation is not nullable and current membership is not fully known.",
@@ -176,7 +168,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 			if ($member->isIn($keptTargets)) {
 				continue;
 			}
-			if (self::isRemovedOrReassignedInAttempt($member, $owner, $fkMap, $attempt)) {
+			if (self::isRemovedOrReassignedInAttempt($member, $owner, $fkMap, $planning)) {
 				continue;
 			}
 
@@ -193,9 +185,9 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		Record $member,
 		Record $owner,
 		array $ownerFkMap,
-		Attempt $attempt,
+		Planning $planning,
 	): bool {
-		$cmd = $attempt->primaryCommandFor($member);
+		$cmd = $planning->primaryCommandFor($member);
 		if ($cmd === null) {
 			return false;
 		}
