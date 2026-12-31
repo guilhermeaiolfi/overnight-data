@@ -7,7 +7,6 @@ namespace ON\Data\Behavior;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Database\Query\SelectExecutor;
-use ON\Data\Database\WriteReadback;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -32,6 +31,7 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Record\ValueRef;
+use ON\Database\Query\Write\WriteReadback;
 use WeakMap;
 
 /**
@@ -160,7 +160,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 			// Execution order can differ from enrichment order. An individual DELETE
 			// already targets one exact key, including keys generated in this flush.
 			if ($command->kind === ChangeOperation::Delete && ($record = $command->getRecord()) !== null) {
-				$prepared[$command] = $before->provisionalKey($record)?->getValues() ?? [];
+				$prepared[$command] = $before->getResult($record)->getKey()?->getValues() ?? [];
 			}
 
 			$tenant = $runtime->getGateway()->to(
@@ -174,10 +174,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 			$submitted = array_intersect_key($command->getAuthorizedValues(), [$tenantColumn => true]);
 			foreach ([...$submitted, ...$this->tenantValues($command, $tenantColumn)] as $incoming) {
 				if ($incoming instanceof ValueRef) {
-					$field = $incoming->getFieldName();
-					$found = false;
-					$value = $before->provisionalField($incoming->record, $field, $found);
-					$incoming = $found ? $value : ($incoming->record->has($field) ? $incoming->record->get($field) : null);
+					$incoming = $before->resolve($incoming);
 				}
 				if ($incoming !== $tenant) {
 					throw AccessDeniedException::forUser($user);
@@ -202,7 +199,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 					continue;
 				}
 				if ($command->kind === ChangeOperation::Update && $command->getRecord() === null) {
-					$readback = WriteReadback::forBulkUpdate($runtime->database());
+					$readback = $runtime->database()->dialect()->getWriteReadback();
 				}
 				$rows = $outcome->getRows();
 				if ($command->kind === ChangeOperation::Delete && $outcome->affectedRows === 1 && ! empty($prepared[$command])) {

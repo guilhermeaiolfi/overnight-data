@@ -18,7 +18,6 @@ use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
-use RuntimeException;
 use stdClass;
 use WeakReference;
 
@@ -76,7 +75,7 @@ final class ProjectionAttachmentTest extends TestCase
 
 		// Sparse edit on a grouped path persists and reconciles into another tracked projection.
 		$sibling = $query->to(stdClass::class)->writable($session)->fetchOne($id);
-		self::assertSame($record, $session->representations->getRecord($sibling));
+		self::assertSame($record->getIdentity(), $session->representations->getRecord($sibling)->getIdentity());
 
 		$dto->details->code = 'B2';
 		self::assertTrue($session->flush());
@@ -90,10 +89,10 @@ final class ProjectionAttachmentTest extends TestCase
 		unset($dto);
 		gc_collect_cycles();
 		self::assertNull($weak->get());
-		self::assertSame($record, $session->recordStore->find($items->getKey($id)));
+		self::assertSame($record->getIdentity(), $session->recordStore->find($items->getKey($id))->getIdentity());
 	}
 
-	public function testManualLoadPreservesPreExistingEditsAndRollsBackInsideAtomicScope(): void
+	public function testManualLoadPreservesPreExistingEditsAndRejectsCollidingDtoCleanly(): void
 	{
 		[$db, $items, $session] = $this->fixture();
 		$query = $session->query($items);
@@ -110,22 +109,18 @@ final class ProjectionAttachmentTest extends TestCase
 		self::assertSame(['title' => 'Alpha', 'code' => 'EditedBeforeLoad'], $db->fetchOne('SELECT title, code FROM items WHERE id = 1'));
 		self::assertSame('EditedBeforeLoad', $session->representations->getRepresentation($dto)->get('details.code'));
 
-		// Manual load inside an aborted atomic block detaches the DTO and restores representations.
-		$aborted = $this->groupedDto(1, 'Alpha', 'EditedBeforeLoad');
+		// A failed manual load leaves existing records and attachments untouched.
+		$aborted = $this->groupedDto(2, 'Beta', 'EditedBeforeLoad');
 
 		try {
-			$session->recordStore->atomic(static function () use ($session, $items, $aborted, $schema): void {
-				$session->load($items, ['id' => 1, 'title' => 'Alpha', 'code' => 'EditedBeforeLoad'], $aborted, $schema);
-
-				throw new RuntimeException('abort manual load');
-			});
-			self::fail('Expected atomic block to abort.');
-		} catch (RuntimeException $error) {
-			self::assertSame('abort manual load', $error->getMessage());
+			$session->load($items, ['id' => 2, 'title' => 'Beta', 'code' => 'EditedBeforeLoad', 'unknown' => 1], $aborted, $schema);
+			self::fail('Expected unknown field in manual load to fail.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString("Unknown field 'items.unknown'", $error->getMessage());
 		}
 
-		self::assertNull($session->representations->getTracked($aborted));
 		self::assertNull($session->representations->getRepresentation($aborted));
+		self::assertNull($session->recordStore->find($items->getKey(2)));
 		self::assertSame('EditedBeforeLoad', $session->representations->getRepresentation($dto)->get('details.code'));
 	}
 
@@ -143,7 +138,7 @@ final class ProjectionAttachmentTest extends TestCase
 		}
 
 		self::assertNull($session->recordStore->find($items->getKey(1)));
-		self::assertNull($session->representations->getTracked($dto));
+		self::assertNull($session->representations->getRepresentation($dto));
 	}
 
 	public function testHiddenKeyQueryCannotBeReassignedByManualLoad(): void
@@ -308,7 +303,7 @@ final class ProjectionAttachmentTest extends TestCase
 		}
 
 		self::assertNull($session->recordStore->find($items->getKey(1)));
-		self::assertNull($session->representations->getTracked($dto));
+		self::assertNull($session->representations->getRepresentation($dto));
 
 		$record = $session->load($items, ['id' => 1, 'title' => 'Alpha'], $dto, $schema);
 		self::assertSame($record, $session->recordStore->find($items->getKey(1)));
@@ -359,6 +354,43 @@ final class ProjectionAttachmentTest extends TestCase
 		}
 		self::assertSame($createdRecord, $session->representations->getRecord($created));
 		self::assertSame(2, $createdRecord->getKey()?->getValue());
+	}
+
+	public function testTwoObservationsOfOneRowStayIsolatedThroughRetryAndReconciliation(): void
+	{
+		[$db, $items, $session] = $this->fixture();
+		$query = $session->query($items)->select('title')->to(stdClass::class)->writable($session);
+		$first = $query->fetchOne(1);
+		$before = $session->representations->getRepresentation($first);
+		$db->sql("UPDATE items SET title = 'Beta' WHERE id = 1");
+		$second = $query->fetchOne(1);
+		$later = $session->representations->getRepresentation($second);
+		self::assertSame($before->getRootRecord()->getIdentity(), $later->getRootRecord()->getIdentity());
+		self::assertSame('Alpha', $before->getRootRecord()->get('title'));
+		self::assertSame('Beta', $later->getRootRecord()->get('title'));
+		self::assertCount(1, $session->recordStore->query($items));
+
+		$session->create(['id' => 2, 'title' => 'Unrelated'], $items);
+		self::assertTrue($session->flush());
+		self::assertSame($before, $session->representations->getRepresentation($first));
+		self::assertSame('Alpha', $first->title);
+
+		$first->title = 'Gamma';
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame('Gamma', $first->title);
+		self::assertSame('Beta', $second->title);
+		self::assertSame($later->getRootRecord(), $session->recordStore->find($items->getKey(1)));
+		self::assertSame($before, $session->representations->getRepresentation($first));
+
+		self::assertTrue($session->flush());
+		self::assertSame('Gamma', $second->title);
+		self::assertSame('Alpha', $before->get('title'));
+		self::assertSame('Alpha', $before->getRootRecord()->get('title'));
+		self::assertSame('Beta', $later->getRootRecord()->get('title'));
+		self::assertSame('Gamma', $session->recordStore->find($items->getKey(1))->get('title'));
+		$changes = $db->fetchOne('SELECT total_changes() AS n');
+		self::assertTrue($session->flush());
+		self::assertSame($changes, $db->fetchOne('SELECT total_changes() AS n'));
 	}
 
 	private function groupedDto(int $id, string $label, string $code): stdClass

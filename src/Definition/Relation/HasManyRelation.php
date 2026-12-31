@@ -13,11 +13,6 @@ class HasManyRelation extends AbstractRelation implements RelationSchemaResolver
 {
 	use ResolvesRelationSchema;
 
-	public function foreignKeyOnOwner(): bool
-	{
-		return false;
-	}
-
 	public function validate(DefinitionBuildContext $context): void
 	{
 		$this->validateRequiredTargetAndKeys($context);

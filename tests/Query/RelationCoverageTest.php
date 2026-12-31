@@ -107,7 +107,7 @@ final class RelationCoverageTest extends TestCase
 		self::assertSame([['title' => 'A'], ['title' => 'B']], array_map(get_object_vars(...), $objects[0]->posts));
 		self::assertSame(1, $this->session->representations->getRecord($objects[0])->get('id'));
 		self::assertSame([], $objects[2]->posts);
-		self::assertSame(RelationCoverage::Full, $this->session->representations->getTracked($objects[2])->relationBaselines['posts']['coverage']);
+		self::assertSame(RelationCoverage::Full, $this->session->representations->getRepresentation($objects[2])->getRelation('posts')->getCoverage());
 		self::assertSame([10 => 1, 20 => 1, 30 => 2, 40 => 2, 50 => 2], array_column($this->rows('posts'), 'authorId', 'id'));
 		$this->assertCoverage('posts', 'authorId', RelationCoverage::Full, 1, 2, 3);
 
@@ -142,7 +142,7 @@ final class RelationCoverageTest extends TestCase
 		$query->posts->select('title')->where($query->posts->id->eq(20));
 
 		$objects = $this->fetch($query);
-		self::assertSame(RelationCoverage::Partial, $this->session->representations->getTracked($objects[2])->relationBaselines['posts']['coverage']);
+		self::assertSame(RelationCoverage::Partial, $this->session->representations->getRepresentation($objects[2])->getRelation('posts')->getCoverage());
 
 		self::assertSame([['B'], [], []], array_map(static fn (stdClass $owner) => array_column($owner->posts, 'title'), $objects));
 		self::assertSame([20 => 1], array_column($this->rows('posts'), 'authorId', 'id'));
@@ -242,14 +242,43 @@ final class RelationCoverageTest extends TestCase
 		$query = $this->query('users', ScopeContext::fromSet($scopeSet));
 
 		$result = $query->fetchRelationByKey('posts', [1]);
+		$binding = $result['binding'];
 
-		self::assertSame([10, 20], array_map(static fn (Record $post) => $post->get('id'), $result['members']));
-		self::assertSame($this->registry->getCollection('posts'), $result['members'][0]->collection);
-		self::assertSame(RelationCoverage::Full, $result['coverage']);
+		self::assertSame([10, 20], array_map(static fn (Record $post) => $post->get('id'), $binding->getMembers()));
+		self::assertSame($this->registry->getCollection('posts'), $binding->getMembers()[0]->collection);
+		self::assertSame(RelationCoverage::Full, $binding->getCoverage());
 		self::assertFalse($query->hasSelectedRelations());
 
 		$this->expectException(AccessDeniedException::class);
 		$query->fetchRelationByKey('posts', [2]);
+	}
+
+	public function testFilteredAuthorDoesNotHideTheManagedFlatSource(): void
+	{
+		$query = $this->query('posts');
+		$query->select('id', $query->author->name->as('authorName'));
+		$query->author->select('id')->where($query->author->id->eq(999));
+
+		[$post] = $this->fetch($query, 10);
+		self::assertSame('Ada', $post->authorName);
+		self::assertNull($post->author);
+		$view = $this->session->representations->getRepresentation($post);
+		$author = $this->session->recordStore->find($this->registry->getCollection('users')->getKey(1));
+		self::assertNotNull($author);
+		self::assertSame($author, $view->getSourceFor('authorName'));
+		self::assertSame(RelationCoverage::Partial, $view->getRelation('author')->getCoverage());
+		self::assertSame([], $view->getRelation('author')->getMembers());
+	}
+
+	public function testFlatSourceRespectsTheAuthorScopeWhenTheNestedSelectionIsFiltered(): void
+	{
+		$scope = new Scope('visible_authors', static fn ($source) => $source->field('id')->gt(1));
+		$scopes = (new ScopeSet())->with($this->registry->getCollection('users'), $scope);
+		$query = $this->query('posts', ScopeContext::fromSet($scopes));
+		$query->select('id', $query->author->name->as('authorName'), $query->author->name->lower()->as('lowerName'));
+		$query->author->select('id')->where($query->author->id->eq(1));
+
+		self::assertSame(['id' => 10, 'authorName' => null, 'lowerName' => null, 'author' => null], $query->fetchOne(10));
 	}
 
 	/** SQL-002 */

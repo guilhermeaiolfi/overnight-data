@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Tests\ON\Data\Query\Relation;
+namespace Tests\ON\Data\Query\Result;
 
 use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\Database\QueryExecutorInterface;
@@ -11,12 +11,13 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\MorphToRelation;
 use ON\Data\Mapper\Attribute\MapCollection;
+use function ON\Data\Mapper\map;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Result\RecordRepresentation;
+use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\Computed;
 use ON\Data\Schema\ObjectSelection;
@@ -32,7 +33,7 @@ use WeakMap;
 use WeakReference;
 
 #[RequiresPhpExtension('pdo_sqlite')]
-final class RelationOutputProcessorTest extends TestCase
+final class RepresentationBuilderTest extends TestCase
 {
 	private PDO $pdo;
 	private Registry $registry;
@@ -123,9 +124,8 @@ final class RelationOutputProcessorTest extends TestCase
 		];
 		self::assertSame($expected, $detached);
 
-		$store = new RecordStore();
-		$managedHandler = new class ($store) implements WritableQuerySessionInterface {
-			public int $attachCalls = 0;
+		$managedHandler = new class () implements WritableQuerySessionInterface {
+			public int $trackCalls = 0;
 
 			/** @var list<array{displayName: mixed, upperName: mixed, companyName: mixed, coverage: RelationCoverage}> */
 			public array $inspected = [];
@@ -133,38 +133,30 @@ final class RelationOutputProcessorTest extends TestCase
 			/** @var list<WeakReference<object>> */
 			public array $contexts = [];
 
-			public function __construct(private readonly RecordStore $store)
+			public function assertWritable(RepresentationSchema $schema): void
 			{
 			}
 
-			public function getRecordStore(): RecordStore
+			public function track(WeakMap $bindings): void
 			{
-				return $this->store;
-			}
-
-			public function prepare(SelectQuery $query): RepresentationSchema
-			{
-				return $query->getRepresentationSchema();
-			}
-
-			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
-			{
-				++$this->attachCalls;
-				foreach ($objects as $object) {
-					$entry = $bindings[$object];
-					$this->contexts[] = WeakReference::create($entry);
-					TestCase::assertInstanceOf(RecordRepresentation::class, $entry);
+				++$this->trackCalls;
+				$this->contexts[] = WeakReference::create($bindings);
+				foreach ($bindings as $object => $representation) {
+					if (! $representation->getSchema()->hasRelation('posts')) {
+						continue;
+					}
+					$values = $representation->getValues();
 					$this->inspected[] = [
-						'displayName' => $entry->get('displayName'),
-						'upperName' => $entry->get('upperName'),
-						'companyName' => $entry->get('companyName'),
-						'coverage' => $entry->getRelation('posts')->getCoverage(),
+						'displayName' => $values['displayName'],
+						'upperName' => $values['upperName'],
+						'companyName' => $values['companyName'],
+						'coverage' => $representation->getRelation('posts')->getCoverage(),
 					];
 				}
 			}
 		};
 		$managedObjects = $build()->to(stdClass::class)->writable($managedHandler)->fetchAll();
-		self::assertSame(1, $managedHandler->attachCalls);
+		self::assertSame(1, $managedHandler->trackCalls);
 		self::assertSame($expected, $this->normalizeObjects($managedObjects));
 		self::assertSame([
 			['displayName' => 'Ada', 'upperName' => 'ADA', 'companyName' => 'Acme', 'coverage' => RelationCoverage::Partial],
@@ -174,6 +166,54 @@ final class RelationOutputProcessorTest extends TestCase
 		foreach ($managedHandler->contexts as $contextRef) {
 			self::assertNull($contextRef->get());
 		}
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testFlatFieldsAndExpressionsStayIndependentOfNestedFilters(bool $separate): void
+	{
+		$query = $this->query('users');
+		$query->select('id', $query->company->name->as('companyName'), $query->company->name->lower()->as('lowerName'));
+		$flat = ['id' => 1, 'companyName' => 'Acme', 'lowerName' => 'acme'];
+		self::assertSame($flat, $query->fetchOne(1));
+
+		$company = $query->company->select('id');
+		if ($separate) {
+			$company->separate();
+		}
+		self::assertSame($flat + ['company' => ['id' => 100]], $query->fetchOne(1));
+		$company->where($company->id->eq(100));
+		self::assertSame($flat + ['company' => ['id' => 100]], $query->fetchOne(1));
+		$company->where($company->name->eq('Other'));
+		self::assertSame($flat + ['company' => null], $query->fetchOne(1));
+		self::assertSame(['id' => 2, 'companyName' => null, 'lowerName' => null, 'company' => null], $query->fetchOne(2));
+	}
+
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testFlatSourceCannotReuseAPathWithAnyFilteredStep(bool $filterAuthor): void
+	{
+		$query = $this->query('comments');
+		$query->select($query->author->company->name->as('companyName'));
+		$author = $query->author->select('id');
+		$company = $author->company->select('id');
+		$filtered = $filterAuthor ? $author : $company;
+		$filtered->where($filtered->id->eq(999));
+
+		self::assertSame([
+			'companyName' => 'Acme',
+			'author' => $filterAuthor ? null : ['id' => 1, 'company' => null],
+		], $query->fetchOne(1000));
+	}
+
+	public function testFilteredCompanyAndItsUnfilteredAliasHaveIndependentMembership(): void
+	{
+		$query = $this->query('users');
+		$query->select($query->company->name->as('companyName'));
+		$query->company->select('id')->where($query->company->id->eq(999));
+		$query->relation('company', as: 'employer')->select('id');
+
+		self::assertSame(['companyName' => 'Acme', 'company' => null, 'employer' => ['id' => 100]], $query->fetchOne(1));
 	}
 
 	public function testSparseOmittedColumnsStayDistinctFromExplicitNullAcrossModes(): void
@@ -220,15 +260,17 @@ final class RelationOutputProcessorTest extends TestCase
 		], $detached);
 
 		// Managed
-		$store = new RecordStore();
 		$managedQuery = $build();
-		$managedRuntime = new LoadRuntime($managedQuery, $executor, $managedQuery->getRepresentationSchema(), $store);
+		$managedRuntime = new LoadRuntime($managedQuery, $executor, $managedQuery->getRepresentationSchema(), managed: true);
 		$roots = [];
 		$managedRows = iterator_to_array($managedRuntime->fetchRows(false, $roots), false);
 		self::assertSame($detached, $managedRows);
-		self::assertFalse($roots[0]->has('companyName'));
-		self::assertTrue($roots[1]->has('companyName'));
-		self::assertNull($roots[1]->get('companyName'));
+		/** @var WeakMap<object, RecordRepresentation> $bindings */
+		$bindings = new WeakMap();
+		[$first, $second] = map($managedRows)->collection()->to(stdClass::class, RepresentationBuilder::bindMapped($roots, $bindings));
+		self::assertArrayNotHasKey('companyName', $bindings[$first]->getValues());
+		self::assertArrayHasKey('companyName', $bindings[$second]->getValues());
+		self::assertNull($bindings[$second]->getValues()['companyName']);
 		$managedRuntime->releaseSelections();
 	}
 
@@ -273,11 +315,9 @@ final class RelationOutputProcessorTest extends TestCase
 		self::assertSame(['Bia#1', 'Bia#2'], array_column(array_column($detached['posts'], 'reviewer'), 'tag'));
 
 		// Managed
-		$store = new RecordStore();
 		$managedQuery = $build();
-		$runtime = new LoadRuntime($managedQuery, $this->executor, $managedQuery->getRepresentationSchema(), $store);
-		$roots = [];
-		$managedRows = iterator_to_array($runtime->fetchRows(true, $roots), false);
+		$runtime = new LoadRuntime($managedQuery, $this->executor, $managedQuery->getRepresentationSchema(), managed: true);
+		$managedRows = iterator_to_array($runtime->fetchRows(true), false);
 		self::assertSame(['Bia#1', 'Bia#2'], array_column(array_column($managedRows[0]['posts'], 'reviewer'), 'tag'));
 		$runtime->releaseSelections();
 	}
@@ -314,7 +354,7 @@ final class RelationOutputProcessorTest extends TestCase
 			$query->select(new ObjectSelection('meta'));
 		}
 		$schema = $query->getRepresentationSchema();
-		$runtime = new LoadRuntime($query->copy(), $executor, $schema, new RecordStore());
+		$runtime = new LoadRuntime($query->copy(), $executor, $schema, managed: true);
 		$roots = [];
 		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
 		$extra = $assemble ? ['meta' => []] : [];
@@ -323,17 +363,23 @@ final class RelationOutputProcessorTest extends TestCase
 			['id' => 1] + $extra,
 			['id' => 1, 'name' => null] + $extra,
 		], $rows);
-		self::assertSame($roots[0]->getRootRecord(), $roots[2]->getRootRecord());
-		self::assertNull($roots[0]->getRootRecord()->get('name'));
-		self::assertSame($roots[0]->getRootRecord(), $roots[1]->getRootRecord());
-		self::assertTrue($roots[0]->has('name'));
-		self::assertFalse($roots[1]->has('name'));
+		/** @var WeakMap<object, RecordRepresentation> $bindings */
+		$bindings = new WeakMap();
+		[$first, $second, $third] = map($rows)->collection()->to(stdClass::class, RepresentationBuilder::bindMapped($roots, $bindings));
+		$original = $bindings[$first]->getRootRecord();
+		$updated = $bindings[$third]->getRootRecord();
+		self::assertSame($original->getIdentity(), $updated->getIdentity());
+		self::assertSame('Ada', $original->get('name'));
+		self::assertNull($updated->get('name'));
+		self::assertSame($original, $bindings[$second]->getRootRecord());
+		self::assertArrayHasKey('name', $bindings[$first]->getValues());
+		self::assertArrayNotHasKey('name', $bindings[$second]->getValues());
 		$runtime->releaseSelections();
 	}
 
 	public function testRepeatedFlatJoinRawRowsKeepIndependentBoundContexts(): void
 	{
-		// Case 1: Flat bindFlat() path (explicit root PK, no assembly)
+		// Case 1: Flat buildFlat() path (explicit root PK, no assembly)
 		$flatQuery = $this->query('users');
 		$join = $flatQuery->join($this->collection('posts'));
 		$join->on($flatQuery->id->eq($join->field('authorId')));
@@ -341,8 +387,7 @@ final class RelationOutputProcessorTest extends TestCase
 			->where($flatQuery->id->eq(1))
 			->orderBy($join->field('id')->asc());
 
-		$store = new RecordStore();
-		$runtime = new LoadRuntime($flatQuery, $this->executor, $flatQuery->getRepresentationSchema(), $store);
+		$runtime = new LoadRuntime($flatQuery, $this->executor, $flatQuery->getRepresentationSchema(), managed: true);
 		$roots = [];
 		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
 
@@ -350,14 +395,15 @@ final class RelationOutputProcessorTest extends TestCase
 			['id' => 1, 'postTitle' => 'FIRST'],
 			['id' => 1, 'postTitle' => 'SECOND'],
 		], $rows);
-		self::assertCount(2, $roots);
-		self::assertSame($roots[0]->getRootRecord(), $roots[1]->getRootRecord());
-		self::assertNotSame($roots[0], $roots[1]);
-		self::assertSame('FIRST', $roots[0]->get('postTitle'));
-		self::assertSame('SECOND', $roots[1]->get('postTitle'));
+		/** @var WeakMap<object, RecordRepresentation> $bindings */
+		$bindings = new WeakMap();
+		[$first, $second] = map($rows)->collection()->to(stdClass::class, RepresentationBuilder::bindMapped($roots, $bindings));
+		self::assertSame($bindings[$first]->getRootRecord(), $bindings[$second]->getRootRecord());
+		self::assertSame('FIRST', $bindings[$first]->getValues()['postTitle']);
+		self::assertSame('SECOND', $bindings[$second]->getValues()['postTitle']);
 		$runtime->releaseSelections();
 
-		// Case 2: Assembled processRoot() raw-rows path (implicit PK triggers row assembly without children)
+		// Case 2: Assembled buildBranch() raw-rows path (implicit PK triggers row assembly without children)
 		$assembledQuery = $this->query('users');
 		$join2 = $assembledQuery->join($this->collection('posts'));
 		$join2->on($assembledQuery->id->eq($join2->field('authorId')));
@@ -365,29 +411,18 @@ final class RelationOutputProcessorTest extends TestCase
 			->where($assembledQuery->id->eq(1))
 			->orderBy($join2->field('id')->asc());
 
-		$assembledStore = new RecordStore();
-		$assembledHandler = new class ($assembledStore) implements WritableQuerySessionInterface {
+		$assembledHandler = new class () implements WritableQuerySessionInterface {
 			/** @var list<string> */
 			public array $titles = [];
 
-			public function __construct(private readonly RecordStore $store)
+			public function assertWritable(RepresentationSchema $schema): void
 			{
 			}
 
-			public function getRecordStore(): RecordStore
+			public function track(WeakMap $bindings): void
 			{
-				return $this->store;
-			}
-
-			public function prepare(SelectQuery $query): RepresentationSchema
-			{
-				return $query->getRepresentationSchema();
-			}
-
-			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
-			{
-				foreach ($objects as $object) {
-					$this->titles[] = $bindings[$object]->get('postTitle');
+				foreach ($bindings as $representation) {
+					$this->titles[] = $representation->getValues()['postTitle'];
 				}
 			}
 		};
@@ -425,7 +460,6 @@ final class RelationOutputProcessorTest extends TestCase
 
 	public function testMidStreamFailureReleasesBoundExecutionContexts(): void
 	{
-		$store = new RecordStore();
 		$query = $this->query('users');
 		$counter = (object) ['calls' => 0];
 		$query->select('id', new readonly class ($counter) extends Computed {
@@ -453,7 +487,7 @@ final class RelationOutputProcessorTest extends TestCase
 			}
 		})->orderBy($query->id->asc());
 
-		$runtime = new LoadRuntime($query, $this->executor, $query->getRepresentationSchema(), $store);
+		$runtime = new LoadRuntime($query, $this->executor, $query->getRepresentationSchema(), managed: true);
 		$roots = [];
 		$ctxRef = null;
 
@@ -470,6 +504,7 @@ final class RelationOutputProcessorTest extends TestCase
 		}
 
 		unset($roots);
+		$runtime->releaseSelections();
 		gc_collect_cycles();
 		self::assertNotNull($ctxRef);
 		self::assertNull($ctxRef->get());
@@ -498,29 +533,26 @@ final class RelationOutputProcessorTest extends TestCase
 			return $query;
 		};
 
-		// Managed store-backed: constructor reverses posts, bindings still match each post DTO to its own Record.
-		$store = new RecordStore();
+		// Managed mapping: constructor reverses posts, bindings still match each post DTO to its own Record.
 		$managedTitles = [];
-		$managedHandler = new class ($store, $managedTitles) implements WritableQuerySessionInterface {
+		$managedHandler = new class ($managedTitles) implements WritableQuerySessionInterface {
 			/** @param list<string> $titles */
-			public function __construct(private readonly RecordStore $store, public array &$titles)
+			public function __construct(public array &$titles)
 			{
 			}
 
-			public function getRecordStore(): RecordStore
+			public function assertWritable(RepresentationSchema $schema): void
 			{
-				return $this->store;
 			}
 
-			public function prepare(SelectQuery $query): RepresentationSchema
+			public function track(WeakMap $bindings): void
 			{
-				return $query->getRepresentationSchema();
-			}
-
-			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
-			{
-				foreach ($objects[0]->posts as $postDto) {
-					$this->titles[] = $bindings[$postDto]->get('title');
+				foreach ($bindings as $dto => $representation) {
+					if ($dto instanceof ReorderingAuthorDto) {
+						foreach ($dto->posts as $postDto) {
+							$this->titles[] = $bindings[$postDto]->getValues()['title'];
+						}
+					}
 				}
 			}
 		};

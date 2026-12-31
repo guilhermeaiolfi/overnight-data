@@ -11,7 +11,6 @@ use function array_key_exists;
 use function array_keys;
 use function array_values;
 use function count;
-use function in_array;
 use function is_array;
 use function is_object;
 use ON\Data\Mapper\ConversionGateway;
@@ -19,18 +18,17 @@ use ON\Data\Mapper\Exception\MappingException;
 use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Policy\RejectUnknownKeysPolicy;
 use ON\Data\Mapper\PropertySnapshot;
-use ON\Data\ORM\Relation\RelationDispatcher;
+use ON\Data\ORM\Relation\RelationNavigator;
 use ON\Data\ORM\Representation\RepresentationAttacher;
 use ON\Data\ORM\Representation\RepresentationTracker;
-use ON\Data\ORM\Representation\TrackedRepresentation;
-use ON\Data\ORM\Sync\DiscoveredRelation;
 use ON\Data\ORM\Sync\SyncObservationInterface;
 use ON\Data\Query\Result\MaterializedFields;
+use ON\Data\Query\Result\RecordRepresentation;
+use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\ComputedNode;
-use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\ValueNodeInterface;
@@ -39,12 +37,12 @@ use function sort;
 use function spl_object_id;
 
 /**
- * Reconciliation isolated from Session:
+ * Post-commit reconciliation:
  * - Reads the per-DTO evidence closed by the synchronizer before post-sync hooks.
  * - Preserves late edits made after capture for the next flush();
  * - Never leaks an internal Record into DTO projections (even when empty or null), flagging them incomplete.
  *
- * @phpstan-type RelationBaseline array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}
+ * @phpstan-type RelationBaseline array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<array-key, array{Record, Record}>}
  */
 final class Reconciler
 {
@@ -52,6 +50,7 @@ final class Reconciler
 		private readonly ConversionGateway $gateway,
 		private readonly ServiceResolverInterface $services,
 		private readonly RepresentationAttacher $attacher,
+		private readonly RecordStore $records,
 	) {
 	}
 
@@ -60,7 +59,6 @@ final class Reconciler
 	 */
 	public function reconcile(
 		RepresentationTracker $representations,
-		RecordStore $records,
 		PublishedRecordChanges $publication,
 		SyncObservationInterface $evidence,
 	): ReconciliationReport {
@@ -72,120 +70,104 @@ final class Reconciler
 
 		foreach ($evidence->createdDtos() as $created) {
 			$dto = $created->dto;
-			$rec = $created->record;
-			if ($rec->isDeleted()) {
+			$rec = $publication->getRecord($created->record);
+			if ($this->records->isDeleted($rec)) {
 				continue;
 			}
-			$tracked = $this->attacher->attachRecord(
+			$tracked = $this->attacher->prepareRecord(
 				$dto,
 				$created->schema,
 				$rec,
 				reader: $reader,
 				properties: $evidence->getScalars($dto),
 			);
-			[$boundFields, $boundValues] = $this->reconcileScalars($dto, $tracked, $reader, null, $evidence, $issues);
-			$representations->syncRepresentation($tracked, $boundFields, $boundValues);
+			$tracked = $this->reconcileScalars($dto, $tracked, $reader, null, $evidence, $issues);
+			$representations->attach($dto, $tracked);
 			$createdDtoIds[spl_object_id($dto)] = true;
 		}
 
-		$this->seedCommittedRelationBaselines($representations, $evidence->newRelations());
+		foreach ($representations->participating($evidence) as $dto => ['tracked' => $tracked]) {
+			$representations->attach($dto, $this->refreshSources($tracked, $publication->fields));
+		}
 
 		foreach ($representations->participating($evidence) as $dto => ['tracked' => $tracked, 'includeRelations' => $includeRelations]) {
 			$dtoOid = spl_object_id($dto);
-			$reconcileRelations = $includeRelations && $tracked->relationBaselines !== [];
+			$relations = $includeRelations ? $tracked->getRelations() + $evidence->getRelationBindings($dto) : [];
 			$reconcileScalars = ! isset($createdDtoIds[$dtoOid])
-				&& $tracked->hasPublishedSource($publication->fields);
-			if (! $reconcileScalars && ! $reconcileRelations) {
+				&& array_filter($tracked->getSources(), static fn (Record $record): bool => isset($publication->fields[$record->getIdentity()])) !== [];
+			if (! $reconcileScalars && $relations === []) {
 				continue;
 			}
 
-			$boundFields = [];
-			$boundValues = [];
 			if ($reconcileScalars) {
 				$publishedExtensions = [];
 				foreach ($evidence->extendedFields($dto) as $field) {
-					$targetRec = $tracked->getRecordForSourceKey($field->getSourcePathKey());
-					if ($targetRec !== null && isset($publication->fields[spl_object_id($targetRec)][$field->getFieldName()])) {
+					$targetRec = $tracked->getSource($field->getSourcePathKey());
+					if ($targetRec !== null && isset($publication->fields[$targetRec->getIdentity()][$field->getFieldName()])) {
 						$publishedExtensions[] = $field;
 					}
 				}
-				$tracked->extendSchema(...$publishedExtensions);
-				[$boundFields, $boundValues] = $this->reconcileScalars($dto, $tracked, $reader, $publication->fields, $evidence, $issues);
+				if ($publishedExtensions !== []) {
+					$tracked = $tracked->withBindings(schema: $tracked->getSchema()->withAdditionalFields(...$publishedExtensions));
+				}
+				$tracked = $this->reconcileScalars($dto, $tracked, $reader, $publication->fields, $evidence, $issues);
 			}
 
-			if ($reconcileRelations) {
-				$this->reconcileRelations(
+			if ($relations !== []) {
+				$tracked = $this->reconcileRelations(
 					$dto,
 					$tracked,
 					$reader->read($dto),
 					$reader,
 					$representations,
-					$records,
-					$publication->unlinks,
+					$relations,
+					$publication,
 					$evidence,
 					$issues,
 				);
 			}
 
-			$representations->syncRepresentation($tracked, $boundFields, $boundValues);
+			$representations->attach($dto, $tracked);
 		}
 
 		return new ReconciliationReport($issues);
 	}
 
-	/** @param list<DiscoveredRelation> $relations */
-	private function seedCommittedRelationBaselines(RepresentationTracker $representations, array $relations): void
+	/** @param array<array-key, array<string, true>> $published */
+	private function refreshSources(RecordRepresentation $view, array $published): RecordRepresentation
 	{
-		foreach ($relations as $relation) {
-			$tracked = $representations->getTracked($relation->dto);
-			$property = $relation->property;
-			if ($tracked === null || $tracked->ignored || isset($tracked->relationBaselines[$property])) {
-				continue;
-			}
-			$members = array_filter($relation->members, static fn (Record $member): bool => ! $member->isDeleted());
-			if ($members === [] && $relation->members !== []) {
-				continue;
-			}
+		$current = fn (Record $record): Record => isset($published[$record->getIdentity()]) ? $this->records->getCurrent($record) : $record;
 
-			$singular = $relation->singular;
-			$representations->trackRelation(
-				$relation->dto,
-				$property,
-				$singular ? RelationCoverage::Full : RelationCoverage::Partial,
-				$members,
-				singular: $singular,
-				filtered: ! $singular,
-				relationName: $relation->relationName,
-			);
-		}
+		return $view->withBindings(sources: array_map($current, $view->getSources()));
 	}
 
 	/**
-	 * @param array<int, array<string, true>>|null $publishedFields Null indicates a creation.
+	 * @param array<array-key, array<string, true>>|null $publishedFields Null indicates a creation.
 	 * @param list<ReconciliationIssue> $issues
-	 * @return array{0: array<string, FieldNode>, 1: array<string, mixed>} Confirmed public field bindings and computed values.
 	 */
 	private function reconcileScalars(
 		object $dto,
-		TrackedRepresentation $tracked,
+		RecordRepresentation $tracked,
 		PropertySnapshot $reader,
 		?array $publishedFields,
 		SyncObservationInterface $evidence,
 		array &$issues,
-	): array {
-		$props = $reader->read($dto, $tracked->schema->getGroupedPaths());
+	): RecordRepresentation {
+		$baseline = $tracked->getValues() + $tracked->getDefaults();
+		$outputs = $tracked->getOutputs();
+		$props = $reader->read($dto, $tracked->getSchema()->getGroupedPaths());
 		$created = $publishedFields === null;
 		$boundFields = [];
 		$boundValues = [];
 		$updates = [];
 		$values = new MaterializedFields($this->gateway);
-		foreach ($tracked->schema->getSources() as $source) {
+		foreach ($tracked->getSchema()->getSources() as $source) {
 			$sourceKey = $source->getPathKey();
-			$record = $tracked->getRecordForSourceKey($sourceKey);
+			$record = $tracked->getSource($sourceKey);
 			if ($record === null) {
 				continue;
 			}
-			$published = $publishedFields[spl_object_id($record)] ?? [];
+			$published = $publishedFields[$record->getIdentity()] ?? [];
 			if (! $created && $published === []) {
 				continue;
 			}
@@ -216,8 +198,8 @@ final class Reconciler
 						$lateEdit = $present;
 					} else {
 						$lateEdit = $present
-							&& array_key_exists($path, $tracked->fieldBaseline)
-							&& $current !== $tracked->fieldBaseline[$path];
+							&& array_key_exists($path, $baseline)
+							&& $current !== $baseline[$path];
 					}
 					if ($lateEdit) {
 						$issues[] = new ReconciliationIssue(
@@ -231,7 +213,6 @@ final class Reconciler
 						$updates[$path] = $confirmed;
 					}
 				}
-				$tracked->fieldBaseline[$path] = $confirmed;
 				if ($field->isPublic()) {
 					$boundFields[$path] = $field;
 					$boundValues[$path] = $confirmed;
@@ -239,12 +220,12 @@ final class Reconciler
 			}
 		}
 
-		foreach ($tracked->schema->getComputedNodes() as $computed) {
+		foreach ($tracked->getSchema()->getComputedNodes() as $computed) {
 			$anyPublished = $created;
 			$inputs = [];
 			$complete = true;
 			foreach ($computed->getInputs() as $inputName => $inputField) {
-				$inputRecord = $tracked->getRecordForSourceKey($inputField->getSourcePathKey());
+				$inputRecord = $tracked->getSource($inputField->getSourcePathKey());
 				$fieldName = $inputField->getFieldName();
 				if ($inputRecord === null) {
 					if ($inputField->shouldSkipWhenMissing()) {
@@ -256,7 +237,7 @@ final class Reconciler
 
 					break;
 				}
-				if (! $anyPublished && isset($publishedFields[spl_object_id($inputRecord)][$fieldName])) {
+				if (! $anyPublished && isset($publishedFields[$inputRecord->getIdentity()][$fieldName])) {
 					$anyPublished = true;
 				}
 				if (! $inputRecord->has($fieldName)) {
@@ -268,8 +249,8 @@ final class Reconciler
 			}
 			if (! $anyPublished && $computed->isWritable()) {
 				foreach ($computed->getOutputs() as $outputField) {
-					$outputRecord = $tracked->getRecordForSourceKey($outputField->getSourcePathKey());
-					if ($outputRecord !== null && isset($publishedFields[spl_object_id($outputRecord)][$outputField->getFieldName()])) {
+					$outputRecord = $tracked->getSource($outputField->getSourcePathKey());
+					if ($outputRecord !== null && isset($publishedFields[$outputRecord->getIdentity()][$outputField->getFieldName()])) {
 						$anyPublished = true;
 
 						break;
@@ -295,29 +276,25 @@ final class Reconciler
 							$tracked->getRootRecord(),
 						);
 					}
-					$previous = $tracked->computedBaseline[$path] ?? [];
-					$nextDecomposed = $previous['decomposed'] ?? [];
+					$nextDecomposed = $outputs[$path] ?? [];
 					foreach ($computed->getOutputs() as $outputKey => $outputField) {
-						$outputRecord = $tracked->getRecordForSourceKey($outputField->getSourcePathKey());
+						$outputRecord = $tracked->getSource($outputField->getSourcePathKey());
 						if ($outputRecord !== null && $outputRecord->has($outputField->getFieldName())) {
 							$nextDecomposed[$outputKey] = $values->get($outputField, $outputRecord->get($outputField->getFieldName()));
 						}
 					}
-					$tracked->computedBaseline[$path] = [
-						'value' => $observed,
-						'decomposed' => $nextDecomposed,
-					];
+					$boundValues[$path] = $observed;
+					$outputs[$path] = $nextDecomposed;
 				}
 
 				continue;
 			}
 
+			unset($outputs[$path]);
 			$confirmed = $boundValues[$path] = $computed->evaluate($inputs);
 
 			$present = array_key_exists($path, $props);
 			if (! $present && ! $reader->isUninitialized($dto, $path)) {
-				$tracked->computedBaseline[$path] = ['value' => $confirmed];
-
 				continue;
 			}
 
@@ -328,8 +305,7 @@ final class Reconciler
 				} elseif ($evidence->observedScalars($dto)) {
 					$lateEdit = $present;
 				} else {
-					$baseline = $tracked->computedBaseline[$path]['value'] ?? null;
-					$lateEdit = $present && isset($tracked->computedBaseline[$path]) && $current !== $baseline;
+					$lateEdit = $present && array_key_exists($path, $baseline) && $current !== $baseline[$path];
 				}
 				if ($lateEdit) {
 					$issues[] = new ReconciliationIssue(
@@ -343,7 +319,6 @@ final class Reconciler
 					$updates[$path] = $confirmed;
 				}
 			}
-			$tracked->computedBaseline[$path] = ['value' => $confirmed];
 		}
 
 		if ($updates !== []) {
@@ -355,36 +330,42 @@ final class Reconciler
 				if (! array_key_exists($path, $values)) {
 					throw new MappingException("Mapped output '{$path}' is missing after updating " . $dto::class . '.');
 				}
-				if ($tracked->schema->find($path) instanceof ComputedNode) {
-					$tracked->computedBaseline[$path] = ['value' => $values[$path]];
-				} else {
-					$tracked->fieldBaseline[$path] = $values[$path];
+				if (array_key_exists($path, $boundValues)) {
+					$boundValues[$path] = $values[$path];
 				}
 			}
 		}
 
-		return [$boundFields, $boundValues];
+		return $tracked->withBindings($boundFields, $boundValues, outputs: $outputs);
 	}
 
 	/**
 	 * @param array<string, mixed> $props
-	 * @param array<int, array<string, array<int, true>>> $unlinks
+	 * @param array<string, RelationBinding> $relations
 	 * @param list<ReconciliationIssue> $issues
 	 */
 	private function reconcileRelations(
 		object $dto,
-		TrackedRepresentation $tracked,
+		RecordRepresentation $tracked,
 		array $props,
 		PropertySnapshot $reader,
 		RepresentationTracker $representations,
-		RecordStore $records,
-		array $unlinks,
+		array $relations,
+		PublishedRecordChanges $publication,
 		SyncObservationInterface $evidence,
 		array &$issues,
-	): void {
+	): RecordRepresentation {
+		$baselines = [];
+		foreach ($relations as $path => $binding) {
+			$baselines[$path] = $binding->getObservation();
+			$baselines[$path]['members'] = array_map($publication->getRecord(...), $binding->getMembers());
+			foreach ($baselines[$path]['occurrences'] ?? [] as $identity => $pair) {
+				$baselines[$path]['occurrences'][$identity] = array_map($publication->getRecord(...), $pair);
+			}
+		}
 		$rec = $tracked->getRootRecord();
-		$ownerUnlinks = $unlinks[spl_object_id($rec)] ?? [];
-		foreach ($tracked->relationBaselines as $relProp => $meta) {
+		$ownerUnlinks = $publication->unlinks[$rec->getIdentity()] ?? [];
+		foreach ($baselines as $relProp => $meta) {
 			if (! array_key_exists($relProp, $props)) {
 				continue;
 			}
@@ -394,12 +375,20 @@ final class Reconciler
 			$relDef = $rec->collection->hasRelation($relName) ? $rec->collection->getRelation($relName) : null;
 
 			if ($relDef === null) {
-				$tracked->relationBaselines[$relProp]['members'] = $this->extractProjectedRecords($current, $meta['singular'], $representations);
+				$baselines[$relProp]['members'] = $this->extractProjectedRecords($current, $meta['singular'], $representations);
 
 				continue;
 			}
 
-			$nav = RelationDispatcher::navigate($relDef, $rec, $records, $this->services);
+			$nav = $publication->getMembership($rec, $relDef);
+			if ($nav === null) {
+				$nav = RelationNavigator::navigate($relDef, $rec, $this->records, $this->services);
+			} else {
+				$nav['members'] = array_map($this->records->getCurrent(...), $nav['members']);
+				if ($meta['coverage'] === RelationCoverage::Full) {
+					$baselines[$relProp]['coverage'] = $nav['coverage'];
+				}
+			}
 			$hasObserved = $evidence->hasRelation($dto, $relProp);
 			$observed = $hasObserved ? $evidence->relation($dto, $relProp) : null;
 			$lateEdit = $hasObserved && $current !== $observed;
@@ -411,6 +400,7 @@ final class Reconciler
 					$tracked,
 					$relProp,
 					$meta,
+					$baselines[$relProp],
 					$current,
 					$nav,
 					$lateEdit,
@@ -423,14 +413,16 @@ final class Reconciler
 				continue;
 			}
 
+			$order = $evidence->replacementOrder($rec, $relName);
 			$this->reconcileManyRelation(
 				$dto,
 				$tracked,
 				$relProp,
 				$meta,
+				$baselines[$relProp],
 				$current,
 				$observed,
-				$evidence->replacementOrder($rec, $relName),
+				$order === null ? null : array_map($publication->getRecord(...), $order),
 				$nav,
 				$lateEdit,
 				$removed,
@@ -439,19 +431,22 @@ final class Reconciler
 				$issues,
 			);
 		}
+
+		return $tracked->withBindings(relations: array_map(RelationBinding::fromObservation(...), $baselines));
 	}
 
 	/**
 	 * @param RelationBaseline $meta Baseline snapshot prior to reconciliation.
 	 * @param array{members: list<Record>, coverage: RelationCoverage} $nav
-	 * @param array<int, true> $removed
+	 * @param array<array-key, true> $removed
 	 * @param list<ReconciliationIssue> $issues
 	 */
 	private function reconcileSingularRelation(
 		object $dto,
-		TrackedRepresentation $tracked,
+		RecordRepresentation $tracked,
 		string $relProp,
 		array $meta,
+		array &$baseline,
 		mixed $current,
 		array $nav,
 		bool $lateEdit,
@@ -464,7 +459,6 @@ final class Reconciler
 		$currentMembers = $currentRecord !== null ? [$currentRecord] : [];
 		$target = $nav['members'][0] ?? null;
 		$navCoverage = $nav['coverage'];
-		$baseline = &$tracked->relationBaselines[$relProp];
 		$authoritative = $target !== null || $navCoverage === RelationCoverage::Full;
 		$selectionCoverage = $meta['filtered'] ? $meta['coverage'] : $navCoverage;
 
@@ -472,13 +466,13 @@ final class Reconciler
 			if ($authoritative) {
 				$baseline['members'] = $target !== null ? [$target] : [];
 				$baseline['coverage'] = $selectionCoverage;
-				if ($target !== null ? $currentRecord === $target : $current === null) {
+				if ($target !== null ? $currentRecord?->getIdentity() === $target?->getIdentity() : $current === null) {
 					return;
 				}
 			} else {
 				$baseline['members'] = array_values(array_filter(
 					$baseline['members'],
-					static fn (Record $member): bool => ! $member->isDeleted() && ! isset($removed[spl_object_id($member)]),
+					fn (Record $member): bool => ! $this->records->isDeleted($member) && ! isset($removed[$member->getIdentity()]),
 				));
 			}
 
@@ -495,16 +489,16 @@ final class Reconciler
 		}
 
 		// A different confirmed target disproves the old link, but may not pass the filter.
-		if ($meta['filtered'] && $target !== $currentRecord) {
+		if ($meta['filtered'] && $target?->getIdentity() !== $currentRecord?->getIdentity()) {
 			$target = null;
 		}
 		$baseline['members'] = $currentMembers;
 		if (! $authoritative
-			&& ($currentRecord === null || (! $currentRecord->isDeleted() && ! isset($removed[spl_object_id($currentRecord)])))) {
+			&& ($currentRecord === null || (! $this->records->isDeleted($currentRecord) && ! isset($removed[$currentRecord->getIdentity()])))) {
 			return;
 		}
 
-		$represented = $currentRecord === $target ? $current : null;
+		$represented = $currentRecord?->getIdentity() === $target?->getIdentity() ? $current : null;
 		if ($target !== null && $represented === null) {
 			$schema = $this->relatedSchema($tracked, $relProp);
 			$sample = $schema === null ? $this->sampleDto($current, true) : null;
@@ -543,14 +537,15 @@ final class Reconciler
 	/**
 	 * @param RelationBaseline $meta Baseline snapshot prior to reconciliation.
 	 * @param array{members: list<Record>, coverage: RelationCoverage} $nav
-	 * @param array<int, true> $removed
+	 * @param array<array-key, true> $removed
 	 * @param list<ReconciliationIssue> $issues
 	 */
 	private function reconcileManyRelation(
 		object $dto,
-		TrackedRepresentation $tracked,
+		RecordRepresentation $tracked,
 		string $relProp,
 		array $meta,
+		array &$baseline,
 		mixed $current,
 		mixed $observed,
 		?array $replacementOrder,
@@ -564,10 +559,9 @@ final class Reconciler
 		$rec = $tracked->getRootRecord();
 		$confirmed = $nav['members'];
 		$navCoverage = $nav['coverage'];
-		$baseline = &$tracked->relationBaselines[$relProp];
 		foreach ($meta['occurrences'] ?? [] as $id => [$occurrence, $target]) {
-			if ($occurrence->isDeleted() || $target->isDeleted()
-				|| (($navCoverage === RelationCoverage::Full || isset($removed[spl_object_id($target)])) && ! in_array($target, $confirmed, true))) {
+			if ($this->records->isDeleted($occurrence) || $this->records->isDeleted($target)
+				|| (($navCoverage === RelationCoverage::Full || isset($removed[$target->getIdentity()])) && ! $target->isIn($confirmed))) {
 				unset($baseline['occurrences'][$id]);
 			}
 		}
@@ -579,11 +573,12 @@ final class Reconciler
 			// already reflected and remains confirmed (without injecting unreflected members that would cause phantom unlinks).
 			$nextBaseline = [];
 			foreach ($this->extractProjectedPairs($observed, $representations) as [$object, $memberRec]) {
-				if ($memberRec->isDeleted() || $representations->getTracked($object)?->occurrence?->isDeleted()) {
+				$occurrence = $representations->getRepresentation($object)?->getOccurrence();
+				if ($this->records->isDeleted($memberRec) || ($occurrence !== null && $this->records->isDeleted($occurrence))) {
 					continue;
 				}
-				if ((isset($removed[spl_object_id($memberRec)]) || $navCoverage === RelationCoverage::Full)
-					&& ! in_array($memberRec, $confirmed, true)) {
+				if ((isset($removed[$memberRec->getIdentity()]) || $navCoverage === RelationCoverage::Full)
+					&& ! $memberRec->isIn($confirmed)) {
 					continue;
 				}
 				$nextBaseline[] = $memberRec;
@@ -592,7 +587,7 @@ final class Reconciler
 			$baseline['members'] = $nextBaseline;
 			if ($isFullUnfilteredDto) {
 				foreach ($confirmed as $memberRec) {
-					if (! in_array($memberRec, $nextBaseline, true)) {
+					if (! $memberRec->isIn($nextBaseline)) {
 						$baseline['coverage'] = RelationCoverage::Partial;
 
 						break;
@@ -624,8 +619,8 @@ final class Reconciler
 		if ($replacementOrder !== null && isset($baseline['occurrences'])) {
 			$pairs = array_fill_keys(array_keys($baseline['occurrences']), null);
 			foreach ($currentPairs as [$object, $member]) {
-				$occurrence = $representations->getTracked($object)?->occurrence;
-				$pairs[spl_object_id($occurrence ?? $object)] = [$object, $member];
+				$occurrence = $representations->getRepresentation($object)?->getOccurrence();
+				$pairs[$occurrence?->getIdentity() ?? spl_object_id($object)] = [$object, $member];
 			}
 			foreach ($baseline['occurrences'] as $id => [$occurrence, $member]) {
 				if (isset($pairs[$id])) {
@@ -641,12 +636,13 @@ final class Reconciler
 			}
 		}
 		foreach ($pairs as [$object, $member]) {
-			if (isset($meta['occurrences']) && $representations->getTracked($object)?->occurrence?->isDeleted()) {
+			$occurrence = $representations->getRepresentation($object)?->getOccurrence();
+			if ($occurrence !== null && $this->records->isDeleted($occurrence)) {
 				continue;
 			}
-			$confirmedMember = in_array($member, $confirmed, true);
-			if ((! $isFullUnfilteredDto && $member->isDeleted())
-				|| (! $confirmedMember && (isset($removed[spl_object_id($member)]) || $navCoverage === RelationCoverage::Full))) {
+			$confirmedMember = $member->isIn($confirmed);
+			if ((! $isFullUnfilteredDto && $this->records->isDeleted($member))
+				|| (! $confirmedMember && (isset($removed[$member->getIdentity()]) || $navCoverage === RelationCoverage::Full))) {
 				continue;
 			}
 			$reconciledObjects[] = $object;
@@ -656,7 +652,7 @@ final class Reconciler
 			$schema = $this->relatedSchema($tracked, $relProp);
 			$sample = $schema === null ? $this->sampleDto($current, false) : null;
 			foreach ($confirmed as $member) {
-				if (in_array($member, $reconciledRecords, true) || in_array($member, $unrepresentable, true)) {
+				if ($member->isIn($reconciledRecords) || $member->isIn($unrepresentable)) {
 					continue;
 				}
 				$represented = $this->representMember($member, $schema, $meta, $sample, $reader, $representations);
@@ -673,11 +669,11 @@ final class Reconciler
 			// Order only the members confirmed by navigation, never infer membership from intent.
 			$byId = [];
 			foreach ($reconciledRecords as $i => $record) {
-				$byId[spl_object_id($record)][] = [$record, $reconciledObjects[$i]];
+				$byId[$record->getIdentity()][] = [$record, $reconciledObjects[$i]];
 			}
 			$ordered = [];
 			foreach ($replacementOrder as $record) {
-				$id = spl_object_id($record);
+				$id = $record->getIdentity();
 				if (isset($byId[$id])) {
 					$ordered[$id] = $byId[$id];
 				}
@@ -710,10 +706,10 @@ final class Reconciler
 		}
 	}
 
-	private function relatedSchema(TrackedRepresentation $owner, string $relProp): ?RepresentationSchema
+	private function relatedSchema(RecordRepresentation $owner, string $relProp): ?RepresentationSchema
 	{
-		return $owner->schema->hasRelation($relProp)
-			? $owner->schema->getRelation($relProp)->getRelatedSchema()
+		return $owner->getSchema()->hasRelation($relProp)
+			? $owner->getSchema()->getRelation($relProp)->getRelatedSchema()
 			: null;
 	}
 
@@ -738,7 +734,7 @@ final class Reconciler
 
 		foreach ($representations->getProjections($record) as $candidate => $tracked) {
 			// A shared target alone cannot establish which item's fields belong to this owner.
-			if ($tracked->occurrence !== $occurrence) {
+			if ($tracked->getOccurrence()?->getIdentity() !== $occurrence?->getIdentity()) {
 				continue;
 			}
 			if ($memberClass !== null && $candidate::class !== $memberClass) {
@@ -747,7 +743,7 @@ final class Reconciler
 
 			if ($expectedSchema !== null) {
 				$visited = [];
-				if ($this->matchesSchema($tracked->schema, $expectedSchema, $visited)
+				if ($this->matchesSchema($tracked->getSchema(), $expectedSchema, $visited)
 					&& $this->hasProjectedProperties($candidate, $expectedSchema, $reader)) {
 					return $candidate;
 				}
@@ -755,7 +751,7 @@ final class Reconciler
 				if ($this->sortedPropertyKeys($candidate, $reader) === $manualKeys) {
 					return $candidate;
 				}
-			} elseif ($tracked->schema->getCollection() === $record->collection) {
+			} elseif ($tracked->getSchema()->getCollection() === $record->collection) {
 				return $candidate;
 			}
 		}

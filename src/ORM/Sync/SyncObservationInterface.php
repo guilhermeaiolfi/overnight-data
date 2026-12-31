@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Sync;
 
+use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 
@@ -31,8 +32,8 @@ interface SyncObservationInterface
 	/** @return array<string, FieldNode> */
 	public function extendedFields(object $dto): array;
 
-	/** @return list<DiscoveredRelation> */
-	public function newRelations(): array;
+	/** @return array<string, RelationBinding> */
+	public function getRelationBindings(object $dto): array;
 
 	/** @return list<CreatedDto> */
 	public function createdDtos(): array;

@@ -152,14 +152,14 @@ final class AttemptIdentityTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertCount(2, $targets);
 		self::assertInstanceOf(Record::class, $targets[1]);
-		self::assertSame($targets[1], $session->recordStore->find($key));
+		self::assertSame($targets[1]->getIdentity(), $session->recordStore->find($key)->getIdentity());
 		if ($known !== null) {
 			self::assertSame([$known, $known], $targets);
 		} else {
 			self::assertNotSame($targets[0], $targets[1]);
 		}
 		self::assertSame(1, $session->recordStore->query($companies)->count());
-		self::assertSame('Final edit', $targets[1]->get('name'));
+		self::assertSame('Final edit', $session->recordStore->find($key)->get('name'));
 		self::assertSame(['name' => 'Final edit'], $database->fetchOne('SELECT name FROM companies WHERE id = 5'));
 	}
 
@@ -192,7 +192,7 @@ final class AttemptIdentityTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertCount(4, $targets);
 		self::assertSame($targets[2], $targets[3]);
-		self::assertSame($targets[2], $session->recordStore->find($companies->getKey(['id' => 5])));
+		self::assertSame($targets[2]->getIdentity(), $session->recordStore->find($companies->getKey(['id' => 5]))->getIdentity());
 		self::assertSame(['company_id' => 6], $database->fetchOne('SELECT company_id FROM users WHERE id = 1'));
 		self::assertSame(['name' => 'Renamed'], $database->fetchOne('SELECT name FROM companies WHERE id = 5'));
 	}

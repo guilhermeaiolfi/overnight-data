@@ -10,6 +10,7 @@ use function in_array;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Field\Generator\When;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Support\ReturningFields;
 use ON\Data\ORM\Support\WhereArguments;
@@ -18,7 +19,6 @@ use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
-use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
@@ -26,6 +26,7 @@ use ON\Database\Query\Condition\ConditionInterface;
 use ON\Database\Query\Condition\ConditionList;
 use ON\Database\Query\Expression\ColumnExpr;
 use ON\Database\Query\Tag\TagSet;
+use RuntimeException;
 use function sprintf;
 use UnitEnum;
 
@@ -49,7 +50,6 @@ final class Command
 	public readonly ReturningFields $returning;
 
 	private ConditionList $conditions;
-	private ?ConditionList $frozenConditions = null;
 	private ExpectedAffectedRows $expectedRows;
 	private bool $allowAll = false;
 	private bool $frozen = false;
@@ -66,13 +66,11 @@ final class Command
 	/** @var list<Command> Commands that must execute before this one (deduplicated by identity). */
 	private array $after = [];
 
-	/** @var list<ChangeSet|RelationLink|RelationReplace> */
-	private array $realizes = [];
-
 	/** @var list<ChangeSet|RelationLink> */
 	private array $observes = [];
 
-	private bool $ignoreIfExists = false;
+	/** @var list<string> Logical endpoints of a requested membership. */
+	private array $endpoints = [];
 
 	/** @var list<array{0: string, 1: mixed}> Shared-column value agreements (validated after resolving ValueRefs). */
 	private array $agreements = [];
@@ -134,8 +132,6 @@ final class Command
 				$cmd->explicitUserConditions[] = $userCondition;
 			}
 		}
-
-		$cmd->realizes($change);
 
 		return $cmd;
 	}
@@ -231,8 +227,8 @@ final class Command
 	 */
 	public function getConditions(): ConditionList
 	{
-		if ($this->frozenConditions !== null) {
-			return $this->frozenConditions->cloneList();
+		if ($this->frozen) {
+			return $this->conditions->cloneList();
 		}
 
 		return $this->conditions;
@@ -256,6 +252,17 @@ final class Command
 		return $this->allowAll;
 	}
 
+	/** @param array<string, string> $fields @return array<string, string> */
+	public function getUpdatedInputs(array $fields): array
+	{
+		if ($this->kind !== ChangeOperation::Update) {
+			return [];
+		}
+
+		return array_filter($fields, fn (string $field): bool => $this->values->has($field)
+			|| $this->getCollection()->getField($field)->isGeneratedWhen(When::UPDATE));
+	}
+
 	public function after(Command ...$dependencies): self
 	{
 		$this->assertMutable();
@@ -277,24 +284,6 @@ final class Command
 		return $this->after;
 	}
 
-	public function realizes(ChangeSet|RelationLink|RelationReplace ...$items): self
-	{
-		$this->assertMutable();
-		foreach ($items as $item) {
-			if (! in_array($item, $this->realizes, true)) {
-				$this->realizes[] = $item;
-			}
-		}
-
-		return $this;
-	}
-
-	/** @return list<ChangeSet|RelationLink|RelationReplace> */
-	public function getRealizedItems(): array
-	{
-		return $this->realizes;
-	}
-
 	/** @internal Records inverse observations for a relation effect this command realizes. */
 	public function observes(ChangeSet $change, RelationLink $link): void
 	{
@@ -312,17 +301,23 @@ final class Command
 		return $this->observes;
 	}
 
-	public function ignoreIfExists(bool $ignore = true): self
+	/**
+	 * @internal A relation requests membership. Defaults apply only to new links.
+	 * @param array<string, mixed> $endpoints
+	 * @param array<string, mixed> $defaults
+	 */
+	public static function link(Record $pivot, array $endpoints, array $defaults = []): self
 	{
-		$this->assertMutable();
-		$this->ignoreIfExists = $ignore;
+		$command = self::fromChangeSet(ChangeSet::create($pivot)->set($endpoints + $defaults));
+		$command->endpoints = array_keys($endpoints);
 
-		return $this;
+		return $command;
 	}
 
-	public function ignoresIfExists(): bool
+	/** @internal @return list<string> */
+	public function getEndpoints(): array
 	{
-		return $this->ignoreIfExists;
+		return $this->endpoints;
 	}
 
 	public function requireSame(string $field, mixed $value): self
@@ -471,8 +466,27 @@ final class Command
 			}
 		}
 
+		// An inferred self-reference uses this assignment, including a PHP-generated
+		// value. A second UPDATE would run the generator again.
+		$target = $this->getRecord();
+		if ($target !== null && $this->kind === ChangeOperation::Update) {
+			foreach ($this->values->getAll() as $name => $value) {
+				if (! $value instanceof ValueRef || $this->values->getOrigin($name) !== Origin::Inferred
+					|| $target->getIdentity() !== $value->record->getIdentity()) {
+					continue;
+				}
+				$source = $value->getFieldName();
+				$field = $target->collection->getField($source);
+				if ($field->isGeneratedWhen(When::UPDATE) && $field->isDatabaseGenerated()) {
+					throw new RuntimeException("Cannot assign '{$name}' from database-generated '{$source}' in the same UPDATE.");
+				}
+				if ($this->values->has($source)) {
+					$this->values->set($name, $this->values->get($source), Origin::Inferred);
+				}
+			}
+		}
 		$this->captureAuthorizedValues();
-		$this->frozenConditions = $this->conditions->cloneList();
+		$this->conditions = $this->conditions->cloneList();
 		$this->frozen = true;
 		$this->values->freeze();
 		$this->returning->freeze();

@@ -17,7 +17,10 @@ use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
 use ON\Data\Mapper\StorageType;
 use ON\Data\Mapper\StorageTypeProviderInterface;
 use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Hook\BeforeCommit;
 use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\PlanHook;
+use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
@@ -26,6 +29,7 @@ use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
+use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\Computed;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
@@ -36,7 +40,7 @@ use stdClass;
 
 final class ValueOwnershipTest extends TestCase
 {
-	public function testSharedStateEncapsulationAndAtomicRollback(): void
+	public function testRecordEncapsulationAndAtomicRollback(): void
 	{
 		$registry = $this->basicRegistry();
 		$items = $registry->getCollection('items');
@@ -50,7 +54,7 @@ final class ValueOwnershipTest extends TestCase
 		try {
 			$store->atomic(static function () use ($store, $items, $record): void {
 				$store->ingest($items, ['id' => 1, 'code' => 'b', 'payload' => '{"step":2}']);
-				self::assertSame('{"step":2}', $record->get('payload'));
+				self::assertSame('{"step":2}', $store->getCurrent($record)->get('payload'));
 
 				throw new RuntimeException('abort');
 			});
@@ -72,23 +76,20 @@ final class ValueOwnershipTest extends TestCase
 		$registry = $definitions->build();
 		$collection = $registry->getCollection('memberships');
 
-		$record = new Record($collection);
-		$record->confirmValues(['tenantId' => 1]);
 
 		$this->expectException(LogicException::class);
-		$this->expectExceptionMessage("different 'tenantId'");
-		$record->confirmKey($collection->getKey(['tenantId' => 2, 'userId' => 10]));
+		new Record($collection, $collection->getKey([2, 10]), ['tenantId' => 1]);
 	}
 
 	public function testOnlyFiniteScalarsAndNullCanEnterConfirmedState(): void
 	{
 		$record = new Record($this->basicRegistry()->getCollection('items'));
-		$record->confirmValues(['payload' => null]);
+		$record = $record->withValues(['payload' => null]);
 		self::assertTrue($record->has('payload'));
 		self::assertNull($record->get('payload'));
 		foreach ([[], new stdClass(), INF, -INF, NAN] as $invalid) {
 			try {
-				$record->confirmValues(['id' => 1, 'payload' => $invalid]);
+				$record->withValues(['id' => 1, 'payload' => $invalid]);
 				self::fail('Invalid record value accepted.');
 			} catch (InvalidArgumentException $error) {
 				self::assertStringContainsString('payload', $error->getMessage());
@@ -98,27 +99,26 @@ final class ValueOwnershipTest extends TestCase
 		}
 	}
 
-	public function testStructuralNoOpIngestPreservesSharedStateInstance(): void
+	public function testStructuralNoOpIngestPreservesRecordInstance(): void
 	{
 		$registry = $this->basicRegistry();
 		$items = $registry->getCollection('items');
 
 		$record = new Record($items);
-		$record->confirmValues([
+		$record = $record->withValues([
 			'id' => 1,
 			'at' => '2026-06-01 10:00:00',
 			'payload' => '{"k":[1,2]}',
 			'price' => 'BRL:500',
 		]);
-		$before = $record->getSharedState();
 
-		$candidate = $record->prepareValues([
+		$candidate = $record->withValues([
 			'at' => '2026-06-01 10:00:00',
 			'payload' => '{"k":[1,2]}',
 			'price' => 'BRL:500',
 		]);
 
-		self::assertSame($before, $candidate);
+		self::assertSame($record, $candidate);
 	}
 
 	public function testLockedStoreReattachmentUsesStrictValueComparison(): void
@@ -194,6 +194,69 @@ final class ValueOwnershipTest extends TestCase
 		$changesAfter = $db->fetchOne('SELECT total_changes() AS n')['n'];
 		self::assertTrue($session->flush());
 		self::assertSame($changesAfter, $db->fetchOne('SELECT total_changes() AS n')['n']);
+	}
+
+	public function testProjectionsAndDependentWritesShareOneTransactionAndRetryWithoutReplay(): void
+	{
+		[$db, $registry, $gateway] = $this->sqliteMoneyFixture();
+		$db->sql("INSERT INTO orders VALUES (1, '2026-06-01 12:00:00', 'BRL:1500', NULL)");
+		$db->sql("INSERT INTO shipments VALUES (7, 1, 'existing')");
+		$session = new Session($db, $registry, gateway: $gateway);
+		$orders = $registry->getCollection('orders');
+		$shipments = $registry->getCollection('shipments');
+		$order = $session->query($orders)->to(OwnershipOrderDto::class)->writable($session)->fetchOne(1);
+		$other = $session->query($orders)->select('total')->to(stdClass::class)->writable($session)->fetchOne(1);
+		$view = $session->representations->getRepresentation($order);
+		$otherView = $session->representations->getRepresentation($other);
+		$initial = $view->getRootRecord();
+		$session->loadRelation($orders->getRelation('shipments'), [1]);
+		$store = $session->recordStore;
+		$slice = $store->query($shipments)->where('orderId', 1);
+		$known = $store->findUnique($shipments, ['code' => 'existing']);
+		self::assertSame([$known], $slice->getAll());
+		self::assertSame(RelationCoverage::Full, $slice->getCoverage());
+
+		$order->placedAt = new DateTimeImmutable('2026-07-02 09:15:00');
+		$order->total = new OwnershipMoney(2750, 'USD');
+		$session->forCollection($shipments)->on(PlanHook::Plan, static function (ChangeSet $change, Planning $planning): void {
+			$planning->replacePrimaryCommand($change, Command::link($change->getRecord(), ['code' => 'existing'], $change->values->getAll()));
+		});
+		$shipment = $session->create(['orderId' => 1, 'code' => 'existing'], $shipments);
+		$session->create(['id' => 8, 'shipmentId' => $shipment->ref('id')], $registry->getCollection('receipts'));
+		$bulk = $session->bulk($orders);
+		$bulk->where($bulk->field('id')->eq(1))->update(['meta' => ['shipped' => true]]);
+		$attempts = 0;
+		$session->on(ReportHook::BeforeCommit, static function (array $outcomes, BeforeCommit $tx) use ($orders, &$attempts): void {
+			++$attempts;
+			self::assertCount(1, array_filter($outcomes, static fn (Outcome $result) => $result->wasRecovered()));
+			$row = $tx->getRecord($orders->getKey(1));
+			$sql = $tx->query($orders)->to(OwnershipOrderDto::class)->fetchOne(1);
+			self::assertSame('USD:2750', $row->get('total'));
+			self::assertEquals(new OwnershipMoney(2750, 'USD'), $sql->total);
+			self::assertSame(['shipped' => true], $sql->meta);
+			self::assertSame($sql->meta, json_decode($row->get('meta'), true));
+		});
+
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame($view, $session->representations->getRepresentation($order));
+		self::assertSame($otherView, $session->representations->getRepresentation($other));
+		self::assertSame($initial, $store->find($orders->getKey(1)));
+		self::assertSame($known, $store->findUnique($shipments, ['code' => 'existing']));
+		self::assertSame([$known], $slice->getAll());
+		self::assertSame(RelationCoverage::Full, $slice->getCoverage());
+		self::assertNull($shipment->getKey());
+		self::assertSame([], $db->fetchAll('SELECT * FROM receipts'));
+		self::assertEquals(new OwnershipMoney(2750, 'USD'), $order->total);
+		self::assertEquals(new OwnershipMoney(1500, 'BRL'), $other->total);
+		self::assertTrue($session->flush());
+		self::assertSame(7, $shipment->getKey()->getValue());
+		self::assertSame([['shipmentId' => 7]], $db->fetchAll('SELECT shipmentId FROM receipts'));
+		self::assertEquals($order->total, $other->total);
+		self::assertSame(['shipped' => true], $order->meta);
+		$writes = $db->fetchOne('SELECT total_changes() AS writes');
+		self::assertTrue($session->flush());
+		self::assertSame($writes, $db->fetchOne('SELECT total_changes() AS writes'));
+		self::assertSame(2, $attempts);
 	}
 
 	public function testSyncConflictDetectionUsesStrictValueComparison(): void
@@ -514,6 +577,17 @@ final class ValueOwnershipTest extends TestCase
 		$orders->field('placedAt', 'datetime')->column('placed_at')->nullable(true);
 		$orders->field('total', 'ownership_money')->nullable(true);
 		$orders->field('meta', 'json')->nullable(true);
+		$orders->hasMany('shipments', 'shipments')->innerKey('id')->outerKey('orderId');
+		$db->sql('CREATE TABLE shipments (id INTEGER PRIMARY KEY, orderId INTEGER, code TEXT UNIQUE)');
+		$db->sql('CREATE TABLE receipts (id INTEGER PRIMARY KEY, shipmentId INTEGER REFERENCES shipments(id))');
+		$shipments = $definitions->collection('shipments')->primaryKey('id');
+		$shipments->field('id', 'int')->autoIncrement(true);
+		$shipments->field('orderId', 'int');
+		$shipments->field('code', 'string');
+		$shipments->unique('code');
+		$receipts = $definitions->collection('receipts')->primaryKey('id');
+		$receipts->field('id', 'int');
+		$receipts->field('shipmentId', 'int');
 
 		return [$db, $definitions->build(), $gateway];
 	}

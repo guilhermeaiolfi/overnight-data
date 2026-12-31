@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Record;
 
 use DateTime;
+use LogicException;
 use ON\Data\Database\DatabaseRepresentation;
 use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
@@ -16,13 +17,12 @@ use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
-use ON\Data\Record\SharedState;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
-final class SharedStateRollbackTest extends TestCase
+final class RecordVersionRollbackTest extends TestCase
 {
-	public function testAtomicRollbackRestoresExactSharedStateReferenceThroughHeldReferences(): void
+	public function testRollbackRestoresMembershipWithoutRewritingHeldVersions(): void
 	{
 		$definitions = new Definitions();
 		$items = $definitions->collection('items')->primaryKey('id')->unique('code');
@@ -32,33 +32,24 @@ final class SharedStateRollbackTest extends TestCase
 		$items = $definitions->build()->getCollection('items');
 
 		$store = new RecordStore();
-		$existing = $store->ingest($items, ['code' => 'a', 'price' => 100]);
+		$existing = $store->ingest($items, ['id' => 1, 'code' => 'a', 'price' => 100]);
 		$refPrice = $existing->ref('price');
-		$initialState = $existing->getSharedState();
-
-		self::assertFalse($existing->hasKey());
-		self::assertFalse($existing->isDeleted());
-
-		// No-op re-ingest preserves the exact SharedState instance without reallocating.
-		$store->ingest($items, ['code' => 'a', 'price' => 100]);
-		self::assertSame($initialState, $existing->getSharedState());
-
 		$newlyCreated = null;
 
 		try {
-			$store->atomic(static function () use ($store, $items, $existing, $initialState, &$newlyCreated): void {
-				$store->ingest($items, ['code' => 'a', 'id' => 1, 'price' => 200]);
-				self::assertTrue($existing->hasKey());
-				self::assertSame(1, $existing->get('id'));
-				self::assertNotSame($initialState, $existing->getSharedState());
+			$store->atomic(static function () use ($store, $items, $existing, &$newlyCreated): void {
+				$updated = $store->ingest($items, ['code' => 'a', 'id' => 1, 'price' => 200]);
+				self::assertSame($updated->getIdentity(), $existing->getIdentity());
+				self::assertSame(100, $existing->get('price'));
+				self::assertSame(200, $updated->get('price'));
 
 				$store->ingest($items, ['id' => 1, 'price' => 300]);
 				$newlyCreated = $store->ingest($items, ['id' => 2, 'code' => 'b', 'price' => 50]);
 				self::assertTrue($newlyCreated->hasKey());
 				self::assertSame(2, $newlyCreated->get('id'));
 
-				$store->remove($existing);
-				self::assertTrue($existing->isDeleted());
+				$store->remove($existing, rememberDeletion: true);
+				self::assertTrue($store->isDeleted($existing));
 
 				throw new RuntimeException('abort');
 			});
@@ -67,22 +58,13 @@ final class SharedStateRollbackTest extends TestCase
 			self::assertSame('abort', $error->getMessage());
 		}
 
-		// Reinstalls the original immutable SharedState by reference on the same Record identity.
-		self::assertSame($initialState, $existing->getSharedState());
-		self::assertFalse($existing->isDeleted());
-		self::assertFalse($existing->hasKey());
-		self::assertNull($existing->getKey());
-		self::assertNull($existing->getKey()?->getValues());
-		self::assertFalse($existing->has('id'));
+		self::assertFalse($store->isDeleted($existing));
 		self::assertSame(100, $refPrice->record->get($refPrice->getFieldName()));
 		self::assertSame($existing, $store->query(new RecordSlice($items, ['code'], ['a']))->getOne());
-		self::assertNull($store->find($items->getKey(1)));
+		self::assertSame($existing, $store->find($items->getKey(1)));
 
-		// Newly created record is restored to empty SharedState and removed from store.
 		self::assertNotNull($newlyCreated);
-		self::assertSame(SharedState::empty(), $newlyCreated->getSharedState());
-		self::assertFalse($newlyCreated->hasKey());
-		self::assertSame([], $newlyCreated->getFields());
+		self::assertSame(50, $newlyCreated->get('price'));
 		self::assertNull($store->find($items->getKey(2)));
 		self::assertSame([$existing], $store->query($items)->getAll());
 	}
@@ -100,16 +82,16 @@ final class SharedStateRollbackTest extends TestCase
 
 		$store = new RecordStore();
 		$partial = $store->ingest($links, ['tenantId' => 5, 'token' => 't1']);
-		$before = $partial->getSharedState();
+		self::assertTrue($store->query($links)->isEmpty());
 		self::assertFalse($partial->hasKey());
 
 		try {
 			$store->atomic(static function () use ($store, $links, $partial): void {
-				$identified = $store->ingest($links, ['token' => 't1', 'itemId' => 42]);
-				self::assertSame($partial, $identified);
-				self::assertTrue($partial->hasKey());
-				self::assertSame(['tenantId' => 5, 'itemId' => 42], $partial->getKey()?->getValues());
-				self::assertSame(42, $partial->get('itemId'));
+				$identified = $store->ingest($links, ['token' => 't1', 'itemId' => 42], $partial);
+				self::assertSame($identified, $store->findUnique($links, ['token' => 't1']));
+				self::assertTrue($identified->hasKey());
+				self::assertSame(['tenantId' => 5, 'itemId' => 42], $identified->getKey()?->getValues());
+				self::assertSame(42, $identified->get('itemId'));
 
 				throw new RuntimeException('abort composite');
 			});
@@ -118,11 +100,115 @@ final class SharedStateRollbackTest extends TestCase
 			self::assertSame('abort composite', $error->getMessage());
 		}
 
-		self::assertSame($before, $partial->getSharedState());
+		self::assertNull($store->findUnique($links, ['token' => 't1']));
 		self::assertFalse($partial->hasKey());
 		self::assertFalse($partial->has('itemId'));
 		self::assertSame(5, $partial->get('tenantId'));
 		self::assertNull($store->find($links->getKey([5, 42])));
+	}
+
+	public function testCompletingPartialCompositeKeyUsesManagedFieldsAndIndexes(): void
+	{
+		$definitions = new Definitions();
+		$links = $definitions->collection('links')->primaryKey('tenant', 'item')->unique('token');
+		$links->field('tenant', 'int');
+		$links->field('item', 'int');
+		$links->field('token', 'string');
+		$links->field('owner', 'int');
+		$links->field('note', 'string');
+		$links = $definitions->build()->getCollection('links');
+		$store = new RecordStore();
+		$partial = $store->ingest($links, ['tenant' => 5, 'token' => 'old', 'owner' => 7]);
+		$managed = $store->ingest($links, ['tenant' => 5, 'item' => 42, 'token' => 'new', 'owner' => 8, 'note' => 'kept']);
+		$slice = $store->query($links)->where('owner', 8);
+		self::assertSame([$managed], $slice->getAll());
+
+		$completed = $store->ingest($links, ['item' => 42], $partial);
+		self::assertSame($managed, $completed);
+		self::assertSame($managed, $store->find($links->getKey([5, 42])));
+		self::assertSame($managed, $store->findUnique($links, ['token' => 'new']));
+		self::assertNull($store->findUnique($links, ['token' => 'old']));
+		self::assertSame([$managed], $slice->getAll());
+		self::assertTrue($store->query($links)->where('owner', 7)->isEmpty());
+		self::assertSame('kept', $completed->get('note'));
+		self::assertFalse($partial->hasKey());
+		self::assertSame('old', $partial->get('token'));
+
+		$updated = $store->ingest($links, ['item' => 42, 'note' => null], $partial);
+		self::assertNull($updated->get('note'));
+		self::assertSame('new', $updated->get('token'));
+		self::assertSame([$updated], $slice->getAll());
+	}
+
+	public function testStaleTargetMergesIntoLatestVersionAndCannotReviveADeletedRow(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id')->unique('code');
+		$items->field('id', 'int');
+		$items->field('code', 'string');
+		$items->field('owner', 'int');
+		$items = $definitions->build()->getCollection('items');
+		$store = new RecordStore();
+		$first = $store->ingest($items, ['id' => 1, 'code' => 'a', 'owner' => 3]);
+		$store->ingest($items, ['id' => 1, 'code' => 'b']);
+		$latest = $store->ingest($items, ['owner' => null], $first);
+		self::assertSame('a', $first->get('code'));
+		self::assertSame('b', $latest->get('code'));
+		self::assertNull($latest->get('owner'));
+		self::assertNull($store->findUnique($items, ['code' => 'a']));
+		self::assertSame($latest, $store->findUnique($items, ['code' => 'b']));
+		self::assertTrue($first->ref('id')->equals($latest->ref('id')));
+		self::assertFalse($first->ref('id')->equals($latest->ref('owner')));
+
+		$store->remove($first, rememberDeletion: true);
+		$replacement = $store->ingest($items, ['id' => 1, 'code' => 'c']);
+		self::assertTrue($store->isDeleted($latest));
+		self::assertTrue($store->isDeleted($first));
+		self::assertFalse($store->isDeleted($replacement));
+		self::assertSame($first, $store->getCurrent($first));
+		self::assertSame('a', $first->get('code'));
+		$reference = $first->ref('code');
+		self::assertSame($reference, $reference->resolve(store: $store));
+		self::assertSame('c', $replacement->ref('code')->resolve(store: $store));
+		$store->remove($first);
+		self::assertTrue($store->isDeleted($first));
+		self::assertSame($replacement, $store->find($first->getKey()));
+		$this->expectException(LogicException::class);
+		$store->ingest($items, ['owner' => 1], $first);
+	}
+
+	public function testIdentityIsIndependentOfVersionAndKeyInstance(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('price', 'int');
+		$items = $definitions->build()->getCollection('items');
+		$first = new Record($items, $items->getKey(1), ['price' => 10]);
+		$second = new Record($items, $items->getKey(1), ['price' => 15]);
+
+		self::assertNotSame($first->getKey(), $second->getKey());
+		self::assertSame($first->getIdentity(), $second->getIdentity());
+		self::assertNotSame($first->getFields(), $second->getFields());
+		self::assertNotSame($first->getIdentity(), (new Record($items, $items->getKey('1')))->getIdentity());
+	}
+
+	public function testKeylessRowsRemainSeparateEvenWithAnAlternateUniqueTuple(): void
+	{
+		$definitions = new Definitions();
+		$links = $definitions->collection('links')->unique(['owner', 'target']);
+		$links->field('owner', 'int');
+		$links->field('target', 'int');
+		$links = $definitions->build()->getCollection('links');
+		$store = new RecordStore();
+		$row = ['owner' => 1, 'target' => 2];
+		$first = $store->ingest($links, $row);
+		$second = $store->ingest($links, $row);
+		self::assertNull($first->getKey());
+		self::assertNotSame($first->getIdentity(), $second->getIdentity());
+		self::assertFalse($first->ref('target')->equals($second->ref('target')));
+		self::assertNull($store->findUnique($links, $row));
+		self::assertTrue($store->query($links)->isEmpty());
 	}
 
 	public function testBuiltInFieldTypesPreserveCanonicalValueSemanticsAcrossRollback(): void
@@ -157,7 +243,7 @@ final class SharedStateRollbackTest extends TestCase
 			'meta' => $canonicalMeta,
 		]);
 
-		// Mutating caller-owned inputs or local array copies cannot affect confirmed SharedState.
+		// Mutating caller-owned inputs or local array copies cannot affect confirmed record versions.
 		$mutableDay->modify('+5 days');
 		$mutableAt->modify('+2 hours');
 		$localMeta = $gateway->to(StorageRepresentation::class, $record->get('meta'), PhpRepresentation::class, LeafNodeResolution::fromField($metaField));

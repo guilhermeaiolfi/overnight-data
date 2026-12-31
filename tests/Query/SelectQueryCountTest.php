@@ -15,7 +15,6 @@ use function ON\Data\Query\query;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
-use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use stdClass;
@@ -73,8 +72,8 @@ final class SelectQueryCountTest extends TestCase
 		self::assertNull($executor->lastQuery?->getResultClass());
 		self::assertNull($executor->lastQuery?->getWritableSession());
 		self::assertFalse($executor->lastQuery?->hasSelectedRelations());
-		self::assertSame(0, $handler->prepareCalls);
-		self::assertSame(0, $handler->attachCalls);
+		self::assertSame(0, $handler->assertWritableCalls);
+		self::assertSame(0, $handler->trackCalls);
 	}
 
 	public function testCountReturnsZeroWhenFetchOneIsEmpty(): void
@@ -188,27 +187,17 @@ final class CountRecordingExecutor implements QueryExecutorInterface
 
 final class CountingWritableHandler implements WritableQuerySessionInterface
 {
-	public int $prepareCalls = 0;
+	public int $assertWritableCalls = 0;
 
-	public int $attachCalls = 0;
+	public int $trackCalls = 0;
 
-	public function getRecordStore(): RecordStore
+	public function assertWritable(RepresentationSchema $schema): void
 	{
-		return new RecordStore();
+		++$this->assertWritableCalls;
 	}
 
-	public function prepare(SelectQuery $query): RepresentationSchema
+	public function track(WeakMap $bindings): void
 	{
-		++$this->prepareCalls;
-
-		return $query->getRepresentationSchema();
-	}
-
-	public function attach(
-		RepresentationSchema $schema,
-		array $objects,
-		WeakMap $bindings,
-	): void {
-		++$this->attachCalls;
+		++$this->trackCalls;
 	}
 }

@@ -127,6 +127,8 @@ final class FieldAndMapTest extends TestCase
 		self::assertTrue($map->has('id'));
 		self::assertSame($id, $map->get('id'));
 		self::assertSame(['user_id', 'name'], $map->getColumnNames());
+		self::assertSame(['name', 'user_id'], $map->getColumnNames(['name', 'id']));
+		self::assertSame([], $map->getColumnNames([]));
 		self::assertSame(['id' => 'user_id', 'name' => 'name'], $map->getFieldNameColumnNameMap());
 		self::assertSame(['id', 'name'], $map->getNames());
 		self::assertTrue($map->hasColumn('user_id'));

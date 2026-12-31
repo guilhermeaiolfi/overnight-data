@@ -14,7 +14,9 @@ use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
+use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -62,7 +64,7 @@ final class OccurrenceLoaderTest extends TestCase
 		self::assertSame(['PHP', 'PHP'], array_column($first->tags, 'name'));
 		self::assertSame('Ada', $second->tags[0]->creator->name);
 		self::assertSame([], $empty->tags);
-		self::assertSame(12, $session->representations->getTracked($first->tags[0])->occurrence->get('id'));
+		self::assertSame(12, $session->representations->getRepresentation($first->tags[0])->getOccurrence()->get('id'));
 	}
 
 	public function testMultiStepCatalogItemsCoverageMatchesBetweenWritableQueryAndFetchRelationByKey(): void
@@ -74,13 +76,13 @@ final class OccurrenceLoaderTest extends TestCase
 		foreach ([$first, $second, $empty] as $dto) {
 			self::assertSame(
 				RelationCoverage::Unknown,
-				$session->representations->getTracked($dto)->representation->getRelation('tags')->getCoverage(),
+				$session->representations->getRepresentation($dto)->getRelation('tags')->getCoverage(),
 			);
 		}
 		foreach ([1, 2, 3] as $postId) {
 			self::assertSame(
 				RelationCoverage::Unknown,
-				$posts->fetchRelationByKey('tags', [$postId])['coverage'],
+				$posts->fetchRelationByKey('tags', [$postId])['binding']->getCoverage(),
 			);
 		}
 
@@ -90,19 +92,51 @@ final class OccurrenceLoaderTest extends TestCase
 		[$first, $second, $empty] = $posts->to(stdClass::class)->writable($session)->fetchAll();
 		self::assertSame(
 			RelationCoverage::Full,
-			$session->representations->getTracked($first)->representation->getRelation('tags')->getCoverage(),
+			$session->representations->getRepresentation($first)->getRelation('tags')->getCoverage(),
 		);
 		self::assertSame(
 			RelationCoverage::Partial,
-			$session->representations->getTracked($second)->representation->getRelation('tags')->getCoverage(),
+			$session->representations->getRepresentation($second)->getRelation('tags')->getCoverage(),
 		);
 		self::assertSame(
 			RelationCoverage::Full,
-			$session->representations->getTracked($empty)->representation->getRelation('tags')->getCoverage(),
+			$session->representations->getRepresentation($empty)->getRelation('tags')->getCoverage(),
 		);
-		self::assertSame(RelationCoverage::Full, $posts->fetchRelationByKey('tags', [1])['coverage']);
-		self::assertSame(RelationCoverage::Partial, $posts->fetchRelationByKey('tags', [2])['coverage']);
-		self::assertSame(RelationCoverage::Full, $posts->fetchRelationByKey('tags', [3])['coverage']);
+		self::assertSame(RelationCoverage::Full, $posts->fetchRelationByKey('tags', [1])['binding']->getCoverage());
+		self::assertSame(RelationCoverage::Partial, $posts->fetchRelationByKey('tags', [2])['binding']->getCoverage());
+		self::assertSame(RelationCoverage::Full, $posts->fetchRelationByKey('tags', [3])['binding']->getCoverage());
+	}
+
+	public function testConfirmedLinkSurvivesAnAbsentDestination(): void
+	{
+		[$posts, $session] = $this->fixture('missingTag');
+		$links = $posts->getCollection()->getRegistry()->getCollection('links');
+		$posts->tags->select('position', 'name')->separate();
+		[$first] = $posts->to(stdClass::class)->writable($session)->fetchAll();
+		self::assertSame([], $first->tags);
+		$slice = $session->recordStore->query(new RecordSlice($links, ['postId'], [1]));
+		self::assertSame(RelationCoverage::Full, $slice->getCoverage());
+		$ids = array_map(static fn (Record $record): mixed => $record->get('id'), $slice->getAll());
+		sort($ids);
+		self::assertSame([11, 12], $ids);
+
+		[$posts, $session] = $this->fixture('missingTag');
+		$links = $posts->getCollection()->getRegistry()->getCollection('links');
+		$session->loadRelation($posts->getCollection()->getRelation('tags'), [1]);
+		$loadedSlice = $session->recordStore->query(new RecordSlice($links, ['postId'], [1]));
+		self::assertSame(RelationCoverage::Full, $loadedSlice->getCoverage());
+		$loadedIds = array_map(static fn (Record $record): mixed => $record->get('id'), $loadedSlice->getAll());
+		sort($loadedIds);
+		self::assertSame([11, 12], $loadedIds);
+
+		$posts->tags->select('position', 'name')->separate();
+		[$first] = $posts->to(stdClass::class)->writable($session)->fetchAll();
+		self::assertSame([], $first->tags);
+		$afterSlice = $session->recordStore->query(new RecordSlice($links, ['postId'], [1]));
+		self::assertSame(RelationCoverage::Full, $afterSlice->getCoverage());
+		$afterIds = array_map(static fn (Record $record): mixed => $record->get('id'), $afterSlice->getAll());
+		sort($afterIds);
+		self::assertSame([11, 12], $afterIds);
 	}
 
 	public function testPrivateDestinationJoinLeavesPublicConditionsAndOrderOnItemStatement(): void
@@ -126,11 +160,11 @@ final class OccurrenceLoaderTest extends TestCase
 		self::assertSame('Ada', $two->firstTag->creator->name);
 		self::assertSame(1, $one->firstTag->position);
 		self::assertSame(3, $two->firstTag->position);
-		$first = $session->representations->getTracked($one->firstTag);
-		$second = $session->representations->getTracked($two->firstTag);
+		$first = $session->representations->getRepresentation($one->firstTag);
+		$second = $session->representations->getRepresentation($two->firstTag);
 		self::assertSame($first->getRootRecord(), $second->getRootRecord());
-		self::assertSame(11, $first->occurrence->get('id'));
-		self::assertSame(13, $second->occurrence->get('id'));
+		self::assertSame(11, $first->getOccurrence()->get('id'));
+		self::assertSame(13, $second->getOccurrence()->get('id'));
 
 		$two->firstTag->position = 4;
 		self::assertTrue($session->flush());
@@ -268,6 +302,7 @@ final class OccurrenceLoaderTest extends TestCase
 		}
 		$loader = match ($fault) {
 			'catalog', 'catalogPerOwner' => CatalogItems::class,
+			'missingTag' => KeyedCatalogItems::class,
 			'foreignOwner', 'unmatchedAfterStepZero', 'unmatchedPending' => UnmatchedPivotLoader::class,
 			default => OrderedTagLoader::class,
 		};
@@ -287,7 +322,9 @@ final class OccurrenceLoaderTest extends TestCase
 		$db->sql('CREATE TABLE links (id INTEGER PRIMARY KEY, post_id INTEGER, tag_id INTEGER, rank INTEGER)');
 		$db->sql("INSERT INTO authors VALUES (5, 'Ada')");
 		$db->sql('INSERT INTO posts VALUES (1, 5), (2, 5), (3, 5)');
-		$db->sql("INSERT INTO tags VALUES (10, 'PHP', 5)");
+		if ($fault !== 'missingTag') {
+			$db->sql("INSERT INTO tags VALUES (10, 'PHP', 5)");
+		}
 		$db->sql('INSERT INTO links VALUES (11, 1, 10, 1), (12, 1, 10, 2), (13, 2, 10, 3)');
 		$session = new Session($db, $registry);
 		$query = $session->query($registry->getCollection('posts'));
@@ -304,7 +341,7 @@ final class FirstTagRelation extends M2MRelation
 	}
 }
 
-final class CatalogItems extends AbstractLoader
+class CatalogItems extends AbstractLoader
 {
 	public function fetch(Load $load): ?Closure
 	{
@@ -327,6 +364,10 @@ final class CatalogItems extends AbstractLoader
 			$load->put(['id' => $id, 'postId' => $post, 'tagId' => 10, 'position' => $position]);
 		}
 	}
+}
+
+final class KeyedCatalogItems extends CatalogItems implements MatchesByKeyInterface
+{
 }
 
 final class UnmatchedPivotState

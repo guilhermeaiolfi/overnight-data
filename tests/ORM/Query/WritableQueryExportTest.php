@@ -4,16 +4,20 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Query;
 
+use Closure;
+use InvalidArgumentException;
+use LogicException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\Query\Exception\ObjectExportException;
+use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\SelectQuery;
 use OutOfBoundsException;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use stdClass;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
 
@@ -86,20 +90,20 @@ final class WritableQueryExportTest extends TestCase
 		self::assertSame('Ada', $row->name);
 		self::assertSame(2, $row->postCount);
 
-		$state = $session->representations->getTracked($row);
-		self::assertInstanceOf(TrackedRepresentation::class, $state);
+		$state = $session->representations->getRepresentation($row);
+		self::assertInstanceOf(RecordRepresentation::class, $state);
 
-		$schema = $state->schema;
+		$schema = $state->getSchema();
 		self::assertTrue($schema->getSource([])?->hasField('id') ?? false);
 		self::assertTrue($schema->getSource([])?->hasField('name') ?? false);
 		self::assertFalse($schema->hasField('postCount'));
 		self::assertFalse($state->getRootRecord()->has('postCount'));
-		self::assertTrue($state->representation->has('postCount'));
-		self::assertSame(2, $state->representation->get('postCount'));
+		self::assertTrue($state->has('postCount'));
+		self::assertSame(2, $state->get('postCount'));
 
 		self::assertTrue($state->getRootRecord()->has('id'));
 		self::assertTrue($state->getRootRecord()->has('name'));
-		self::assertArrayNotHasKey('postCount', $state->fieldBaseline);
+		self::assertArrayNotHasKey('postCount', $state->getFields());
 	}
 
 	public function testWritableFetchAllTracksAllRootObjectsWithEquivalentSchemas(): void
@@ -115,7 +119,7 @@ final class WritableQueryExportTest extends TestCase
 		$states = $this->representationStates($session, $rows[0], $rows[1]);
 
 		self::assertCount(2, $states);
-		self::assertSame(array_keys($states[0]->schema->getNodes(flatten: true, includeImplicit: true)), array_keys($states[1]->schema->getNodes(flatten: true, includeImplicit: true)));
+		self::assertSame(array_keys($states[0]->getSchema()->getNodes(flatten: true, includeImplicit: true)), array_keys($states[1]->getSchema()->getNodes(flatten: true, includeImplicit: true)));
 	}
 
 	public function testEachRootObjectGetsItsOwnRepresentationState(): void
@@ -128,11 +132,11 @@ final class WritableQueryExportTest extends TestCase
 
 		$rows = $query->to(stdClass::class)->writable($session)->fetchAll();
 
-		$first = $session->representations->getTracked($rows[0]);
-		$second = $session->representations->getTracked($rows[1]);
+		$first = $session->representations->getRepresentation($rows[0]);
+		$second = $session->representations->getRepresentation($rows[1]);
 
-		self::assertInstanceOf(TrackedRepresentation::class, $first);
-		self::assertInstanceOf(TrackedRepresentation::class, $second);
+		self::assertInstanceOf(RecordRepresentation::class, $first);
+		self::assertInstanceOf(RecordRepresentation::class, $second);
 		self::assertNotSame($first, $second);
 	}
 
@@ -147,8 +151,8 @@ final class WritableQueryExportTest extends TestCase
 		$rows = $query->to(stdClass::class)->writable($session)->fetchAll();
 
 		self::assertSame($session, $query->getWritableSession());
-		self::assertNotNull($session->representations->getTracked($rows[0]));
-		self::assertNotNull($session->representations->getTracked($rows[1]));
+		self::assertNotNull($session->representations->getRepresentation($rows[0]));
+		self::assertNotNull($session->representations->getRepresentation($rows[1]));
 	}
 
 	public function testWritableFetchOneTracksSingleObject(): void
@@ -163,7 +167,93 @@ final class WritableQueryExportTest extends TestCase
 
 		self::assertInstanceOf(stdClass::class, $row);
 		self::assertSame($session, $query->getWritableSession());
-		self::assertNotNull($session->representations->getTracked($row));
+		self::assertNotNull($session->representations->getRepresentation($row));
+	}
+
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testSessionChecksRunBeforeSqlEvenForAnEmptySelection(bool $locked): void
+	{
+		$session = $this->session();
+		$users = $this->makeRegistry()->getCollection('users');
+		$executor = $this->createMock(QueryExecutorInterface::class);
+		$executor->expects(self::never())->method('fetchOne');
+		$query = (new SelectQuery($users, $executor))->to(stdClass::class)->writable($session);
+		if ($locked) {
+			$session->recordStore->lock();
+			$this->expectException(LogicException::class);
+			$this->expectExceptionMessage('unpublished');
+		} else {
+			$session->bindCollection($this->makeRegistry()->getCollection('users'));
+			$this->expectException(InvalidArgumentException::class);
+			$this->expectExceptionMessage('different Registry');
+		}
+
+		try {
+			$query->fetchOne();
+		} finally {
+			if ($locked) {
+				$session->recordStore->unlock();
+			}
+		}
+	}
+
+	public function testIndependentFetchSurvivesFailureOfTheCallingQuery(): void
+	{
+		$users = $this->makeRegistry()->getCollection('users');
+		$session = $this->session();
+		$query = (new SelectQuery($users, new WritableExportRecordingExecutor()))->to(stdClass::class)->writable($session);
+		$executor = $this->createStub(QueryExecutorInterface::class);
+		$inner = null;
+		$executor->method('fetchOne')->willReturnCallback(static function () use ($query, &$inner): never {
+			$inner = $query->fetchOne();
+
+			throw new RuntimeException('Outer fetch failed');
+		});
+
+		try {
+			(new SelectQuery($users, $executor))->to(stdClass::class)->writable($session)->fetchOne();
+			self::fail('The calling query must fail.');
+		} catch (RuntimeException $error) {
+			self::assertSame('Outer fetch failed', $error->getMessage());
+		}
+
+		self::assertNotNull($inner);
+		$record = $session->representations->getRecord($inner);
+		self::assertNotNull($record);
+		self::assertSame($record, $session->recordStore->find($users->getKey(1)));
+	}
+
+	public function testIndependentFetchInsideFailingConstructorSurvivesOuterFailure(): void
+	{
+		$users = $this->makeRegistry()->getCollection('users');
+		$session = $this->session();
+		$innerQuery = (new SelectQuery($users, new WritableExportRecordingExecutor(fetchOneRow: ['id' => 2, 'name' => 'Grace'])))
+			->to(stdClass::class)
+			->writable($session);
+		$inner = null;
+		ConstructorFetchAndFailDto::$onConstruct = static function () use ($innerQuery, &$inner): void {
+			$inner = $innerQuery->fetchOne();
+
+			throw new RuntimeException('Constructor failed after independent read');
+		};
+
+		try {
+			(new SelectQuery($users, new WritableExportRecordingExecutor(fetchOneRow: ['id' => 1, 'name' => 'Ada'])))
+				->to(ConstructorFetchAndFailDto::class)
+				->writable($session)
+				->fetchOne();
+			self::fail('Outer constructor must fail.');
+		} catch (RuntimeException $error) {
+			self::assertSame('Constructor failed after independent read', $error->getPrevious()?->getMessage());
+		} finally {
+			ConstructorFetchAndFailDto::$onConstruct = null;
+		}
+
+		self::assertNotNull($inner);
+		self::assertNotNull($session->representations->getRecord($inner));
+		self::assertNotNull($session->recordStore->find($users->getKey(2)));
+		self::assertNull($session->recordStore->find($users->getKey(1)));
 	}
 
 	public function testWritableFetchOneReturningNullDoesNotTrack(): void
@@ -221,6 +311,7 @@ final class WritableQueryExportTest extends TestCase
 		}
 		$rep = $session->representations->getRepresentation($dto);
 		self::assertSame('old', $record->get('name'));
+		self::assertSame($record, $rep->getRootRecord());
 		self::assertTrue($rep->has('id'));
 		self::assertSame(1, $rep->get('id'));
 		self::assertFalse($rep->has('name'));
@@ -258,15 +349,15 @@ final class WritableQueryExportTest extends TestCase
 	}
 
 	/**
-	 * @return list<TrackedRepresentation>
+	 * @return list<RecordRepresentation>
 	 */
 	private function representationStates(Session $session, object ...$representations): array
 	{
 		$states = [];
 
 		foreach ($representations as $representation) {
-			$state = $session->representations->getTracked($representation);
-			self::assertInstanceOf(TrackedRepresentation::class, $state);
+			$state = $session->representations->getRepresentation($representation);
+			self::assertInstanceOf(RecordRepresentation::class, $state);
 			$states[] = $state;
 		}
 
@@ -301,5 +392,20 @@ final class WritableExportRecordingExecutor implements QueryExecutorInterface
 	public function iterate(SelectQuery $query): iterable
 	{
 		yield from $this->fetchAllRows;
+	}
+}
+
+final class ConstructorFetchAndFailDto
+{
+	/** @var ?Closure(): void */
+	public static ?Closure $onConstruct = null;
+
+	public function __construct(
+		public int $id,
+		public string $name,
+	) {
+		if (self::$onConstruct !== null) {
+			(self::$onConstruct)();
+		}
 	}
 }

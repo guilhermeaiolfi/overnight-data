@@ -16,10 +16,9 @@ use ON\Data\Definition\Relation\HasManyRelation;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Hook\PlanHook;
+use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Persistence\Session;
-use ON\Data\ORM\Planning\Attempt;
-use function ON\Data\ORM\Relation\foreignKeyFieldMap;
-use function ON\Data\ORM\Relation\planForeignKey;
+use ON\Data\ORM\Relation\Planning\ForeignKeyPlanner;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\Planning\RelationPlannerInterface;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
@@ -39,7 +38,6 @@ use function ON\Data\Query\x;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordNavigatorInterface;
-use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
@@ -198,18 +196,39 @@ final class SessionRelationMetadataTest extends TestCase
 		);
 	}
 
-	public function testAuthorizedPreloadsDoNotBecomeMembersOrChangeEmptyOwnerCoverage(): void
+	public function testTwoSelectionsKeepTheirOwnOrderOverTheSameStoredChildren(): void
+	{
+		[$db, $registry] = $this->fixture();
+		$session = new Session($db, $registry);
+		$owners = $registry->getCollection('owners');
+		$first = $session->query($owners)->select('id');
+		$first->children->select('id')->orderBy($first->children->id->asc());
+		$ascending = $first->to(stdClass::class)->writable($session)->fetchOne(10);
+		$second = $session->query($owners)->select('id');
+		$second->children->select('id')->orderBy($second->children->id->desc());
+		$descending = $second->to(stdClass::class)->writable($session)->fetchOne(10);
+
+		self::assertSame([1, 2], array_column($ascending->children, 'id'));
+		self::assertSame([2, 1], array_column($descending->children, 'id'));
+		self::assertSame(
+			$session->representations->getRecord($ascending->children[0]),
+			$session->representations->getRecord($descending->children[1]),
+		);
+	}
+
+	public function testUnmatchedLoaderRowsNeverEnterOrRefreshTheSession(): void
 	{
 		[$db, $registry] = $this->fixture(localMetadata: ['query.loader' => CatalogChildren::class]);
 		$session = new Session($db, $registry);
 		$owners = $registry->getCollection('owners');
 		$children = $registry->getCollection('children');
 		$relation = $owners->getRelation('children');
-		$preloaded = $session->load($children, ['id' => 99, 'label' => 'old']);
+		$existing = $session->load($children, ['id' => 99, 'label' => 'old']);
 		$members = $session->loadRelation($relation, [10]);
 		self::assertSame([1], array_map(static fn ($record) => $record->get('id'), $members));
 		self::assertSame([], $session->recordStore->query($owners)->getAll());
-		self::assertSame('Unrelated', $preloaded->get('label'));
+		self::assertSame($existing, $session->recordStore->getCurrent($existing));
+		self::assertNull($session->recordStore->find($children->getKey(98)));
 		self::assertCount(2, $session->recordStore->query($children)->getAll());
 
 		$query = $session->query($owners)->select('id');
@@ -217,9 +236,27 @@ final class SessionRelationMetadataTest extends TestCase
 		[$one, $empty] = $query->to(stdClass::class)->writable($session)->fetchAll();
 		self::assertSame('Present', $one->children[0]->label);
 		self::assertSame([], $empty->children);
+		self::assertSame($existing, $session->recordStore->getCurrent($existing));
+		self::assertNull($session->recordStore->find($children->getKey(98)));
 		self::assertCount(2, $session->recordStore->query($children)->getAll());
-		self::assertSame(RelationCoverage::Partial, $session->representations->getTracked($one)->relationBaselines['children']['coverage']);
-		self::assertSame(RelationCoverage::Full, $session->representations->getTracked($empty)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationCoverage::Partial, $session->representations->getRepresentation($one)->getRelation('children')->getCoverage());
+		self::assertSame(RelationCoverage::Full, $session->representations->getRepresentation($empty)->getRelation('children')->getCoverage());
+	}
+
+	public function testUnmatchedFieldsCannotReachTheSameIdentityThroughAnotherRelation(): void
+	{
+		[$db, $registry] = $this->fixture(localMetadata: ['query.loader' => CatalogChildren::class]);
+		$session = new Session($db, $registry);
+		$query = $session->query($registry->getCollection('owners'))->select('id');
+		$query->children->select('label');
+		$query->latestChild->select('id');
+		$owner = $query->to(stdClass::class)->writable($session)->fetchOne(10);
+
+		self::assertSame(2, $owner->latestChild->id);
+		$latest = $session->representations->getRecord($owner->latestChild);
+		self::assertSame(10, $latest->get('ownerId'));
+		self::assertFalse($latest->has('label'));
+		self::assertSame(['Present'], array_column($owner->children, 'label'));
 	}
 
 	#[TestWith([MetadataQueryLoader::class])]
@@ -358,7 +395,7 @@ final class SessionRelationMetadataTest extends TestCase
 		$query->children->select('id')->where($query->children->id->eq(2));
 		$owner = $query->to(stdClass::class)->writable($session)->fetchOne(10);
 		self::assertSame([], $owner->children);
-		self::assertSame(RelationCoverage::Partial, $session->representations->getTracked($owner)->relationBaselines['children']['coverage']);
+		self::assertSame(RelationCoverage::Partial, $session->representations->getRepresentation($owner)->getRelation('children')->getCoverage());
 	}
 
 	public function testNavigatorUsesServicesAndOwnerCoverageIsIndependentOfStoredSlice(): void
@@ -374,9 +411,9 @@ final class SessionRelationMetadataTest extends TestCase
 		[$first, $second] = $query->to(stdClass::class)->writable($session)->fetchAll();
 		self::assertSame(2, $first->children[0]->id);
 		self::assertSame([], $second->children);
-		self::assertSame(RelationCoverage::Full, $session->representations->getTracked($first)->relationBaselines['children']['coverage']);
-		self::assertSame(RelationCoverage::Partial, $session->representations->getTracked($second)->relationBaselines['children']['coverage']);
-		self::assertSame(RelationCoverage::Partial, $session->query($owners)->fetchRelationByKey('children', [20])['coverage']);
+		self::assertSame(RelationCoverage::Full, $session->representations->getRepresentation($first)->getRelation('children')->getCoverage());
+		self::assertSame(RelationCoverage::Partial, $session->representations->getRepresentation($second)->getRelation('children')->getCoverage());
+		self::assertSame(RelationCoverage::Partial, $session->query($owners)->fetchRelationByKey('children', [20])['binding']->getCoverage());
 		$session->load($registry->getCollection('children'), ['id' => 1, 'ownerId' => 10]);
 		$nav = $session->navigate($owners->getRelation('children'), $session->representations->getRecord($first));
 		self::assertSame([2], array_map(static fn ($row) => $row->get('id'), $nav['members']));
@@ -396,8 +433,8 @@ final class SessionRelationMetadataTest extends TestCase
 		$query->relation('children')->select('id', 'label');
 		$owner = $query->to(stdClass::class)->writable($session)->fetchOne(10);
 		self::assertInstanceOf(stdClass::class, $owner);
-		self::assertSame(RelationCoverage::Unknown, $session->representations->getTracked($owner)->relationBaselines['children']['coverage']);
-		self::assertSame(RelationCoverage::Unknown, $session->query($registry->getCollection('owners'))->fetchRelationByKey('children', [10])['coverage']);
+		self::assertSame(RelationCoverage::Unknown, $session->representations->getRepresentation($owner)->getRelation('children')->getCoverage());
+		self::assertSame(RelationCoverage::Unknown, $session->query($registry->getCollection('owners'))->fetchRelationByKey('children', [10])['binding']->getCoverage());
 		[$member] = $owner->children;
 		self::assertSame(1, $member->id);
 
@@ -741,16 +778,10 @@ readonly class MetadataRelationPlanner implements RelationPlannerInterface
 	{
 	}
 
-	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $recordStore, Attempt $attempt): void
+	public function plan(RelationInterface $relation, RelationMutation $mutation, Planning $planning): void
 	{
-		$command = planForeignKey(
-			$mutation->action,
-			foreignKeyFieldMap($relation, onOwner: false),
-			$mutation->owner,
-			$mutation->targets[0],
-			$attempt,
-			realized: $mutation->contribution($relation),
-		);
+		$fk = new ForeignKeyPlanner($relation, $planning);
+		$command = $mutation->action === 'link' ? $fk->link($mutation->owner, $mutation->targets[0]) : $fk->unlink($mutation->owner, $mutation->targets[0]);
 		$command->values->set('label', $this->label, Origin::Inferred);
 	}
 }
@@ -765,7 +796,9 @@ final class CatalogChildren implements LoaderInterface
 	{
 		$load->setRows([
 			['id' => 1, 'ownerId' => 10, 'label' => 'Present'],
+			['id' => 2, 'ownerId' => 50, 'label' => 'Unmatched fragment'],
 			['id' => 99, 'ownerId' => 50, 'label' => 'Unrelated'],
+			['id' => 98, 'ownerId' => 50, 'label' => 'Unrelated new row'],
 		]);
 
 		return null;

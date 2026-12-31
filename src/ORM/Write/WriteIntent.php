@@ -23,11 +23,12 @@ use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
-use ON\Data\ORM\Representation\TrackedRepresentation;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Sync\CreatedDto;
 use ON\Data\ORM\Sync\Synchronizer;
+use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Record\Record;
+use ON\Data\Record\ValueRef;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
@@ -70,7 +71,7 @@ final class WriteIntent
 		private readonly ConversionGateway $gateway,
 		?RepresentationSchema $schema = null,
 		?Key $initialKey = null,
-		private readonly ?TrackedRepresentation $tracked = null,
+		private readonly ?RecordRepresentation $tracked = null,
 	) {
 		$this->resolvedKey = $initialKey;
 		if ($schema !== null) {
@@ -213,9 +214,19 @@ final class WriteIntent
 		return ! $this->invalidated && $this->record !== null && $this->record->hasKey();
 	}
 
-	public function getKey(): Key
+	public function getKey(): ?Key
 	{
 		return $this->getInternalRecord()->getKey();
+	}
+
+	/** Reference a logical field before its INSERT result is known. */
+	public function ref(string $field): ValueRef
+	{
+		if (! $this->collection->hasField($field)) {
+			throw new InvalidArgumentException("Unknown field '{$this->collection->getName()}.{$field}'.");
+		}
+
+		return $this->getInternalRecord()->ref($field);
 	}
 
 	/** @internal */
@@ -301,7 +312,7 @@ final class WriteIntent
 			);
 		}
 
-		return $this->record;
+		return $this->session->recordStore->getCurrent($this->record);
 	}
 
 	/**
@@ -482,10 +493,11 @@ final class WriteIntent
 	}
 
 	/** @internal */
-	public function markCommitted(): void
+	public function markCommitted(?Record $result = null): void
 	{
 		$this->inFlight = false;
 		$this->committed = true;
+		$this->record = $result ?? $this->record;
 	}
 
 	private function invalidate(): void
@@ -658,7 +670,7 @@ final class WriteIntent
 		}
 		$pk = [];
 		foreach ($def->getPrimaryKey() as $col) {
-			if (! array_key_exists($col, $values) || $values[$col] === null) {
+			if (! isset($values[$col]) || $values[$col] instanceof ValueRef) {
 				return null;
 			}
 			$pk[] = $values[$col];

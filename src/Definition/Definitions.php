@@ -20,6 +20,7 @@ use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Definition\Internal\MetadataPath;
 use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Definition\Relation\BuildableRelationInterface;
+use ON\Data\Definition\Relation\ForeignKeySpec;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Data\Support\SimpleServiceResolver;
 use ReflectionClass;
@@ -419,8 +420,9 @@ class Definitions implements CollectionLookupInterface
 		$compiler->afterGenerate($working);
 		$working->validateBuiltDefinitions($context);
 
+		$collections = $working->getCollections();
 		$runtimeCollections = [];
-		foreach ($working->getCollections() as $name => $collection) {
+		foreach ($collections as $name => $collection) {
 			$runtimeCollections[$name] = $collection->exportDefinition();
 		}
 
@@ -438,6 +440,7 @@ class Definitions implements CollectionLookupInterface
 			$payload[$key] = $value;
 		}
 
+		$payload['foreignKeys'] = ForeignKeySpec::index($collections);
 		$registryClass = $working->defaultRegistryClass();
 		$registry = $registryClass::fromArray($payload);
 		$working->afterBuild($registry);

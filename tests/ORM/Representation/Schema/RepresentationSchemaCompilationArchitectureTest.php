@@ -89,7 +89,7 @@ final class RepresentationSchemaCompilationArchitectureTest extends TestCase
 		$dto = $this->representation(['id' => 10, 'name' => 'Ada']);
 		$session->adopt($dto, $schema);
 
-		self::assertSame($schema, $session->representations->getTracked($dto)?->schema);
+		self::assertSame($schema, $session->representations->getRepresentation($dto)?->getSchema());
 		self::assertSame(['id', 'name'], array_keys($schema->getNodes(flatten: true, includeImplicit: true)));
 	}
 

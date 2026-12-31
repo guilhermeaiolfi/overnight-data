@@ -24,14 +24,14 @@ final class HookRegistry implements HooksInterface
 	private array $deletes = [];
 
 	private ?self $base = null;
-	/** @var ?Closure(string, self): array<class-string, true> */
+	/** @var ?Closure(string, CollectionHooks): void */
 	private ?Closure $install = null;
-	/** @var array<string, array<class-string, true>> */
+	/** @var array<string, true> */
 	private array $installed = [];
 
 	/**
 	 * @internal
-	 * @param Closure(string, self): array<class-string, true> $install
+	 * @param Closure(string, CollectionHooks): void $install
 	 */
 	public function forAttempt(Closure $install): self
 	{
@@ -42,24 +42,13 @@ final class HookRegistry implements HooksInterface
 		return $hooks;
 	}
 
-	/**
-	 * @internal
-	 * @return array<class-string, true>
-	 */
-	public function installFor(string $name): array
+	/** @internal Install collection hooks once per attempt, including scheduled rounds. */
+	public function installFor(string $name): void
 	{
 		if ($this->install !== null && ! isset($this->installed[$name])) {
-			$this->installed[$name] = [];
-			$this->installed[$name] = ($this->install)($name, $this);
+			$this->installed[$name] = true;
+			($this->install)($name, $this->forCollection($name));
 		}
-
-		return $this->installed[$name] ?? [];
-	}
-
-	/** @internal Counts hooks installed into this attempt for the given collection. */
-	public function collectionHandlerCount(string $name): int
-	{
-		return count($this->deletes[$name] ?? []) + array_sum(array_map(count(...), $this->collectionHandlers[$name] ?? []));
 	}
 
 	public function on(HookPointInterface $point, Closure $handler): static

@@ -14,15 +14,10 @@ use function array_replace;
 use function in_array;
 use InvalidArgumentException;
 use LogicException;
-use ON\Data\Database\WriteReadback;
+use ON\Data\Database\StorageValues;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Key;
-use ON\Data\Mapper\Field\BigIntFieldType;
-use ON\Data\Mapper\Field\IntFieldType;
-use ON\Data\Mapper\StorageType;
-use ON\Data\Mapper\StorageTypeKind;
-use ON\Data\ORM\Behavior\FieldGenerators;
 use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\BeforeExecution;
 use ON\Data\ORM\Hook\CommandHook;
@@ -37,6 +32,8 @@ use ON\Data\ORM\Write\FieldRef;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
+use ON\Data\Record\RecordStore;
 use ON\Data\Record\ValueRef;
 use ON\Database\Database;
 use ON\Database\Exception\ReadbackConditionException;
@@ -52,36 +49,59 @@ use ON\Database\Query\Expression\ValueExpressionInterface;
 use ON\Database\Query\ExprRewriter;
 use ON\Database\Query\Write\PersistenceCommand;
 use ON\Database\Query\Write\WriteIdentity;
+use ON\Database\Query\Write\WriteReadback;
 use ON\Database\Schema\SchemaNaming;
 use RuntimeException;
 use function sprintf;
-use function strtolower;
 
 /** @internal Resolves and executes a physical write and records its provisional outcome. */
 final class CommandExecutor
 {
+	private readonly BulkReadback $bulk;
+
 	public function __construct(
 		private readonly Database $database,
 		private readonly Attempt $attempt,
-		private readonly RecordPublication $publication,
+		private readonly RecordStore $store,
 		private readonly ?SessionAccess $access,
 		private readonly StorageValues $storage,
 	) {
+		$this->bulk = new BulkReadback($database, $attempt, $storage, $store);
+	}
+
+	/** A preceding write may have moved or removed a link that was loaded during planning. */
+	public function isSatisfied(Command $command): bool
+	{
+		$fields = $command->getEndpoints();
+		if ($fields === [] || $this->attempt->getReferencedFields($command) !== []) {
+			return false;
+		}
+
+		$values = $this->resolveValues(array_intersect_key($command->values->getAll(), array_flip($fields)));
+		$this->assertAgreements($command->getCollection(), $values, $command->getAgreements());
+
+		$link = $this->store->query(RecordSlice::fromMap($command->getCollection(), $values))->getOne();
+		if ($link === null || ! $this->store->isConfirmed($link)) {
+			return false;
+		}
+		$this->access?->authorizeRecovery(new Record($link->collection, $link->getKey(), $values));
+
+		return true;
 	}
 
 	public function execute(
 		Command $cmd,
 		?HookRegistry $hooks,
-		?FieldGenerators $generators,
 	): Outcome {
 		$col = $cmd->getCollection();
 		$record = $cmd->getRecord();
+		$record = $record === null ? null : $this->attempt->getResult($record);
 		$authorizedFields = [];
 		$scope = null;
 		$creation = $this->attempt->nestedCreationFor($cmd);
 		if ($this->access !== null && $creation === null) {
 			$authorizedFields = $this->resolveValues($cmd->getAuthorizedValues());
-			$identity = $record !== null ? $this->publication->getResolvedIdentity($record) : null;
+			$identity = $record?->getKey()?->getValues();
 			$scope = $this->access->forCommand($cmd, $authorizedFields, $identity);
 		}
 
@@ -93,7 +113,7 @@ final class CommandExecutor
 		if ($cmd->kind !== ChangeOperation::Create) {
 			$conditions = new ConditionList();
 			if ($record !== null) {
-				$identityKey = $this->publication->resolveKey($record);
+				$identityKey = $record->getKey() ?? throw new RuntimeException("Record '{$col->getName()}' lacks primary key.");
 				if ($cmd->kind === ChangeOperation::Update
 					&& ($cmd->logicalOperation === ChangeOperation::Update || ($scope !== null && $scope->activeForRoot($col) !== []))
 				) {
@@ -124,15 +144,14 @@ final class CommandExecutor
 		}
 
 		return match ($cmd->kind) {
-			ChangeOperation::Create => $this->execCreate($cmd, $generators, $scope, $creation, $before ?? []),
-			ChangeOperation::Update => $this->execUpdate($cmd, $generators, $conditions, $guarded, $postScope, $keyedIdentity, $guarded ? $postConditions : null, $verifyMatch),
+			ChangeOperation::Create => $this->execCreate($cmd, $scope, $creation, $before ?? []),
+			ChangeOperation::Update => $this->execUpdate($cmd, $conditions, $guarded, $postScope, $keyedIdentity, $guarded ? $postConditions : null, $verifyMatch),
 			ChangeOperation::Delete => $this->execDelete($cmd, $conditions, $hooks?->deleteHooksFor($col->getName()) ?? [], $verifyMatch),
 		};
 	}
 
 	private function execCreate(
 		Command $cmd,
-		?FieldGenerators $generators,
 		?ScopeContext $scope,
 		?NestedCreation $creation,
 		array $before,
@@ -144,7 +163,6 @@ final class CommandExecutor
 			BeforeExecution::dispatch($before, $cmd, $this->attempt);
 		}
 		$resolved = $this->resolveValues($cmd->values->getAll());
-		$resolved = $generators?->finish($cmd, $this->attempt, $resolved, $this->publication->getWorkingValues()) ?? $resolved;
 		$this->assertAgreements($col, $resolved, $cmd->getAgreements());
 		$access = $this->access;
 		$nested = null;
@@ -167,71 +185,61 @@ final class CommandExecutor
 
 		$pkCols = $col->hasPrimaryKey() ? $col->getPrimaryKey() : [];
 		$singlePk = \count($pkCols) === 1 ? $pkCols[0] : null;
-		$missingPk = $singlePk !== null && ! isset($resolved[$singlePk]) ? $singlePk : null;
+		$generatesKey = $singlePk !== null && ! isset($resolved[$singlePk]);
 
 		$returning = $cmd->returning->getAll();
 		$expected = [];
-		foreach ($generators?->databaseFields() ?? [] as $column) {
+		foreach ($col->getFields()->getDatabaseGeneratedNames(When::INSERT) as $column) {
 			if (! isset($resolved[$column])) {
 				unset($resolved[$column]);
 				$expected[] = $column;
 			}
 		}
-		$autoIncrement = false;
-		$sequence = null;
-		if ($missingPk !== null) {
-			if (! in_array($missingPk, $expected, true)) {
-				$expected[] = $missingPk;
+		// A composite key may contain a database default without a configured generator.
+		foreach ($pkCols as $field) {
+			if (! isset($resolved[$field]) && ! in_array($field, $expected, true)) {
+				$expected[] = $field;
 			}
-			$field = $col->getPrimaryKeyFields()[0];
-			$generated = $field->isGeneratedWhen(When::INSERT);
-			$sequence = $generated ? $field->getGeneratorSequence() : null;
-			$storageType = $field->getDataType();
-			$integerIdentity = $storageType instanceof StorageType
-				? in_array($storageType->kind, [StorageTypeKind::INT, StorageTypeKind::BIGINT], true)
-				: in_array(strtolower($storageType ?? $field->getType()), [...IntFieldType::getNames(), ...BigIntFieldType::getNames()], true);
-			// A database generator can also describe a default or a trigger-generated value.
-			$autoIncrement = $field->isAutoIncrement() && $generated && ! $field->hasDefault() && $integerIdentity;
 		}
-		$returning = in_array('*', $returning, true) ? ['*'] : array_values(array_unique([...$returning, ...$expected]));
-		$returning = $this->storage->columns($col, $returning);
-		$expected = $this->storage->columns($col, $expected);
-		$missingPk = $missingPk === null ? null : StorageValues::column($col, $missingPk);
+		$endpoints = $cmd->getEndpoints();
 		$storedValues = $this->storage->encode($col, $resolved);
-		$dbCmd = $resolved === [] && ! $cmd->ignoresIfExists()
-			? PersistenceCommand::insertDefaults($table, returning: $returning, generatedIdColumn: $missingPk)
-			: PersistenceCommand::insert(
-				table: $table,
-				values: $storedValues,
-				returning: $returning,
-				conflictColumns: $cmd->ignoresIfExists() ? [] : null,
-				generatedIdColumn: $missingPk,
-			);
-
-		$writeResult = $this->database->executeInsert($dbCmd, $col->getUniqueKeyColumns(), $autoIncrement, $sequence);
-		$affected = $writeResult->affectedRows;
-
-		$fetched = null;
-		$returnedRow = $writeResult->firstRow() ?? [];
-		if ($missingPk !== null && ! isset($returnedRow[$missingPk])) {
-			if ($affected > 0 && $writeResult->generatedId !== null) {
-				$returnedRow[$missingPk] = $writeResult->generatedId;
-			} elseif ($affected === 0) {
-				// An ignored INSERT returns no row. Recover the existing identity through a declared key.
-				$fetched = $this->publication->findExistingByUniqueKey($col, array_replace($storedValues, $returnedRow));
-				$returnedRow = array_replace($returnedRow, $fetched ?? []);
+		$match = $col->getFields()->getColumnNames($endpoints);
+		$exact = [];
+		if ($endpoints !== []) {
+			$required = [...$pkCols, ...$this->attempt->getReferencedFields($cmd), ...array_column($cmd->getAgreements(), 0)];
+			$returning = $cmd->returning->has('*') ? $col->getVisibleFields() : $returning;
+			// An exact integral pair needs only existence. Read non-integral endpoints
+			// back to preserve stored spellings under database equality and custom codecs.
+			foreach ($endpoints as $index => $field) {
+				if (is_int($resolved[$field]) && $storedValues[$match[$index]] === $resolved[$field]) {
+					$exact[$field] = $resolved[$field];
+				}
 			}
+			$returning = [...array_diff($endpoints, array_keys($exact)), ...$returning, ...array_diff($required, $endpoints)];
 		}
+		$returning = in_array('*', $returning, true) ? ['*'] : $col->getFields()->getColumnNames(array_values(array_unique([...$returning, ...$expected])));
+		$expected = $col->getFields()->getColumnNames($expected);
+		$dbCmd = $storedValues === []
+			? PersistenceCommand::insertDefaults($table, $returning)
+			: PersistenceCommand::insert($table, $storedValues, $returning);
+		$writeResult = $match === []
+			? $this->database->insert($dbCmd)
+			: $this->database->insertOrMatch($dbCmd, $match);
+		$affected = $writeResult->affectedRows;
+		$matched = $match !== [] && $affected === 0 && $writeResult->matchedRows === 1;
+		$returnedRow = $writeResult->firstRow() ?? [];
 
 		if ($affected > 0 && array_diff($expected, array_keys($returnedRow)) !== []) {
 			throw new RuntimeException("Database-generated INSERT on '{$col->getName()}' requires RETURNING or a stable unique key.");
 		}
 
 		if ($scope !== null) {
-			$access?->verifyRows($col, $scope, [array_replace($storedValues, $returnedRow)]);
+			$confirmed = $matched ? array_intersect_key($storedValues, array_flip($match)) : $storedValues;
+			$access?->verifyRows($col, $scope, [$returnedRow + $confirmed]);
 		}
 
-		$resolved = array_replace($resolved, $this->storage->decode($col, $returnedRow));
+		$row = $this->storage->decode($col, $returnedRow);
+		$resolved = $matched ? $row + $exact : array_replace($resolved, $row);
 		if ($nested !== null && $access !== null) {
 			$identity = array_intersect_key($resolved, array_fill_keys($pkCols, true));
 			if ($affected !== 1 || $pkCols === [] || count($identity) !== count($pkCols) || in_array(null, $identity, true)) {
@@ -247,7 +255,7 @@ final class CommandExecutor
 			}
 		}
 		$generatedKey = null;
-		if ($missingPk !== null && $affected > 0) {
+		if ($generatesKey && $affected > 0) {
 			$pkVal = $resolved[$singlePk] ?? null;
 			if (! is_scalar($pkVal)) {
 				throw new RuntimeException("Database-generated INSERT on '{$col->getName()}' did not produce a valid primary key.");
@@ -255,19 +263,28 @@ final class CommandExecutor
 			$generatedKey = $col->getKey($pkVal);
 		}
 
-		if ($fetched !== null && $cmd->ignoresIfExists()) {
-			$this->publication->stageExisting($record, $resolved);
-		} else {
-			$this->publication->stageInsert($record, $resolved);
-		}
-
 		$outcome = new Outcome(
 			$cmd,
 			affectedRows: $affected,
-			matchedRows: $cmd->ignoresIfExists() ? 1 : $affected,
+			matchedRows: $writeResult->matchedRows ?? $affected,
 			generatedKey: $generatedKey,
 			rows: [$resolved],
 		);
+		if ($outcome->insertResult !== null) {
+			if ($col->hasPrimaryKey() && $outcome->getKey() === null) {
+				throw new RuntimeException("INSERT on '{$col->getName()}' did not produce a complete primary key.");
+			}
+			if ($outcome->wasRecovered()) {
+				$access?->authorizeRecovery($outcome->insertResult);
+				$this->assertAgreements($col, $resolved, $cmd->getAgreements());
+			}
+			$insert = $outcome->insertResult;
+			$existing = $outcome->wasInserted() ? $this->store->findUnique($col, $resolved) : null;
+			if ($existing !== null && ($endpoints === [] || $this->store->isConfirmed($existing))) {
+				throw new RuntimeException("Identity collision on '{$col->getName()}': inserted key already exists in RecordStore for another Record.");
+			}
+			$this->attempt->ingest($insert, $resolved);
+		}
 		$this->attempt->recordOutcome($outcome);
 
 		return $outcome;
@@ -276,7 +293,6 @@ final class CommandExecutor
 	/** @param ?array<string, mixed> $updateIdentity */
 	private function execUpdate(
 		Command $cmd,
-		?FieldGenerators $generators,
 		ConditionList $dbConditions,
 		bool $guarded,
 		?ScopeContext $scope = null,
@@ -286,11 +302,10 @@ final class CommandExecutor
 	): Outcome {
 		$col = $cmd->getCollection();
 		$resolvedValues = $this->resolveValues($cmd->values->getAll());
-		$resolvedValues = $generators?->finish($cmd, $this->attempt, $resolvedValues, $this->publication->getWorkingValues()) ?? $resolvedValues;
 		$this->assertAgreements($col, $resolvedValues, $cmd->getAgreements());
 
 		$record = $cmd->getRecord();
-		$identity = $updateIdentity ?? $record?->getKey()?->getValues() ?? [];
+		$identity = $updateIdentity ?? ($record === null ? [] : $this->attempt->getResult($record)->getKey()?->getValues() ?? []);
 		foreach ($identity as $pkCol => $pkVal) {
 			if (array_key_exists($pkCol, $resolvedValues) && $resolvedValues[$pkCol] !== $pkVal) {
 				throw new LogicException(sprintf(
@@ -300,7 +315,7 @@ final class CommandExecutor
 				));
 			}
 		}
-		$generated = $generators?->databaseFields() ?? [];
+		$generated = $col->getFields()->getDatabaseGeneratedNames(When::UPDATE);
 		if ($generated !== []) {
 			$resolvedValues = array_diff_key($resolvedValues, array_flip($generated), $identity);
 			if ($resolvedValues === []) {
@@ -315,17 +330,17 @@ final class CommandExecutor
 		if ($guarded) {
 			$returning = array_values(array_unique([...$returning, ...$col->getPrimaryKey()]));
 		}
-		$candidates = $record === null ? $this->publication->getBulkCandidates($col, $dbConditions) : [];
-		$readback = WriteReadback::forBulkUpdate($this->database);
-		$lockAllMatches = $readback === WriteReadback::Locked && ($returning !== [] || $generated !== []);
-		$readbackKey = $returning !== [] || $generated !== [] ? $this->publication->getStableUpdateKey($col, $updatedFields) : [];
+		$candidates = $record === null ? $this->bulk->getCandidates($col, $dbConditions) : [];
+		$readback = $this->database->dialect()->getWriteReadback();
+		$readbackKey = $returning !== [] || $generated !== [] ? $this->bulk->getStableUpdateKey($col, $updatedFields) : [];
+		$lockAllMatches = $readback === WriteReadback::Locked && $readbackKey !== [];
 		if ($generated !== []) {
 			$returning = array_values(array_unique([...$returning, ...$generated, ...$readbackKey]));
 		}
 
 		$unidentifiable = [];
 		if (! $lockAllMatches && $candidates !== []) {
-			[$candidates, $unidentifiable] = $this->publication->matchTrackedForBulkUpdate($col, $candidates, $dbConditions, $readback);
+			[$candidates, $unidentifiable] = $this->bulk->matchTracked($col, $candidates, $dbConditions, $readback);
 		}
 
 		$readbackFields = $returning;
@@ -338,16 +353,16 @@ final class CommandExecutor
 			values: $this->storage->encode($col, $resolvedValues),
 			conditions: $dbConditions,
 			all: $cmd->allowsAll(),
-			returning: $this->storage->columns($col, $readbackFields),
+			returning: in_array('*', $readbackFields, true) ? ['*'] : $col->getFields()->getColumnNames($readbackFields),
 		);
 
 		$request = $dbCmd;
 		if ($readbackKey !== []) {
-			$request = $dbCmd->withIdentity(new WriteIdentity($this->storage->columns($col, $readbackKey)));
+			$request = $dbCmd->withIdentity(new WriteIdentity($col->getFields()->getColumnNames($readbackKey)));
 		}
 		if ($guarded && $lockAllMatches) {
 			// Evaluate the result scope after writing. The original selection may no longer match.
-			$request = $dbCmd->readBackBy(...$this->storage->columns($col, $readbackKey))->requiring(function () use ($col, $scope): ConditionList {
+			$request = $dbCmd->readBackBy(...$col->getFields()->getColumnNames($readbackKey))->requiring(function () use ($col, $scope): ConditionList {
 				$conditions = new ConditionList();
 				$this->access->guard($col, $scope, $conditions);
 
@@ -400,7 +415,7 @@ final class CommandExecutor
 		}
 
 		if ($readbackKey !== [] && $record === null) {
-			$this->publication->stageBulkReadback(
+			$this->bulk->applyRows(
 				$cmd,
 				$unidentifiable === [] ? $candidates : [...$candidates, ...$unidentifiable],
 				$readbackKey,
@@ -410,22 +425,24 @@ final class CommandExecutor
 			);
 		} elseif ($cmd->logicalOperation === ChangeOperation::Delete) {
 			if ($record !== null) {
-				$this->publication->stageDelete($cmd, $dbConditions);
+				$this->store->remove($this->attempt->getResult($record), rememberDeletion: true);
 			} else {
-				$this->publication->stageBulkRemoval($candidates, $unidentifiable);
+				$this->bulk->remove($candidates, $unidentifiable);
 			}
 		} elseif ($record !== null) {
-			$this->publication->stageUpdate($record, array_replace($resolvedValues, $returnedRows[0] ?? []));
+			$this->attempt->ingest($record, array_replace($resolvedValues, $returnedRows[0] ?? []));
 		} else {
-			$this->publication->stageBulkUpdate(
+			$this->bulk->refresh(
 				$col,
 				$updatedFields,
 				$candidates,
 				$unidentifiable,
-				$guarded ? $col->getPrimaryKey() : [],
-				$returnedRows,
 				$readback,
 			);
+		}
+
+		if ($outcome->applied()) {
+			$this->bulk->refreshCascades($col, $updatedFields);
 		}
 
 		return $outcome;
@@ -457,13 +474,14 @@ final class CommandExecutor
 		};
 		$columns = $allColumns
 			? ['*']
-			: array_values(array_unique([...$outcomeColumns, ...$keyColumns, ...array_keys($values), ...$generated]));
+			: $col->getFields()->getColumnNames(array_values(array_unique([...$outcomeColumns, ...$keyColumns, ...array_keys($values), ...$generated])));
+		$assignments = array_diff_key($values, $identity);
 		$dbCmd = PersistenceCommand::update(
 			table: $col->getTable(),
-			values: $this->storage->encode($col, array_diff_key($values, $identity)),
+			values: $this->storage->encode($col, $assignments),
 			conditions: $conditions,
 			all: $cmd->allowsAll(),
-			returning: $this->storage->columns($col, $columns),
+			returning: $columns,
 		);
 		$result = $this->database->executeUpdateByKey($dbCmd, $this->storage->encode($col, $identity), $postConditions);
 		if ($result->matchedRows === 0 && $verifyMatch) {
@@ -489,10 +507,11 @@ final class CommandExecutor
 		$this->attempt->recordOutcome($outcome);
 		if ($row !== null) {
 			if ($cmd->logicalOperation === ChangeOperation::Delete) {
-				$this->publication->stageDelete($cmd, $conditions);
+				$this->store->remove($this->attempt->getResult($record), rememberDeletion: true);
 			} else {
-				$this->publication->stageUpdate($record, $finalValues);
+				$this->attempt->ingest($record, $finalValues);
 			}
+			$this->bulk->refreshCascades($col, [...array_keys($assignments), ...$generated]);
 		}
 
 		return $outcome;
@@ -505,15 +524,11 @@ final class CommandExecutor
 		$requested = $cmd->returning->getAll();
 		$columns = $requested;
 		$views = [];
-		$tracked = [];
 		if ($hooks !== [] || $this->access?->requiresDeleteKeys($cmd)) {
 			if (! $col->hasPrimaryKey()) {
 				throw new LogicException('Affected records require a primary key.');
 			}
 			$columns = [...$columns, ...$col->getPrimaryKey()];
-			if ($cmd->getRecord() === null) {
-				$tracked = $this->publication->getBulkCandidates($col, $dbConditions);
-			}
 		}
 		foreach ($hooks as $hook) {
 			$fields = array_values(array_unique([...$col->getPrimaryKey(), ...$hook->getFields()]));
@@ -531,7 +546,7 @@ final class CommandExecutor
 			table: $col->getTable(),
 			conditions: $dbConditions,
 			all: $cmd->allowsAll(),
-			returning: in_array('*', $columns, true) ? ['*'] : $this->storage->columns($col, array_values(array_unique($columns))),
+			returning: in_array('*', $columns, true) ? ['*'] : $col->getFields()->getColumnNames(array_values(array_unique($columns))),
 		);
 		if ($columns !== [] && $col->hasPrimaryKey()) {
 			$dbCmd = $dbCmd->withIdentity(new WriteIdentity($col->getPrimaryKeyColumns()));
@@ -546,7 +561,7 @@ final class CommandExecutor
 		if ($columns !== [] && count($rows) !== $affected) {
 			throw new LogicException('DELETE did not return every affected row.');
 		}
-		$this->access?->authorizeDeletedKeys($cmd, $rows);
+		$this->access?->authorizeDeletedKeys($cmd, $rows, $this->attempt);
 		$project = static function (array $fields) use ($cmd, $affected, $rows): Outcome {
 			$mask = array_fill_keys($fields, true);
 			$visible = isset($mask['*']) ? $rows : ($fields === [] ? [] : array_map(
@@ -559,7 +574,11 @@ final class CommandExecutor
 		$outcome = $project($requested);
 		$this->attempt->recordOutcome($outcome);
 		if ($affected > 0) {
-			$this->publication->stageDelete($cmd, $dbConditions, $tracked, $rows);
+			if (($target = $cmd->getRecord()) !== null) {
+				$this->store->remove($this->attempt->getResult($target), rememberDeletion: true);
+			} else {
+				$this->bulk->delete($cmd, $dbConditions, $rows);
+			}
 		}
 		foreach ($views as [$handler, $fields]) {
 			AfterExecution::dispatch([$handler], $project($fields), $this->attempt);
@@ -583,9 +602,9 @@ final class CommandExecutor
 				$ref = $expr->value;
 				$collection = $ref->record->collection;
 				$column = $ref->getFieldName();
-				$value = $this->publication->readReference($ref);
+				$value = $this->attempt->readReference($ref);
 
-				return new LiteralExpr($this->storage->encodeValue($collection, $column, $value));
+				return new LiteralExpr($this->storage->encodeValue($collection->getFields()->get($column), $value));
 			}
 			if ($rawTable !== $qualifier && $expr instanceof ColumnExpr && $expr->qualifier === $rawTable) {
 				return new ColumnExpr($expr->name, $qualifier);
@@ -594,7 +613,7 @@ final class CommandExecutor
 			return $expr;
 		});
 		foreach ($command->getConditions()->getItems() as $item) {
-			if ($command->getRealizedItems() !== [] && $item->hasAnyTag(ConditionTag::CORRELATION, 'relation.guard', 'relation.replace_except')) {
+			if ($item->hasAnyTag(ConditionTag::CORRELATION, 'relation.guard', 'relation.replace_except')) {
 				$condition = $this->encodeRelationCondition($collection, $item->getCondition());
 				$item = new ConditionItem($condition, $item->getTagSet(), $item->getMeta());
 			}
@@ -621,7 +640,7 @@ final class CommandExecutor
 			return new ComparisonCondition(
 				$condition->left,
 				$condition->operator,
-				new LiteralExpr($this->storage->encodeValue($collection, $column, $value)),
+				new LiteralExpr($this->storage->encodeValue($collection->getFields()->get($column), $value)),
 			);
 		}
 
@@ -660,6 +679,6 @@ final class CommandExecutor
 
 	private function resolveValue(mixed $value): mixed
 	{
-		return $value instanceof ValueRef ? $this->publication->readReference($value) : $value;
+		return $value instanceof ValueRef ? $this->attempt->readReference($value) : $value;
 	}
 }

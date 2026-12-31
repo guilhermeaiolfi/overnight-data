@@ -32,7 +32,7 @@ final class RelationMetadataResolver
 		RelationInterface $relation,
 		?ServiceResolverInterface $services = null,
 	): ?RelationPlannerInterface {
-		$class = self::plannerClass($relation, relationOwnerCollection($relation));
+		$class = self::plannerClass($relation, $relation->getRelationPath()->getSource());
 
 		if ($class === null) {
 			return null;
@@ -42,7 +42,7 @@ final class RelationMetadataResolver
 			throw new RuntimeException(sprintf(
 				"Resolved service '%s' for relation '%s.%s' must implement %s.",
 				$class,
-				relationOwnerCollection($relation)->getName(),
+				$relation->getRelationPath()->getSource()->getName(),
 				$relation->getName(),
 				RelationPlannerInterface::class,
 			));

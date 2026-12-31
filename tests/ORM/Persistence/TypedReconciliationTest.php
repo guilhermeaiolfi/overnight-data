@@ -55,7 +55,7 @@ final class TypedReconciliationTest extends TestCase
 
 		self::assertTrue($session->flush());
 		self::assertSame('3', $dto->label);
-		self::assertSame(['manager' => '3'], $session->representations->getTracked($dto)?->fieldBaseline);
+		self::assertSame(['manager' => '3'], $session->representations->getRepresentation($dto)?->getValues());
 		self::assertSame(99, $dto->privateManager());
 		self::assertSame(['manager_id' => 3], $database->fetchOne('SELECT manager_id FROM people'));
 
@@ -315,13 +315,15 @@ final class TypedReconciliationTest extends TestCase
 
 		self::assertSame([], $first->articles);
 		self::assertFalse(property_exists($first, 'posts'));
-		self::assertSame([], $session->representations->getTracked($first)?->relationBaselines['posts']['members']);
+		self::assertSame([], $session->representations->getRepresentation($first)?->getRelation('posts')->getMembers());
 		self::assertTrue($session->representations->getRepresentation($first)->has('posts'));
 		self::assertSame([], $session->representations->getRepresentation($first)->get('posts'));
 
+		self::assertSame(1, $movedPost->get('user_id'));
+		$movedPost = $session->recordStore->getCurrent($movedPost);
 		self::assertSame([$movedPost], $second->articles);
 		self::assertFalse(property_exists($second, 'posts'));
-		self::assertSame([$movedPost], $session->representations->getTracked($second)?->relationBaselines['posts']['members']);
+		self::assertSame([$movedPost], $session->representations->getRepresentation($second)?->getRelation('posts')->getMembers());
 		self::assertTrue($session->representations->getRepresentation($second)->has('posts'));
 		self::assertSame([$movedPost], $session->representations->getRepresentation($second)->get('posts'));
 
@@ -396,7 +398,7 @@ final class TypedReconciliationTest extends TestCase
 		}
 		self::assertNull($nullableOwner->details);
 		self::assertFalse(property_exists($nullableOwner, 'profile'));
-		self::assertSame([], $session->representations->getTracked($nullableOwner)?->relationBaselines['profile']['members']);
+		self::assertSame([], $session->representations->getRepresentation($nullableOwner)?->getRelation('profile')->getMembers());
 
 		self::assertSame($profile, $nonNullableOwner->details);
 		self::assertFalse(property_exists($nonNullableOwner, 'profile'));
@@ -437,7 +439,7 @@ final class TypedReconciliationTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertTrue($session->getLastReconciliation()->isComplete());
 		self::assertSame([$eligibleChild], $user->articles);
-		self::assertSame([$session->representations->getRecord($eligibleChild)], $session->representations->getTracked($user)?->relationBaselines['posts']['members']);
+		self::assertSame([$session->representations->getRecord($eligibleChild)], $session->representations->getRepresentation($user)?->getRelation('posts')->getMembers());
 	}
 
 	/** @return array{Database, Session, CollectionInterface, CollectionInterface, CollectionInterface} */

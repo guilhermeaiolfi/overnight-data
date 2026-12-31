@@ -8,8 +8,7 @@ use ON\Data\ORM\Write\ChangeSet;
 
 final class AfterExecution
 {
-	use HookScope;
-	use ProvisionalValues;
+	use TransactionReads;
 
 	public function schedule(ChangeSet $change): void
 	{

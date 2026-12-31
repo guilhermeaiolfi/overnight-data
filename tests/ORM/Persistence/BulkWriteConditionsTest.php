@@ -107,7 +107,7 @@ final class BulkWriteConditionsTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame(['Draft', 'PUBLISHED', 'PUBLISHED'], $pdo->query('SELECT title FROM app_posts ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
 		self::assertSame('Draft', $ignored->getFields()['title']);
-		self::assertSame('PUBLISHED', $normalized->getFields()['title']);
+		self::assertSame('PUBLISHED', $session->recordStore->getCurrent($normalized)->getFields()['title']);
 		self::assertSame(2, $session->recordStore->query($posts)->count());
 	}
 
@@ -137,10 +137,10 @@ final class BulkWriteConditionsTest extends TestCase
 
 		self::assertTrue($session->flush());
 		self::assertSame('Draft', $ignored->getFields()['title']);
-		self::assertSame('PUBLISHED', $updated->getFields()['title']);
+		self::assertSame('PUBLISHED', $session->recordStore->getCurrent($updated)->getFields()['title']);
 		self::assertSame(1, $session->recordStore->query($posts)->count());
 		if ($generated) {
-			self::assertSame('generated', $updated->getFields()['tag']);
+			self::assertSame('generated', $session->recordStore->getCurrent($updated)->getFields()['tag']);
 		}
 		self::assertCount(4, $pdo->statements);
 		self::assertSame(['Private', 'PUBLISHED'], $pdo->query('SELECT title FROM app_posts ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));

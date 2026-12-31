@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Relation\Planning;
 
-use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Record\Record;
@@ -24,14 +23,6 @@ final readonly class RelationMutation
 		public array $payload = [],
 		public RelationLink|RelationReplace|null $source = null,
 	) {
-	}
-
-	/** A standalone planner may receive a mutation without a session ChangeSet. */
-	public function contribution(RelationInterface $relation): RelationLink|RelationReplace
-	{
-		return $this->source ?? ($this->action === 'replace'
-			? new RelationReplace($relation->getName(), $this->targets)
-			: new RelationLink($relation->getName(), $this->action, $this->targets[0]));
 	}
 
 	/** @param array<string, mixed> $payload */

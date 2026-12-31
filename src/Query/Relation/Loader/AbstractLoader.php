@@ -19,7 +19,6 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
 use function ON\Data\Query\x;
-use ON\Data\Record\RelationCoverage;
 
 abstract class AbstractLoader implements SqlLoaderInterface
 {
@@ -337,14 +336,6 @@ abstract class AbstractLoader implements SqlLoaderInterface
 			);
 			yield ($statement ?? $query)->fetchAll();
 		}
-	}
-
-	protected function resolveSliceCoverage(Load $branch): RelationCoverage
-	{
-		$relation = $branch->getSelection();
-
-		// A definition filter also narrows the underlying record slice.
-		return ! $this instanceof MatchesByKeyInterface || $relation->getDefinition()->getWhere() !== [] ? RelationCoverage::Partial : $relation->getCoverage();
 	}
 
 	protected function getSeparateQueryBatchSize(): int

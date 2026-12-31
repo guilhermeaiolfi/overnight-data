@@ -55,9 +55,6 @@ interface CollectionInterface extends DefinitionInterface
 	/** @return list<list<string>> Logical keys, primary key first when present. */
 	public function getUniqueKeys(): array;
 
-	/** @return list<list<string>> Corresponding physical column tuples. */
-	public function getUniqueKeyColumns(): array;
-
 	public function isCompositePrimaryKey(): bool;
 
 	/**

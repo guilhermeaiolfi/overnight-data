@@ -7,12 +7,16 @@ namespace Tests\ON\Data\ORM\Persistence;
 use LogicException;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
+use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Hook\AfterExecution;
+use ON\Data\ORM\Hook\BeforeCommit;
 use ON\Data\ORM\Hook\ExecutionHook;
 use ON\Data\ORM\Hook\FailureHook;
 use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\OutcomeHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\ORM\Write\ChangeSet;
 use ON\Database\Database;
 use ON\Database\Exception\TransactionException;
 use PDO;
@@ -29,7 +33,7 @@ final class FlushIsolationTest extends TestCase
 	public static function provisionalReadHooks(): iterable
 	{
 		foreach ([ExecutionHook::After, ReportHook::BeforeCommit] as $hook) {
-			foreach (['writable fetch', 'load', 'load relation', 'adopt', 'store ingest', 'identify'] as $read) {
+			foreach (['writable fetch', 'load', 'load relation', 'adopt', 'store ingest', 'identify', 'create', 'update', 'bulk', 'relation', 'delete'] as $read) {
 				yield "$hook->name / $read" => [$hook, $read];
 			}
 		}
@@ -66,6 +70,11 @@ final class FlushIsolationTest extends TestCase
 					'adopt' => $session->adopt($dto, $session->defaultSchemaFor($posts)),
 					'store ingest' => $session->recordStore->ingest($posts, $row),
 					'identify' => $session->identify($posts, 1),
+					'create' => $session->create(['author' => 1, 'title' => 'Later'], $posts),
+					'update' => $session->update(['id' => 0, 'title' => 'Later'], $posts),
+					'bulk' => $session->bulk($posts),
+					'relation' => $session->relation($author, 'posts'),
+					'delete' => $session->delete($author),
 				};
 			} catch (LogicException $error) {
 				$rejection = $error;
@@ -92,7 +101,41 @@ final class FlushIsolationTest extends TestCase
 		self::assertSame([['title' => 'Provisional']], $database->fetchAll('SELECT title FROM posts WHERE id = 1'));
 	}
 
-	public function testBeforeReconciliationCannotClaimTheUnpublishedIdentity(): void
+	public function testStoreConflictRollsBackSqlAndRetainsTheEditForRetry(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id')->unique('code');
+		$items->field('id', 'int');
+		$items->field('code', 'string');
+		$registry = $definitions->build();
+		$items = $registry->getCollection('items');
+		$database = Database::fromPdo(new PDO('sqlite::memory:'));
+		$database->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, code TEXT UNIQUE)');
+		$database->sql("INSERT INTO items VALUES (1, 'a'), (2, 'b')");
+		$session = new Session($database, $registry);
+		$first = $session->load($items, ['id' => 1, 'code' => 'a']);
+		$second = $session->load($items, ['id' => 2, 'code' => 'b']);
+		$database->sql("UPDATE items SET code = 'c' WHERE id = 2");
+		$session->update(['code' => 'b'], $items)->identity(1);
+
+		try {
+			$session->flush();
+			self::fail('The store still has a different owner for code b.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString('key', $error->getMessage());
+		}
+
+		self::assertSame(['code' => 'a'], $database->fetchOne('SELECT code FROM items WHERE id = 1'));
+		self::assertSame($first, $session->recordStore->findUnique($items, ['code' => 'a']));
+		self::assertSame($second, $session->recordStore->findUnique($items, ['code' => 'b']));
+
+		$session->load($items, ['id' => 2, 'code' => 'c']);
+		self::assertTrue($session->flush());
+		self::assertSame(['code' => 'b'], $database->fetchOne('SELECT code FROM items WHERE id = 1'));
+		self::assertSame(1, $session->recordStore->findUnique($items, ['code' => 'b'])->get('id'));
+	}
+
+	public function testBeforeReconciliationSeesCommittedIdentityWhileRegistrationIsLocked(): void
 	{
 		[$database, $registry, $session] = $this->fixture();
 		$posts = $registry->getCollection('posts');
@@ -107,10 +150,12 @@ final class FlushIsolationTest extends TestCase
 			}
 			$row = $session->query($posts)->fetchOne(1);
 			self::assertSame('New', $row['title']);
+			$published = $session->recordStore->find($posts->getKey(1));
+			self::assertSame('New', $published->get('title'));
+			self::assertSame($published, $session->identify($posts, 1)->getInternalRecord());
+			self::assertSame($published, $session->load($posts, $row));
 			foreach ([
-				static fn () => $session->identify($posts, 1),
 				static fn () => $session->identify($posts, 99),
-				static fn () => $session->load($posts, $row),
 				static fn () => $session->query($posts)->to(stdClass::class)->writable($session)->fetchOne(1),
 			] as $read) {
 				try {
@@ -126,7 +171,7 @@ final class FlushIsolationTest extends TestCase
 		});
 
 		self::assertTrue($session->flush());
-		self::assertCount(4, $rejections);
+		self::assertCount(2, $rejections);
 		self::assertNotNull($afterReconciliationIdentified);
 		self::assertSame($afterReconciliationIdentified, $session->recordStore->find($posts->getKey(99)));
 		$projection = $session->query($posts)->to(stdClass::class)->writable($session)->fetchOne(1);
@@ -219,49 +264,60 @@ final class FlushIsolationTest extends TestCase
 		self::assertSame(['title' => 'New'], $database->fetchOne('SELECT title FROM posts WHERE id = 1'));
 	}
 
-	public function testBeforeCommitCanAttachConfirmedDataWithoutWritingTheObjectOnRollback(): void
+	public function testTransactionReadsFollowScheduledWritesAndExpireOnRollbackAndCommit(): void
 	{
 		[$database, $registry, $session] = $this->fixture();
 		$posts = $registry->getCollection('posts');
+		$key = $posts->getKey(0);
 		$row = ['id' => 0, 'author' => 1, 'title' => 'Original'];
-		$confirmed = $session->load($posts, $row);
-		$dto = new readonly class () {
-			public int $id;
-			public int $author;
-			public string $title;
-
-			public function __construct()
-			{
-				$this->id = 0;
-				$this->author = 1;
-				$this->title = 'Original';
+		$dto = (object) $row;
+		$confirmed = $session->load($posts, $row, $dto);
+		$dto->title = 'Edited';
+		$seen = [];
+		$expired = [];
+		$session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $tx) use ($key, $posts, $session, &$seen, &$expired): void {
+			$record = $tx->getRecord($key);
+			$title = $record->get('title');
+			self::assertSame($title, $tx->query($posts)->fetchOne(0)['title']);
+			self::assertSame('Original', $session->recordStore->find($key)->get('title'));
+			$seen[] = $title;
+			$expired[] = static fn () => $tx->getRecord($key);
+			if ($title === 'Edited') {
+				$tx->schedule(ChangeSet::update($record)->set(['title' => 'Scheduled']));
 			}
-		};
-		$session->update(['id' => 0, 'title' => 'Edited'], $posts);
-		$rejection = null;
-		$session->on(ReportHook::BeforeCommit, static function () use ($session, $posts, $row, $dto, &$rejection): void {
-			if ($session->representations->getRecord($dto) === null) {
-				$provisional = $session->query($posts)->fetchOne(0);
-				self::assertSame('Edited', $provisional['title']);
+		});
+		$session->on(ReportHook::BeforeCommit, static function (array $outcomes, BeforeCommit $tx) use ($posts, $key, $session, $row, &$expired): void {
+			self::assertCount(2, $outcomes);
+			self::assertSame('Scheduled', $tx->getRecord($key)->get('title'));
+			$query = $tx->query($posts);
+			self::assertSame('Scheduled', $query->fetchOne(0)['title']);
+			$expired[] = static fn () => $query->fetchOne(0);
 
-				try {
-					$session->load($posts, $provisional);
-				} catch (LogicException $error) {
-					$rejection = $error;
-				}
-				$session->load($posts, $row, $dto);
+			try {
+				$session->load($posts, $row, (object) $row);
+				self::fail('A hook cannot attach a DTO even from a confirmed row.');
+			} catch (LogicException $error) {
+				self::assertStringContainsString('batch is closed', $error->getMessage());
 			}
 		});
 
 		self::assertFalse($session->flush(forceRollback: true));
-		self::assertSame('Original', $dto->title);
-		self::assertInstanceOf(LogicException::class, $rejection);
-		self::assertSame($confirmed, $session->representations->getRecord($dto));
-		self::assertSame('Original', $confirmed->get('title'));
+		self::assertSame($confirmed, $session->recordStore->find($key));
+		self::assertSame('Edited', $dto->title);
 		self::assertSame('Original', $database->fetchOne('SELECT title FROM posts WHERE id = 0')['title']);
-		$session->ignore($dto);
 		self::assertTrue($session->flush());
-		self::assertSame('Edited', $confirmed->get('title'));
+		self::assertSame('Scheduled', $session->recordStore->find($key)->get('title'));
+		self::assertSame('Scheduled', $dto->title);
+		self::assertTrue($session->flush());
+		self::assertSame(['Edited', 'Scheduled', 'Edited', 'Scheduled'], $seen);
+		foreach ($expired as $read) {
+			try {
+				$read();
+				self::fail('A transaction read escaped the hook.');
+			} catch (LogicException $error) {
+				self::assertStringContainsString('expired', $error->getMessage());
+			}
+		}
 	}
 
 	public function testDirectStoreIdentifyAndRejectedDeferredUpdateDuringFlushHook(): void
@@ -273,7 +329,7 @@ final class FlushIsolationTest extends TestCase
 		$rejectedIntentErrors = [];
 		$ran = false;
 
-		$session->on(ReportHook::BeforeReconciliation, static function () use ($session, $posts, &$directErrors, &$rejectedIntentErrors, &$ran): void {
+		$session->on(ReportHook::BeforeCommit, static function () use ($session, $posts, &$directErrors, &$rejectedIntentErrors, &$ran): void {
 			if ($ran) {
 				return;
 			}

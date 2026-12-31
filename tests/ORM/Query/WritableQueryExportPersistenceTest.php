@@ -69,7 +69,7 @@ final class WritableQueryExportPersistenceTest extends TestCase
 		$user = $query->to(stdClass::class)->writable($session)->fetchOne(2);
 		self::assertInstanceOf(stdClass::class, $user);
 		self::assertSame([], $user->posts);
-		self::assertSame(RelationCoverage::Full, $session->representations->getTracked($user)?->relationBaselines['posts']['coverage']);
+		self::assertSame(RelationCoverage::Full, $session->representations->getRepresentation($user)?->getRelation('posts')->getCoverage());
 
 		$post = $session->create((object) ['title' => 'New post'], $posts);
 		$session->relation($user, 'posts')->attach($post);
@@ -86,7 +86,7 @@ final class WritableQueryExportPersistenceTest extends TestCase
 		$user = $query->to(stdClass::class)->writable($session)->fetchOne(1);
 		self::assertInstanceOf(stdClass::class, $user);
 		self::assertCount(2, $user->posts);
-		self::assertSame(RelationCoverage::Full, $session->representations->getTracked($user)?->relationBaselines['posts']['coverage']);
+		self::assertSame(RelationCoverage::Full, $session->representations->getRepresentation($user)?->getRelation('posts')->getCoverage());
 
 		$session->relation($user, 'posts')->replace([10]);
 		self::assertTrue($session->flush());
@@ -102,7 +102,7 @@ final class WritableQueryExportPersistenceTest extends TestCase
 		$user = $query->to(stdClass::class)->writable($session)->fetchOne(1);
 		self::assertInstanceOf(stdClass::class, $user);
 		self::assertCount(1, $user->posts);
-		self::assertSame(RelationCoverage::Partial, $session->representations->getTracked($user)?->relationBaselines['posts']['coverage']);
+		self::assertSame(RelationCoverage::Partial, $session->representations->getRepresentation($user)?->getRelation('posts')->getCoverage());
 
 		$user->posts = [];
 		self::assertTrue($session->flush());
@@ -131,7 +131,7 @@ final class WritableQueryExportPersistenceTest extends TestCase
 		self::assertInstanceOf(stdClass::class, $full);
 		self::assertCount(2, $full->posts);
 		self::assertSame(5, $full->profile->id);
-		self::assertSame(RelationCoverage::Full, $session->representations->getTracked($full)?->relationBaselines['posts']['coverage']);
+		self::assertSame(RelationCoverage::Full, $session->representations->getRepresentation($full)?->getRelation('posts')->getCoverage());
 
 		self::assertTrue($session->flush());
 		self::assertSame(['user_id' => 1], $db->fetchRow("SELECT user_id FROM posts WHERE title = 'Pending'"));
@@ -146,7 +146,7 @@ final class WritableQueryExportPersistenceTest extends TestCase
 		$user = $query->to(stdClass::class)->writable($session)->fetchOne(1);
 		self::assertInstanceOf(stdClass::class, $user);
 		self::assertNull($user->profile);
-		$baseline = $session->representations->getTracked($user)?->relationBaselines['profile'];
+		$baseline = $session->representations->getRepresentation($user)?->getRelationBaselines()['profile'];
 		self::assertNotNull($baseline);
 		self::assertNotSame(RelationCoverage::Full, $baseline['coverage']);
 		self::assertSame([], $baseline['members']);

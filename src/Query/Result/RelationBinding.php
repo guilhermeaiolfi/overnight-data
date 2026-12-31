@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Result;
 
+use Closure;
 use ON\Data\Record\Record;
 use ON\Data\Record\RelationCoverage;
-use ON\Data\Schema\RepresentationSchema;
 
 /**
  * Typed relation slice carried on a {@see RecordRepresentation}.
@@ -16,30 +16,42 @@ final readonly class RelationBinding
 	/**
 	 * @param list<Record> $members
 	 * @param list<RecordRepresentation> $children
+	 * @param list<array{step: int, owner: Record, members: list<Record>, coverage: RelationCoverage}> $steps
 	 */
 	public function __construct(
 		private bool $many,
 		private array $members = [],
 		private RelationCoverage $coverage = RelationCoverage::Unknown,
-		private ?RepresentationSchema $schema = null,
+		private array $context = [],
 		private array $children = [],
-		private bool $deferred = false,
+		private array $steps = [],
 	) {
+	}
+
+	/** @param array<string, mixed> $observation */
+	public static function fromObservation(array $observation): self
+	{
+		return new self(
+			! $observation['singular'],
+			$observation['members'],
+			$observation['coverage'],
+			context: array_diff_key($observation, ['singular' => true, 'members' => true, 'coverage' => true]),
+		);
+	}
+
+	/** @return array<string, mixed> */
+	public function getObservation(): array
+	{
+		return [
+			'coverage' => $this->coverage,
+			'members' => $this->members,
+			'singular' => ! $this->many,
+		] + $this->context;
 	}
 
 	public function isMany(): bool
 	{
 		return $this->many;
-	}
-
-	public function isDeferred(): bool
-	{
-		return $this->deferred;
-	}
-
-	public function getSchema(): ?RepresentationSchema
-	{
-		return $this->schema;
 	}
 
 	public function getCoverage(): RelationCoverage
@@ -53,15 +65,21 @@ final readonly class RelationBinding
 		return $this->members;
 	}
 
+	/** @return list<RecordRepresentation> */
+	public function getChildren(): array
+	{
+		return $this->children;
+	}
+
 	public function getChild(int $index): ?RecordRepresentation
 	{
 		return $this->children[$index] ?? null;
 	}
 
-	/** @return list<RecordRepresentation> */
-	public function getChildren(): array
+	/** @return list<array{step: int, owner: Record, members: list<Record>, coverage: RelationCoverage}> */
+	public function getSteps(): array
 	{
-		return $this->children;
+		return $this->steps;
 	}
 
 	/** @return Record|list<Record>|null */
@@ -70,13 +88,36 @@ final readonly class RelationBinding
 		return $this->many ? $this->members : ($this->members[0] ?? null);
 	}
 
+	/**
+	 * @internal Rebind retained records to their canonical versions in the store.
+	 * @param Closure(Record): Record $resolve
+	 */
+	public function rebind(Closure $resolve): self
+	{
+		$members = array_map($resolve, $this->members);
+		$context = $this->context;
+		if (isset($context['occurrences'])) {
+			$occurrences = [];
+			foreach ($context['occurrences'] as [$occurrence, $target]) {
+				$current = $resolve($occurrence);
+				$occurrences[$current->getIdentity()] = [$current, $resolve($target)];
+			}
+			$context['occurrences'] = $occurrences;
+		}
+		if ($members === $this->members && $context === $this->context) {
+			return $this;
+		}
+
+		return new self($this->many, $members, $this->coverage, $context, $this->children, $this->steps);
+	}
+
 	public function equals(self $other): bool
 	{
 		return $this->many === $other->many
-			&& $this->deferred === $other->deferred
 			&& $this->coverage === $other->coverage
-			&& $this->schema === $other->schema
 			&& $this->members === $other->members
-			&& $this->children === $other->children;
+			&& $this->children === $other->children
+			&& $this->steps === $other->steps
+			&& $this->context === $other->context;
 	}
 }

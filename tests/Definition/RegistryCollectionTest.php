@@ -23,7 +23,7 @@ final class RegistryCollectionTest extends TestCase
 		$code = $items->field('code', 'string');
 		self::assertSame([], $items->getUniqueKeys());
 		$items->unique(['tenant', 'code']);
-		self::assertSame([['tenant_id', 'code']], $items->getUniqueKeyColumns());
+		self::assertSame([['tenant', 'code']], $items->getUniqueKeys());
 		$items->primaryKey('tenant', 'code');
 		$items->unique(['code', 'tenant']);
 		self::assertSame(['tenant_id', 'code'], $items->getPrimaryKeyColumns());
@@ -34,7 +34,6 @@ final class RegistryCollectionTest extends TestCase
 		foreach ([$built, Registry::fromArray($payload)] as $registry) {
 			$collection = $registry->getCollection('items');
 			self::assertSame([['tenant', 'code'], ['code', 'tenant']], $collection->getUniqueKeys());
-			self::assertSame([['tenant_id', 'item_code'], ['item_code', 'tenant_id']], $collection->getUniqueKeyColumns());
 			self::assertSame(['tenant_id', 'item_code'], $collection->getPrimaryKeyColumns());
 			self::assertSame($payload, $registry->toArray());
 		}

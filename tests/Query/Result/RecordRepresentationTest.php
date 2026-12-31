@@ -17,7 +17,6 @@ use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use OutOfBoundsException;
 use PHPUnit\Framework\TestCase;
-use RuntimeException;
 use stdClass;
 use WeakReference;
 
@@ -35,7 +34,6 @@ final class RecordRepresentationTest extends TestCase
 		$schema = new RepresentationSchema($collection, ['id']);
 		$record = new Record($collection, initialFields: ['id' => 1, 'name' => null, 'secret' => 'hidden']);
 		$child = new Record($collection, initialFields: ['id' => 2, 'name' => 'child']);
-		$childRep = new RecordRepresentation($schema, $child, ['id' => $schema->getField('id')], ['' => $child], ['id' => 2]);
 
 		$computed = new readonly class () extends Computed {
 			public function name(): string
@@ -54,9 +52,10 @@ final class RecordRepresentationTest extends TestCase
 			}
 		};
 
-		$cover = new RelationBinding(many: false, coverage: RelationCoverage::Full, schema: $schema);
-		$tags = new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, schema: $schema, children: [$childRep]);
-		$deferred = new RelationBinding(many: true, deferred: true);
+		$childRep = new RecordRepresentation($schema, $child, sources: ['' => $child]);
+		$step = ['step' => 0, 'owner' => $record, 'members' => [$child], 'coverage' => RelationCoverage::Partial];
+		$cover = new RelationBinding(many: false, coverage: RelationCoverage::Full);
+		$tags = new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, children: [$childRep], steps: [$step]);
 
 		$rep = new RecordRepresentation(
 			$schema,
@@ -70,7 +69,6 @@ final class RecordRepresentationTest extends TestCase
 			relations: [
 				'cover' => $cover,
 				'tags' => $tags,
-				'deferred' => $deferred,
 			],
 		);
 
@@ -91,17 +89,19 @@ final class RecordRepresentationTest extends TestCase
 		self::assertTrue($rep->has('tags'));
 		self::assertSame([$child], $rep->get('tags'));
 		self::assertSame($tags, $rep->getRelation('tags'));
-		self::assertSame($childRep, $tags->getChild(0));
-		self::assertNull($tags->getChild(1));
-		self::assertSame([$childRep], $tags->getChildren());
 		self::assertTrue($tags->isMany());
 		self::assertFalse($cover->isMany());
-		self::assertTrue($deferred->isDeferred());
 		self::assertSame(RelationCoverage::Full, $cover->getCoverage());
-		self::assertSame($schema, $cover->getSchema());
-		self::assertTrue($tags->equals(new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, schema: $schema, children: [$childRep])));
+		self::assertSame([$childRep], $tags->getChildren());
+		self::assertSame($childRep, $tags->getChild(0));
+		self::assertNull($tags->getChild(1));
+		self::assertSame([$step], $tags->getSteps());
+		self::assertSame([], $cover->getSteps());
+		self::assertTrue($tags->equals(new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, children: [$childRep], steps: [$step])));
+		self::assertFalse($tags->equals(new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, children: [$childRep])));
+		self::assertFalse($tags->equals(new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial)));
 		self::assertFalse($tags->equals($cover));
-		self::assertCount(3, $rep->getRelations());
+		self::assertCount(2, $rep->getRelations());
 
 		// Canonical-only fields that were not observed in this representation stay unavailable.
 		self::assertTrue($record->has('secret'));
@@ -118,13 +118,12 @@ final class RecordRepresentationTest extends TestCase
 
 		// withBindings() returns the same instance on a no-op update.
 		self::assertSame($rep, $rep->withBindings(relations: [
-			'cover' => new RelationBinding(many: false, coverage: RelationCoverage::Full, schema: $schema),
-			'tags' => new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, schema: $schema, children: [$childRep]),
-			'deferred' => new RelationBinding(many: true, deferred: true),
+			'cover' => new RelationBinding(many: false, coverage: RelationCoverage::Full),
+			'tags' => new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, children: [$childRep], steps: [$step]),
 		]));
 	}
 
-	public function testTrackerSavepointRestoresRepresentationAndDropsNestedChildGraphs(): void
+	public function testTrackingARelationReplacesOnlyTheCurrentObservation(): void
 	{
 		$definitions = new Definitions();
 		$items = $definitions->collection('items')->primaryKey('id');
@@ -136,49 +135,18 @@ final class RecordRepresentationTest extends TestCase
 		$store = new RecordStore();
 		$record = $store->ingest($collection, ['id' => 1, 'price' => 10]);
 		$child = $store->ingest($collection, ['id' => 2, 'price' => 20]);
-		$tracker = new RepresentationTracker($store);
+		$tracker = new RepresentationTracker();
 		$dto = new stdClass();
-		$tracked = $tracker->attach($dto, $schema, ['' => $record], ['id' => 1, 'price' => 10], computed: ['display' => 10]);
-
-		try {
-			$store->atomic(function () use ($store, $tracker, $dto, $tracked, $child): void {
-				$tracker->syncRepresentation($tracked, values: ['display' => 20]);
-				$tracker->trackRelation($dto, 'items', RelationCoverage::Partial, [$child]);
-
-				try {
-					$store->atomic(static function () use ($tracker, $tracked): void {
-						$tracker->syncRepresentation($tracked, values: ['display' => 30]);
-
-						throw new RuntimeException('inner');
-					});
-				} catch (RuntimeException $error) {
-					self::assertSame('inner', $error->getMessage());
-				}
-
-				self::assertSame(20, $tracked->representation->get('display'));
-				$binding = $tracked->representation->getRelation('items');
-				self::assertNotNull($binding);
-				self::assertSame([$child], $binding->getMembers());
-				// Durable ORM representations never retain nested child RecordRepresentation trees.
-				self::assertSame([], $binding->getChildren());
-
-				$store->atomic(static function () use ($tracker, $tracked): void {
-					$tracker->syncRepresentation($tracked, values: ['display' => 40]);
-				});
-				self::assertSame(40, $tracked->representation->get('display'));
-
-				throw new RuntimeException('outer');
-			});
-		} catch (RuntimeException $error) {
-			self::assertSame('outer', $error->getMessage());
-		}
-
-		self::assertSame(10, $tracked->representation->get('display'));
-		self::assertFalse($tracked->representation->has('items'));
-		self::assertSame($tracked->representation, $tracker->getRepresentation($dto));
+		$tracked = new RecordRepresentation($schema, $record, sources: ['' => $record], values: ['display' => 10]);
+		$tracker->attach($dto, $tracked);
+		$tracker->trackRelation($dto, 'items', RelationCoverage::Partial, [$child]);
+		$next = $tracker->getRepresentation($dto);
+		self::assertSame(10, $next->get('display'));
+		self::assertFalse($tracked->has('items'));
+		self::assertSame([$child], $next->getRelation('items')->getMembers());
 
 		$weak = WeakReference::create($dto);
-		unset($dto, $tracked, $error);
+		unset($dto, $tracked);
 		gc_collect_cycles();
 		self::assertNull($weak->get());
 	}

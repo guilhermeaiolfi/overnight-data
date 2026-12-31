@@ -54,13 +54,14 @@ final class RecordIngestionTest extends TestCase
 		self::assertSame([$first, $second], $store->query(new RecordSlice($items, ['tenant'], [7]))->getAll());
 
 		$result = $store->ingest($items, ['id' => 1, 'code' => 'free', 'label' => 'updated']);
-		self::assertSame($first, $result);
-		self::assertSame('free', $first->get('code'));
-		self::assertSame('updated', $first->get('label'));
-		self::assertSame($first, $store->query(new RecordSlice($items, ['tenant', 'code'], [7, 'free']))->getOne());
+		self::assertSame($first->getIdentity(), $result->getIdentity());
+		self::assertSame('initial', $first->get('label'));
+		self::assertSame('free', $result->get('code'));
+		self::assertSame('updated', $result->get('label'));
+		self::assertSame($result, $store->query(new RecordSlice($items, ['tenant', 'code'], [7, 'free']))->getOne());
 	}
 
-	public function testDirectConfirmValuesValidatesAndLeavesRecordUntouchedOnFailure(): void
+	public function testChangingPrimaryFieldsRejectsTheNewVersion(): void
 	{
 		$definitions = new Definitions();
 		$items = $definitions->collection('items')->primaryKey('tenant', 'id');
@@ -75,8 +76,8 @@ final class RecordIngestionTest extends TestCase
 		self::assertSame(10, $record->get('id'));
 
 		try {
-			$record->confirmValues(['id' => 11, 'name' => 'after']);
-			self::fail('Direct confirmValues must reject a primary key change.');
+			$record->withValues(['id' => 11, 'name' => 'after']);
+			self::fail('Direct withValues must reject a primary key change.');
 		} catch (LogicException $error) {
 			self::assertStringContainsString('confirmed Key', $error->getMessage());
 		}

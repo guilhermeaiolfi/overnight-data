@@ -48,6 +48,27 @@ final class AffectedRecordsTest extends TestCase
 		$this->execution = new Execution(new SimpleServiceResolver(), user: $this->user, authorize: true);
 	}
 
+	#[TestWith(['id'])]
+	#[TestWith(['*'])]
+	public function testBulkDeleteReusesReturnedKeysToUpdateTrackedRecords(string $returning): void
+	{
+		$registry = $this->imageRegistry();
+		$images = $registry->getCollection('images');
+		$session = new Session($this->database, $registry);
+		$deleted = $session->load($images, ['id' => 10]);
+		$survivor = $session->load($images, ['id' => 12]);
+		$session->on(CommandHook::Enrich, static function (Command $command) use ($returning): void {
+			$command->returning->add($returning);
+		});
+		$bulk = $session->bulk($images);
+		$bulk->where($bulk->field('newsId')->eq(1))->delete();
+
+		self::assertTrue($session->flush());
+		self::assertTrue($session->recordStore->isDeleted($deleted));
+		self::assertFalse($session->recordStore->isDeleted($survivor));
+		self::assertSame(['DELETE'], $this->pdo->statements);
+	}
+
 	public function testBulkHookVetoKeepsTrackedRecordsUnpublishedAndRetryUsesOnlyTheDelete(): void
 	{
 		$registry = $this->imageRegistry();
@@ -55,8 +76,8 @@ final class AffectedRecordsTest extends TestCase
 		$session = new Session($this->database, $registry);
 		$tracked = $session->load($images, ['id' => 10, 'label' => 'confirmed']);
 		$veto = true;
-		$session->forCollection($images)->afterDelete(static function (Outcome $outcome) use ($tracked, &$veto): void {
-			self::assertFalse($tracked->isDeleted());
+		$session->forCollection($images)->afterDelete(static function (Outcome $outcome) use ($session, $tracked, &$veto): void {
+			self::assertFalse($session->recordStore->isDeleted($tracked));
 			self::assertSame('confirmed', $tracked->get('label'));
 			self::assertEqualsCanonicalizing(['a', 'b'], array_column($outcome->getRecords(), 'label'));
 			if ($veto) {
@@ -72,11 +93,11 @@ final class AffectedRecordsTest extends TestCase
 		} catch (DomainException $failure) {
 			self::assertSame('Veto', $failure->getMessage());
 		}
-		self::assertFalse($tracked->isDeleted());
+		self::assertFalse($session->recordStore->isDeleted($tracked));
 		self::assertSame([10, 11], $this->ownerImageIds());
 		$veto = false;
 		self::assertTrue($session->flush());
-		self::assertTrue($tracked->isDeleted());
+		self::assertTrue($session->recordStore->isDeleted($tracked));
 		self::assertSame(['DELETE', 'DELETE'], $this->pdo->statements);
 	}
 

@@ -5,126 +5,87 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Representation;
 
 use function array_values;
+use BackedEnum;
+use DateTimeInterface;
 use function is_object;
 use LogicException;
+use ON\Data\Definition\Field\FieldInterface;
+use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\ORM\Sync\SyncObservationInterface;
 use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
-use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
-use function spl_object_id;
-use function sprintf;
 use WeakMap;
 
 /**
  * Tracks writable projections for one session by DTO identity without keeping DTOs alive.
  *
- * Attachment registers projections atomically through the active RecordStore savepoint.
  * Sync and reconciliation use the same participation rules over the tracked DTOs.
  */
 final class RepresentationTracker
 {
-	/** @var WeakMap<object, TrackedRepresentation> */
+	/** @var WeakMap<object, RecordRepresentation> */
 	private WeakMap $representations;
 
-	/** @var WeakMap<Record, WeakMap<object, true>>|null Built on the first owner lookup. */
-	private ?WeakMap $byOwner = null;
+	/** @var array<array-key, WeakMap<object, true>>|null Built on the first owner lookup. */
+	private ?array $byOwner = null;
 
-	public function __construct(
-		private readonly ?RecordStore $store = null,
-	) {
+	/** @var WeakMap<object, true> */
+	private WeakMap $ignored;
+
+	public function __construct()
+	{
 		$this->representations = new WeakMap();
+		$this->ignored = new WeakMap();
 	}
 
-	/**
-	 * @internal Entry point for RepresentationAttacher.
-	 * @param array<int|string, Record> $sources
-	 * @param array<array-key, mixed> $properties Mapped values to compare with subsequent edits.
-	 * @param array<string, FieldNode> $fieldBindings Paths available through this context.
-	 */
-	public function attach(
-		object $dto,
-		RepresentationSchema $schema,
-		array $sources,
-		array $properties,
-		array $fieldBindings = [],
-		array $computed = [],
-	): TrackedRepresentation {
-		$tracked = new TrackedRepresentation($schema, $sources, $properties, $fieldBindings, $computed);
-		$previous = $this->representations[$dto] ?? null;
-		if ($previous !== null && $previous->getRootRecord() !== $tracked->getRootRecord()) {
-			throw new LogicException(sprintf(
-				"A tracked object cannot be reassigned from '%s' to '%s'.",
-				$previous->getRootRecord()->getKey()?->getDebugString() ?? $previous->getRootRecord()->collection->getName(),
-				$tracked->getRootRecord()->getKey()?->getDebugString() ?? $tracked->getRootRecord()->collection->getName(),
-			));
-		}
-		if (($state = $this->activeSavepoint()) !== null && ! isset($state[$dto])) {
-			$state[$dto] = ['prev' => $previous ?? false];
-		}
-		$this->installAttachment($dto, $tracked);
-
-		return $tracked;
-	}
-
-	/**
-	 * @internal Keep the tracked RecordRepresentation aligned with confirmed scalars, computed values, and relation membership.
-	 * @param array<string, FieldNode> $fields
-	 * @param array<string, mixed> $values
-	 */
-	public function syncRepresentation(TrackedRepresentation $tracked, array $fields = [], array $values = []): void
+	/** @internal Resolve a candidate in the same scope at attachment and sync. */
+	public static function unselectedWritableField(RepresentationSchema $schema, string $path, mixed $value): ?FieldInterface
 	{
-		$next = $tracked->representation->withBindings(
-			$fields,
-			$values,
-			self::relationBindings($tracked->relationBaselines),
-			$tracked->schema,
-		);
-		if ($next !== $tracked->representation) {
-			if (($state = $this->activeSavepoint()) !== null) {
-				$saved = $state[$tracked] ?? [];
-				$saved['representation'] ??= $tracked->representation;
-				$state[$tracked] = $saved;
-			}
-			$tracked->representation = $next;
+		if ($schema->hasPath($path) || str_contains($path, '.')) {
+			return null;
 		}
+
+		$resolved = ($schema->getOrigin() ?? $schema->getCollection())->resolveMember($path);
+		if (! $resolved instanceof ResolvedMember || ! $resolved->writable || ! $resolved->member instanceof FieldInterface) {
+			return null;
+		}
+
+		$field = $resolved->member;
+		if ($schema->getCollection()->hasRelation($path)
+			&& ((is_object($value) && ! $value instanceof DateTimeInterface && ! $value instanceof BackedEnum)
+				|| (is_array($value) && $field->getType() !== 'json'))) {
+			return null;
+		}
+
+		return $field->isHidden() ? null : $field;
 	}
 
-	/**
-	 * @param array<string, array{coverage: RelationCoverage, members: list<Record>, singular: bool, filtered: bool, orderSpec: ?string, relationName?: string, storesRecords?: bool, memberClass?: class-string, occurrences?: array<int, array{Record, Record}>}> $baselines
-	 * @return array<string, RelationBinding>
-	 */
-	private static function relationBindings(array $baselines): array
+	/** @internal Register a validated attachment without running user code. */
+	public function attach(object $dto, RecordRepresentation $tracked): void
 	{
-		$bindings = [];
-		foreach ($baselines as $path => $entry) {
-			$bindings[$path] = new RelationBinding(
-				many: ! $entry['singular'],
-				members: $entry['members'],
-				coverage: $entry['coverage'],
-			);
+		if (! isset($this->representations[$dto])) {
+			$this->byOwner = null;
 		}
-
-		return $bindings;
+		$this->representations[$dto] = $tracked;
 	}
 
-	/** @return iterable<object, TrackedRepresentation> */
+	/** @return iterable<object, RecordRepresentation> */
 	public function getProjections(Record $owner): iterable
 	{
 		if ($this->byOwner === null) {
-			$this->byOwner = new WeakMap();
+			$this->byOwner = [];
 			foreach ($this->representations as $dto => $tracked) {
-				$this->byOwner[$tracked->getRootRecord()] ??= new WeakMap();
-				$this->byOwner[$tracked->getRootRecord()][$dto] = true;
+				$this->byOwner[$tracked->getRootRecord()->getIdentity()] ??= new WeakMap();
+				$this->byOwner[$tracked->getRootRecord()->getIdentity()][$dto] = true;
 			}
 		}
 
-		foreach ($this->byOwner[$owner] ?? [] as $dto => $_) {
+		foreach ($this->byOwner[$owner->getIdentity()] ?? [] as $dto => $_) {
 			$tracked = $this->representations[$dto];
-			if (! $tracked->ignored) {
+			if (! $this->isIgnored($dto)) {
 				yield $dto => $tracked;
 			}
 		}
@@ -134,8 +95,6 @@ final class RepresentationTracker
 	 * Record the mapped baseline and the corresponding contextual selection.
 	 *
 	 * @param list<Record> $members
-	 * @param class-string|null $memberClass
-	 * @param array<array-key, mixed> $mappedItems Original mapped objects for keyed collection entries.
 	 */
 	public function trackRelation(
 		object $dto,
@@ -147,15 +106,8 @@ final class RepresentationTracker
 		?string $orderSpec = null,
 		?string $relationName = null,
 		bool $storesRecords = false,
-		?string $memberClass = null,
-		array $mappedItems = [],
 	): void {
-		$tracked = $this->representations[$dto];
-		if (($state = $this->activeSavepoint()) !== null) {
-			$saved = $state[$tracked] ?? [];
-			$saved['relations'][$relation] ??= $tracked->relationBaselines[$relation] ?? false;
-			$state[$tracked] = $saved;
-		}
+		$tracked = $this->getRepresentation($dto) ?? throw new LogicException('Relation owner is not attached.');
 		$entry = [
 			'coverage' => $coverage,
 			'members' => array_values($members),
@@ -169,114 +121,36 @@ final class RepresentationTracker
 		if ($storesRecords) {
 			$entry['storesRecords'] = true;
 		}
-		if ($memberClass !== null) {
-			$entry['memberClass'] = $memberClass;
+		if (! $singular && $tracked->getSchema()->hasRelation($relation)
+			&& $tracked->getSchema()->getRelation($relation)->getOccurrenceSource() !== null) {
+			$entry['occurrences'] = [];
 		}
-		if (! $singular && $tracked->schema->hasRelation($relation)
-			&& $tracked->schema->getRelation($relation)->getOccurrenceSource() !== null) {
-			$entry['occurrences'] = $this->getOccurrences($mappedItems);
-		}
-		$tracked->relationBaselines[$relation] = $entry;
-		$this->syncRepresentation($tracked);
+		$relations = $tracked->getRelations();
+		$relations[$relation] = RelationBinding::fromObservation($entry);
+		$this->attach($dto, $tracked->withBindings(relations: $relations));
 	}
 
-	/** Exclude the representation from automatic sync/reconciliation while preserving the known Record identity. */
 	public function ignore(object $dto): void
 	{
-		$tracked = $this->representations[$dto] ?? null;
-		if ($tracked === null || $tracked->ignored) {
-			return;
+		if ($this->getRepresentation($dto) !== null) {
+			$this->ignored[$dto] = true;
 		}
-		if (($state = $this->activeSavepoint()) !== null) {
-			$saved = $state[$tracked] ?? [];
-			$saved['ignored'] ??= $tracked->ignored;
-			$state[$tracked] = $saved;
-		}
-		$tracked->ignored = true;
 	}
 
-	private function installAttachment(object $dto, ?TrackedRepresentation $tracked): void
+	public function isIgnored(object $dto): bool
 	{
-		if ($this->byOwner !== null) {
-			if (isset($this->representations[$dto])) {
-				unset($this->byOwner[$this->representations[$dto]->getRootRecord()][$dto]);
-			}
-			if ($tracked !== null) {
-				$this->byOwner[$tracked->getRootRecord()] ??= new WeakMap();
-				$this->byOwner[$tracked->getRootRecord()][$dto] = true;
-			}
-		}
-		if ($tracked === null) {
-			unset($this->representations[$dto]);
-		} else {
-			$this->representations[$dto] = $tracked;
-		}
+		return isset($this->ignored[$dto]);
 	}
 
-	/** @return WeakMap<object, array<string, mixed>>|null */
-	private function activeSavepoint(): ?WeakMap
-	{
-		if ($this->store === null || ! $this->store->inAtomic()) {
-			return null;
-		}
-
-		return $this->store->savepoint(
-			'projection:' . spl_object_id($this),
-			static fn (): WeakMap => new WeakMap(),
-			static function (WeakMap $parent, WeakMap $child): void {
-				foreach ($child as $key => $entry) {
-					$existing = $parent[$key] ?? [];
-					if (isset($entry['prev']) && ! isset($existing['prev'])) {
-						$existing['prev'] = $entry['prev'];
-					}
-					if (isset($entry['ignored']) && ! isset($existing['ignored'])) {
-						$existing['ignored'] = $entry['ignored'];
-					}
-					if (isset($entry['representation']) && ! isset($existing['representation'])) {
-						$existing['representation'] = $entry['representation'];
-					}
-					if (isset($entry['relations'])) {
-						$existing['relations'] = ($existing['relations'] ?? []) + $entry['relations'];
-					}
-					$parent[$key] = $existing;
-				}
-			},
-			function (WeakMap $state): void {
-				foreach ($state as $key => $entry) {
-					if (isset($entry['representation'])) {
-						assert($key instanceof TrackedRepresentation);
-						$key->representation = $entry['representation'];
-					}
-					if (isset($entry['relations'])) {
-						assert($key instanceof TrackedRepresentation);
-						foreach ($entry['relations'] as $relation => $previous) {
-							if ($previous === false) {
-								unset($key->relationBaselines[$relation]);
-							} else {
-								$key->relationBaselines[$relation] = $previous;
-							}
-						}
-					}
-					if (isset($entry['ignored'])) {
-						assert($key instanceof TrackedRepresentation);
-						$key->ignored = $entry['ignored'];
-					}
-					if (isset($entry['prev'])) {
-						$this->installAttachment($key, $entry['prev'] === false ? null : $entry['prev']);
-					}
-				}
-			},
-		);
-	}
-
-	/** @return array<int, array{Record, Record}> Occurrence and destination by occurrence identity. */
+	/** @return array<array-key, array{Record, Record}> Occurrence and destination by occurrence identity. */
 	public function getOccurrences(array $items): array
 	{
 		$occurrences = [];
 		foreach ($items as $item) {
-			$tracked = is_object($item) ? $this->getTracked($item) : null;
-			if ($tracked?->occurrence !== null) {
-				$occurrences[spl_object_id($tracked->occurrence)] = [$tracked->occurrence, $tracked->getRootRecord()];
+			$tracked = is_object($item) ? $this->getRepresentation($item) : null;
+			$occurrence = $tracked?->getOccurrence();
+			if ($occurrence !== null) {
+				$occurrences[$occurrence->getIdentity()] = [$occurrence, $tracked->getRootRecord()];
 			}
 		}
 
@@ -285,15 +159,10 @@ final class RepresentationTracker
 
 	public function getRecord(object $dto): ?Record
 	{
-		return isset($this->representations[$dto]) ? $this->representations[$dto]->getRootRecord() : null;
+		return $this->getRepresentation($dto)?->getRootRecord();
 	}
 
 	public function getRepresentation(object $dto): ?RecordRepresentation
-	{
-		return isset($this->representations[$dto]) ? $this->representations[$dto]->representation : null;
-	}
-
-	public function getTracked(object $dto): ?TrackedRepresentation
 	{
 		return $this->representations[$dto] ?? null;
 	}
@@ -303,12 +172,12 @@ final class RepresentationTracker
 	 * - eligible (!ignored): participates in scalars and relations (includeRelations: true);
 	 * - ignored present in $evidence: participates in scalars only for this attempt (includeRelations: false).
 	 *
-	 * @return iterable<object, array{tracked: TrackedRepresentation, includeRelations: bool}>
+	 * @return iterable<object, array{tracked: RecordRepresentation, includeRelations: bool}>
 	 */
 	public function participating(?SyncObservationInterface $evidence = null): iterable
 	{
 		foreach ($this->representations as $dto => $tracked) {
-			if (! $tracked->ignored) {
+			if (! $this->isIgnored($dto)) {
 				yield $dto => ['tracked' => $tracked, 'includeRelations' => true];
 
 				continue;

@@ -135,7 +135,7 @@ final class TransactionalHasOneTest extends TestCase
 
 		$session->relation($owner, 'profile')->set($replacement);
 		self::assertTrue($session->flush());
-		self::assertTrue($previous->isDeleted());
+		self::assertTrue($session->recordStore->isDeleted($previous));
 		self::assertNotSame($previous, $replacement->getInternalRecord());
 		self::assertSame([['id' => 1, 'user_id' => 10]], $this->rows($database));
 		self::assertSame([$replacement->getInternalRecord()], $session->navigate($relation, $owner)['members']);
@@ -161,7 +161,7 @@ final class TransactionalHasOneTest extends TestCase
 
 	public function testInsertCannotReuseAUniqueKeyStillOccupiedAfterAnUpdate(): void
 	{
-		// Leave uniqueness to RecordPublication so SQLite does not reject the insert first.
+		// Leave uniqueness to the transaction store so SQLite does not reject the insert first.
 		[$database, $registry] = $this->fixture(uniqueInStorage: false);
 		$session = new Session($database, $registry);
 		$profiles = $registry->getCollection('profiles');

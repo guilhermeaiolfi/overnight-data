@@ -20,7 +20,6 @@ use ON\Data\Mapper\MapBuilder;
 use ON\Data\Mapper\Mapper\ArrayMapperOptions;
 use ON\Data\Mapper\MapperManager;
 use ON\Data\Mapper\Mapping;
-use ON\Data\Mapper\MappingNode;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
@@ -52,6 +51,8 @@ use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\ObjectExportClassValidator;
 use ON\Data\Query\Result\RecordRepresentation;
+use ON\Data\Query\Result\RelationBinding;
+use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Schema\ProjectionAliases;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
@@ -63,8 +64,6 @@ use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordStore;
-use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ExpressionNode;
@@ -76,6 +75,7 @@ use ON\Data\Schema\SelectionInterface;
 use ON\Data\Schema\ValueNodeInterface;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Query\Tag\TagSet;
+use RuntimeException;
 use stdClass;
 use Throwable;
 use UnitEnum;
@@ -225,13 +225,12 @@ final class SelectQuery implements QuerySourceInterface
 	 *
 	 * @internal
 	 * @param list<scalar> $tuple
-	 * @return array{members: list<Record>, coverage: RelationCoverage}
+	 * @return array{binding: RelationBinding, records: list<Record>}
 	 */
 	public function fetchRelationByKey(
 		string $name,
 		array $tuple,
 		?Key $ownerKey = null,
-		RecordStore $store = new RecordStore(),
 	): array {
 		$query = $this->copyForCount();
 		$relation = $query->relation($name)->separate();
@@ -257,7 +256,7 @@ final class SelectQuery implements QuerySourceInterface
 		}
 
 		$user = $query->execution?->user;
-		$fetch = static function (self $query) use ($name, $tuple, $ownerKey, $fields, $primaryKey, $user, $store): array {
+		$fetch = static function (self $query) use ($name, $tuple, $ownerKey, $fields, $primaryKey, $user): array {
 			$ref = $query->relation($name);
 			$executor = $query->executor ?? throw QueryNotExecutableException::forQuery($query);
 			if (
@@ -283,7 +282,7 @@ final class SelectQuery implements QuerySourceInterface
 				}
 			}
 
-			return LoadRuntime::loadByKey($ref, $tuple, $executor, $store);
+			return LoadRuntime::loadByKey($ref, $tuple, $executor);
 		};
 
 		if (! $query->requiresOperation()) {
@@ -925,6 +924,21 @@ final class SelectQuery implements QuerySourceInterface
 	}
 
 	/**
+	 * @internal Read scoped membership without projecting DTOs.
+	 * @return array<int|string, RelationBinding>
+	 */
+	public function fetchMembership(string $name): array
+	{
+		if ($this->requiresOperation()) {
+			return $this->execute(Action::List, null, static fn (self $query) => $query->fetchMembership($name));
+		}
+		$query = $this->fetchQuery(true);
+		$query->fetchSchema = $query->getRepresentationSchema();
+
+		return $query->createLoadRuntime(managed: true)->fetchMembership($name);
+	}
+
+	/**
 	 * Fetch a page and named counts inside one list operation. Each count ignores
 	 * pagination and can omit conditions by tag prefix. Policy and behavior scopes
 	 * apply to every statement. The original query retains all its conditions.
@@ -1037,23 +1051,15 @@ final class SelectQuery implements QuerySourceInterface
 	/** @return list<array<string, mixed>>|list<object> */
 	private function fetchRows(self $query, bool $single): array
 	{
-		$store = $query->writableSession?->getRecordStore();
-		if ($store === null) {
-			return $this->materialize($query, $single);
-		}
-
-		return $store->atomic(fn () => $this->materialize($query, $single, $store));
-	}
-
-	private function materialize(self $query, bool $single, ?RecordStore $store = null): array
-	{
 		$session = $query->writableSession;
-		$schema = $session?->prepare($query);
-		$schema?->assertWritable();
-		$schema ??= $query->detachedSchema();
+		$schema = $session === null ? $query->detachedSchema() : $query->getRepresentationSchema();
+		if ($session !== null) {
+			$schema->assertWritable();
+			$session->assertWritable($schema);
+		}
 		$this->fetchSchema = $query->fetchSchema = $schema;
 		$leafFieldMap = $query->projectionFieldMap($schema);
-		$runtime = $query->createLoadRuntime($store, $schema);
+		$runtime = $query->createLoadRuntime($schema, $session !== null);
 
 		$roots = $session === null ? null : [];
 
@@ -1070,7 +1076,7 @@ final class SelectQuery implements QuerySourceInterface
 			if ($session !== null) {
 				/** @var WeakMap<object, RecordRepresentation> $bindings */
 				$bindings = new WeakMap();
-				$bind = self::bindContextualMapping($roots, $bindings, $single);
+				$bind = RepresentationBuilder::bindMapped($roots, $bindings, $single);
 			}
 			/** @var list<object> $objects */
 			$objects = $single
@@ -1078,7 +1084,12 @@ final class SelectQuery implements QuerySourceInterface
 				: $this->mapProjection($rows, $leafFieldMap)->collection()->to($query->resultClass, $bind);
 			if ($session !== null) {
 				unset($rows, $bind, $roots);
-				$session->attach($schema, $objects, $bindings);
+				foreach ($objects as $object) {
+					if (! isset($bindings[$object])) {
+						throw new RuntimeException('Writable result requires a mapped object binding.');
+					}
+				}
+				$session->track($bindings);
 			}
 
 			return $objects;
@@ -1087,56 +1098,6 @@ final class SelectQuery implements QuerySourceInterface
 				$runtime->releaseSelections();
 			}
 		}
-	}
-
-	/**
-	 * Capture each mapped object's query-time {@see RecordRepresentation} before its
-	 * parent constructor can reorder repeated children.
-	 *
-	 * @param list<RecordRepresentation> $roots
-	 * @param WeakMap<object, RecordRepresentation> $bindings
-	 */
-	private static function bindContextualMapping(array &$roots, WeakMap $bindings, bool $single): Closure
-	{
-		return static function (MappingNode $node, object $object) use (&$roots, $bindings, $single): void {
-			$segments = [];
-			while (($parent = $node->getParent()) !== null) {
-				$segments[] = $node->getName();
-				$node = $parent;
-			}
-			$segments = array_reverse($segments);
-			if ($single) {
-				$representation = $roots[0] ?? null;
-			} else {
-				$index = array_shift($segments);
-				$representation = $index !== null ? ($roots[$index] ?? null) : null;
-			}
-			if ($representation === null) {
-				return;
-			}
-
-			while ($segments !== []) {
-				$key = array_shift($segments);
-				$relation = is_string($key) ? $representation->getRelation($key) : null;
-				if ($relation === null || $relation->isDeferred()) {
-					return;
-				}
-				if (! $relation->isMany()) {
-					$child = $relation->getChild(0);
-				} else {
-					$index = array_shift($segments);
-					$child = is_int($index)
-						? $relation->getChild($index)
-						: (is_string($index) && ctype_digit($index) ? $relation->getChild((int) $index) : null);
-				}
-				if ($child === null) {
-					return;
-				}
-				$representation = $child;
-			}
-
-			$bindings[$object] = $representation;
-		};
 	}
 
 	/**
@@ -1234,7 +1195,7 @@ final class SelectQuery implements QuerySourceInterface
 			: null;
 	}
 
-	private function createLoadRuntime(?RecordStore $store = null, ?RepresentationSchema $schema = null): LoadRuntime
+	private function createLoadRuntime(?RepresentationSchema $schema = null, bool $managed = false): LoadRuntime
 	{
 		$resolvedSchema = $schema ?? $this->fetchSchema;
 		$this->expandStreamableSelections();
@@ -1245,7 +1206,7 @@ final class SelectQuery implements QuerySourceInterface
 			$this,
 			$executor,
 			$resolvedSchema,
-			$store,
+			$managed,
 		);
 	}
 

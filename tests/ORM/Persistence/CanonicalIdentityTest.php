@@ -67,7 +67,7 @@ final class CanonicalIdentityTest extends TestCase
 		$session = new Session($database, $items->getRegistry());
 		$dto = (object) ['itemId' => 7, 'id' => 'A'];
 		$row = $session->load($items, ['itemId' => 7, 'id' => 'A'], $dto);
-		self::assertSame(['itemId' => 7, 'id' => 'A'], $session->representations->getTracked($dto)->fieldBaseline);
+		self::assertSame(['itemId' => 7, 'id' => 'A'], $session->representations->getRepresentation($dto)->getValues());
 		$other = clone $dto;
 		$session->adopt($other, $session->defaultSchemaFor($items), $items->getKey(7));
 		self::assertSame($row, $session->representations->getRecord($other));
@@ -85,7 +85,7 @@ final class CanonicalIdentityTest extends TestCase
 		$session->update($dto);
 		self::assertTrue($session->flush());
 		self::assertSame(['id' => 7, 'external_code' => 'C'], $database->fetchOne('SELECT * FROM items'));
-		self::assertSame('C', $row->get('id'));
+		self::assertSame('C', $session->recordStore->getCurrent($row)->get('id'));
 		$created = $session->create(['itemId' => 8, 'id' => 'B'], $items);
 		self::assertTrue($session->flush());
 		self::assertSame(8, $created->getInternalRecord()->get('itemId'));
@@ -163,9 +163,8 @@ final class CanonicalIdentityTest extends TestCase
 	public function testForeignKeyCannotConfirmAnotherCollection(): void
 	{
 		$registry = $this->definitions();
-		$record = new Record($registry->getCollection('images'));
 		$this->expectException(InvalidArgumentException::class);
-		$record->confirmKey($registry->getCollection('copies')->getKey([9, 16]));
+		new Record($registry->getCollection('images'), $registry->getCollection('copies')->getKey([9, 16]));
 	}
 
 	public function testRejectedIdentityChangePreservesIndexesAndValues(): void

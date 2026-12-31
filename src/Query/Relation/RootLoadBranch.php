@@ -7,17 +7,15 @@ namespace ON\Data\Query\Relation;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordStore;
 
 /** @internal Root execution branch for one query fetch. */
 final class RootLoadBranch extends LoadBranch
 {
 	public function __construct(
 		private readonly SelectQuery $query,
-		?RecordStore $store = null,
+		bool $managed = false,
 	) {
-		$store?->assertUnlocked('Cannot publish reads while RecordStore is locked.');
-		parent::__construct(store: $store);
+		parent::__construct(managed: $managed);
 	}
 
 	public function seed(array $fields): Record

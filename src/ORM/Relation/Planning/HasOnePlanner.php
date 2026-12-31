@@ -4,27 +4,20 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Relation\Planning;
 
-use function array_keys;
-use function array_values;
 use function count;
 use ON\Data\Definition\Relation\HasOneRelation;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
-use ON\Data\ORM\Planning\Attempt;
+use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use function ON\Data\ORM\Relation\foreignKeyFieldMap;
-use function ON\Data\ORM\Relation\mapRefs;
-use function ON\Data\ORM\Relation\planForeignKey;
-use function ON\Data\ORM\Relation\planInverseForeignKeyUnlink;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\FieldRef;
-use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Database\Query\Expr;
 
 final readonly class HasOnePlanner implements RelationPlannerInterface
 {
-	public function plan(RelationInterface $relation, RelationMutation $mutation, RecordStore $recordStore, Attempt $attempt): void
+	public function plan(RelationInterface $relation, RelationMutation $mutation, Planning $planning): void
 	{
 		if (! $relation instanceof HasOneRelation) {
 			throw new RelationPersistenceException('HasOnePlanner requires HasOneRelation.');
@@ -43,10 +36,10 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 			throw new RelationPersistenceException("HasOne relation '{$relation->getName()}' received a target from a different collection.");
 		}
 
-		$creatingOwner = $attempt->hasPendingCreate($owner);
+		$creatingOwner = $planning->isCreating($owner);
 		$baseline = null;
 		if (! $creatingOwner) {
-			$loaded = $recordStore->follow($owner, $relation->resolveSchema());
+			$loaded = $planning->getRecords()->follow($owner, $relation->resolveSchema());
 			if ($loaded['coverage'] !== RelationCoverage::Full) {
 				throw new RelationPersistenceException(
 					"Relation '{$owner->collection->getName()}.{$relation->getName()}' requires a known baseline before changing an existing owner.",
@@ -56,28 +49,26 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 		}
 
 		if ($mutation->action === 'unlink') {
-			if ($target !== $baseline) {
+			if ($target->getIdentity() !== $baseline?->getIdentity()) {
 				throw new RelationPersistenceException("Cannot unlink target from HasOne relation '{$relation->getName()}': it does not belong to this owner.");
 			}
 			$target = null;
 		}
 
-		if ($baseline === $target) {
+		if ($baseline?->getIdentity() === $target?->getIdentity()) {
 			return;
 		}
 
-		$fk = foreignKeyFieldMap($relation, onOwner: false);
-		$ownerValues = mapRefs($owner, $fk);
-		$realized = $mutation->contribution($relation);
+		$fk = new ForeignKeyPlanner($relation, $planning);
+		$ownerValues = $owner->references($fk->fields);
 		$unlink = null;
 		if ($baseline !== null) {
-			$unlink = $attempt->unlinkCommandFor($owner, $relation->getName(), $baseline)
-				?? planInverseForeignKeyUnlink($relation, $owner, $baseline, $fk, $realized, $attempt, ExpectedAffectedRows::exactly(1));
-			$unlink->realizes($realized);
+			$unlink = $planning->reuseUnlink($owner, $relation->getName(), $baseline)
+				?? $fk->unlink($owner, $baseline, ExpectedAffectedRows::exactly(1));
 		}
 
 		if ($target !== null) {
-			$link = planForeignKey('link', $fk, $owner, $target, $attempt, realized: $realized);
+			$link = $fk->link($owner, $target);
 			if ($unlink !== null) {
 				$link->after($unlink);
 			}
@@ -95,7 +86,5 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 					->expect(ExpectedAffectedRows::exactly(1));
 			}
 		}
-
-		$attempt->markCoverageOnCommit($relation->getCollection(), array_keys($fk), array_values($ownerValues), RelationCoverage::Full);
 	}
 }

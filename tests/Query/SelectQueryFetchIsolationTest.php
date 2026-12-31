@@ -18,7 +18,6 @@ use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Record\RecordStore;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -223,25 +222,17 @@ final class SelectQueryFetchIsolationTest extends TestCase
 	public function testWritablePreparationUsesTheExecutedQueryAndSharesSchemaWithAttachment(): void
 	{
 		$handler = new class () implements WritableQuerySessionInterface {
-			public ?SelectQuery $prepared = null;
 			public ?RepresentationSchema $preparation = null;
 			public ?RepresentationSchema $attachedSchema = null;
 
-			public function getRecordStore(): RecordStore
+			public function assertWritable(RepresentationSchema $schema): void
 			{
-				return new RecordStore();
+				$this->preparation = $schema;
 			}
 
-			public function prepare(SelectQuery $query): RepresentationSchema
+			public function track(WeakMap $bindings): void
 			{
-				$this->prepared = $query;
-
-				return $this->preparation = $query->getRepresentationSchema();
-			}
-
-			public function attach(RepresentationSchema $schema, array $objects, WeakMap $bindings): void
-			{
-				$this->attachedSchema = $schema;
+				$this->attachedSchema = iterator_to_array($bindings, false)[0]->getSchema();
 			}
 		};
 		$harness = $this->database();
@@ -262,7 +253,7 @@ final class SelectQueryFetchIsolationTest extends TestCase
 
 		self::assertSame('ONE', $objects[0]->displayName);
 		self::assertNotSame($query, $executedQuery);
-		self::assertSame($handler->prepared, $executedQuery);
+		self::assertSame($handler->preparation, $executedQuery->getFetchSchema());
 		self::assertSame($handler->preparation, $handler->attachedSchema);
 		self::assertSame($handler->preparation, $query->getFetchSchema());
 		self::assertSame([], $query->getJoins());

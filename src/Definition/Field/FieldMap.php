@@ -51,15 +51,22 @@ final class FieldMap implements FieldMapInterface
 		return count($this->fields);
 	}
 
-	/**
-	 * @return list<string>
-	 */
-	public function getColumnNames(): array
+	public function getColumnNames(?array $fields = null): array
 	{
-		return array_values(array_map(
-			static fn (FieldInterface $field): string => $field->getColumn(),
-			iterator_to_array($this),
-		));
+		return array_map(fn (string $name): string => $this->get($name)->getColumn(), $fields ?? $this->getNames());
+	}
+
+	/** @return list<string> */
+	public function getDatabaseGeneratedNames(int $when): array
+	{
+		$names = [];
+		foreach ($this as $name => $field) {
+			if ($field->isDatabaseGenerated() && $field->isGeneratedWhen($when)) {
+				$names[] = $name;
+			}
+		}
+
+		return $names;
 	}
 
 	/**

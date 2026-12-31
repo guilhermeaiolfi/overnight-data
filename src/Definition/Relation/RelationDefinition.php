@@ -28,12 +28,6 @@ abstract class RelationDefinition extends DefinitionNode implements RelationInte
 		return false;
 	}
 
-	/** Null when the relation does not map a direct foreign key between its endpoints. */
-	public function foreignKeyOnOwner(): ?bool
-	{
-		return null;
-	}
-
 	public function getParent(): DefinitionInterface
 	{
 		$owner = $this->owner();

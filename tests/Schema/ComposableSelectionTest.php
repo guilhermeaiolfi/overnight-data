@@ -17,7 +17,6 @@ use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Record\RecordStore;
 use ON\Data\Schema\Computed;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
@@ -181,8 +180,8 @@ final class ComposableSelectionTest extends TestCase
 		[$first, $second] = $order->products;
 		$productRecord = $session->representations->getRecord($first);
 		self::assertSame($productRecord, $session->representations->getRecord($second));
-		$firstOccurrence = $session->representations->getTracked($first)->occurrence;
-		$secondOccurrence = $session->representations->getTracked($second)->occurrence;
+		$firstOccurrence = $session->representations->getRepresentation($first)->getOccurrence();
+		$secondOccurrence = $session->representations->getRepresentation($second)->getOccurrence();
 		self::assertNotSame($firstOccurrence, $secondOccurrence);
 		$firstRep = $session->representations->getRepresentation($first);
 		$secondRep = $session->representations->getRepresentation($second);
@@ -212,6 +211,16 @@ final class ComposableSelectionTest extends TestCase
 		$author->name = 'Jane';
 		self::assertTrue($session->flush());
 		self::assertSame(['label' => 'Jane'], (array) $post);
+	}
+
+	public function testComputedFlatInputIsIndependentOfTheNestedAuthorFilter(): void
+	{
+		[$db, $registry] = $this->makePostsDatabase();
+		$query = DataRuntime::fromDatabase($db)->query($registry->getCollection('posts'));
+		$query->select('id', new Byline());
+		$query->author->select('id')->where($query->author->id->eq(999));
+
+		self::assertSame(['id' => 10, 'byline' => 'Hello by Ada', 'author' => null], $query->fetchOne(10));
 	}
 
 	public function testComputedFlatToOneDependencyDistinguishesNullAndRequiresReadPermission(): void
@@ -306,11 +315,9 @@ final class ComposableSelectionTest extends TestCase
 			}
 		};
 
-		$store = new RecordStore();
 		$query = (new SelectQuery($users, $nullRowExecutor))->select('id', new NullableFullName());
-		$runtime = new LoadRuntime($query->copy(), $nullRowExecutor, $query->getRepresentationSchema(), $store);
-		$roots = [];
-		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
+		$runtime = new LoadRuntime($query->copy(), $nullRowExecutor, $query->getRepresentationSchema(), managed: true);
+		$rows = iterator_to_array($runtime->fetchRows(false), false);
 		self::assertSame([
 			['id' => 1, 'fullName' => 'Ada Lovelace'],
 			['id' => 1, 'fullName' => 'Ada'],
@@ -347,10 +354,9 @@ final class ComposableSelectionTest extends TestCase
 		} catch (LoadRuntimeException $error) {
 			self::assertStringContainsString('lastName', $error->getMessage());
 		}
-		$runtime2 = new LoadRuntime($query2->copy(), $absentRowExecutor, $query2->getRepresentationSchema(), new RecordStore());
-		$roots2 = [];
+		$runtime2 = new LoadRuntime($query2->copy(), $absentRowExecutor, $query2->getRepresentationSchema(), managed: true);
 		$this->expectException(LoadRuntimeException::class);
-		iterator_to_array($runtime2->fetchRows(false, $roots2), false);
+		iterator_to_array($runtime2->fetchRows(false), false);
 	}
 
 	public function testHiddenPrimaryKeyStillSupportsManagedComputedProjection(): void

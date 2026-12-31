@@ -68,7 +68,6 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 		[$field, $from, $group] = self::parseOptions($options);
 		$sources = array_unique($group === null ? $from : [...$from, $group]);
 		$columns = array_fill_keys($sources, true);
-		$reserved = [];
 		$generate = function (Command $command, Enrichment $scope) use (
 			$runtime,
 			$collection,
@@ -77,7 +76,6 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 			$from,
 			$group,
 			$columns,
-			&$reserved,
 			&$generate,
 		): ?Closure {
 			if (array_key_exists($field, $command->getAuthorizedValues())
@@ -111,7 +109,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 				throw new InvalidArgumentException('Bulk updates cannot change slug source or grouping fields.');
 			}
 
-			$key = $record?->getKey();
+			$key = $record === null ? null : $scope->getResult($record)->getKey();
 			$missing = array_diff_key($columns, $values);
 			if (! $insert && $missing !== []) {
 				if ($key === null) {
@@ -130,54 +128,34 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 
 			foreach ($values as $source => $value) {
 				if ($value instanceof PlanningValueRef) {
-					$fieldName = $value->getFieldName();
-					if ($value->record->has($fieldName)) {
+					$resolved = $scope->resolve($value);
+					if (! $resolved instanceof PlanningValueRef) {
 						$values[$source] = $runtime->getGateway()->to(
 							StorageRepresentation::class,
-							$value->record->get($fieldName),
+							$resolved,
 							PhpRepresentation::class,
 							LeafNodeResolution::fromField(
 								$collection->getFields()->get($source),
 							)
 						);
-					} elseif ($source !== $group || in_array($source, $from, true) || ! $scope->isCreating($value->record)) {
+					} else {
 						throw new InvalidArgumentException("Slug source '$source' must be available before SQL execution.");
 					}
 				}
 			}
 
 			$partition = [];
-			$partitionKey = '';
 			if ($group !== null) {
 				$value = $values[$group] ?? null;
 				if ($value === null) {
-					if (! $scope->isStalled()) {
-						return $generate;
-					}
-
-					throw new InvalidArgumentException("Slug grouping field '$group' must be populated before slug generation.");
+					return $scope->retry($generate, new InvalidArgumentException("Slug grouping field '$group' must be populated before slug generation."));
 				}
-				if ($value instanceof PlanningValueRef) {
-					$partitionKey = 'ref:' . spl_object_id($value->record) . ':' . $value->getFieldName();
-				} else {
-					$partition[$group] = $value;
-					$partitionKey = serialize($runtime->getGateway()->to(
-						PhpRepresentation::class,
-						$value,
-						StorageRepresentation::class,
-						LeafNodeResolution::fromField($collection->getFields()->get($group)),
-					));
-				}
+				$partition[$group] = $value;
 			}
 
 			$base = $this->base($from, $values);
-			$taken = $reserved[$partitionKey] ?? [];
-			if ($group === null || $partition !== []) {
-				$taken += $this->existing($runtime->query($collection), $insert ? null : $key, $field, $base, $partition);
-			}
-
+			$taken = $this->existing($runtime->query($collection), $insert ? null : $key, $field, $base, $partition);
 			$slug = $this->available($base, $taken);
-			$reserved[$partitionKey][$slug] = true;
 			$command->values->set($field, $runtime->getGateway()->to(
 				PhpRepresentation::class,
 				$slug,

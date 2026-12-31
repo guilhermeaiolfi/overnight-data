@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Persistence;
 
 use LogicException;
 use ON\Data\Database\Query\SelectTranslator;
+use ON\Data\Database\StorageValues;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
@@ -16,7 +17,6 @@ use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\Execution;
 use ON\Data\Operation\OperationContext;
-use ON\Data\ORM\Execution\StorageValues;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\NestedCreation;
@@ -118,6 +118,7 @@ final readonly class SessionAccess
 		?string $relation = null,
 		?UnitEnum $permission = null,
 		bool $checkingWriteResult = false,
+		array $fields = [],
 	): OperationContext {
 		return new OperationContext(
 			$col,
@@ -125,6 +126,7 @@ final readonly class SessionAccess
 			$this->execution?->user,
 			$identity === null ? null : $col->getKeyFromRecord(FieldValues::toPhp($col, $identity, $this->gateway)),
 			data: $data,
+			fields: $fields,
 			parent: $parent,
 			relation: $relation,
 			permission: $permission,
@@ -223,7 +225,7 @@ final readonly class SessionAccess
 
 	private function recordIdentity(Record $row, ?Attempt $attempt): ?array
 	{
-		return $row->getKey()?->getValues() ?? $attempt?->provisionalKey($row)?->getValues();
+		return ($attempt?->getResult($row) ?? $row)->getKey()?->getValues();
 	}
 
 	private function verifyEndpoint(Record $row, ScopeContext $scope, ?array $identity = null): void
@@ -290,6 +292,24 @@ final readonly class SessionAccess
 		return $this->operation($col, $action, $identity, $authorizedFields, $parent, $relation, $cmd->permission, $checkingWriteResult);
 	}
 
+	/** Recovery reads an existing row, including fields the INSERT did not supply. */
+	public function authorizeRecovery(Record $row): void
+	{
+		if ($this->execution === null) {
+			return;
+		}
+		$identity = $row->getKey()?->getValues();
+		$operation = $this->operation(
+			$row->collection,
+			$identity === null ? Action::List : Action::Get,
+			$identity,
+			[],
+			fields: array_keys($row->getFields()),
+		);
+		$scope = $this->authorizeAndPlan($operation);
+		$this->verifyRows($row->collection, $scope, [$this->storage->encode($row->collection, $identity ?? [])]);
+	}
+
 	public function forCommand(Command $cmd, array $authorizedFields, ?array $identity = null, bool $checkingWriteResult = false): ScopeContext
 	{
 		if ($cmd->permission !== null && $this->operationFor($cmd->getCollection(), $cmd->permission) !== $cmd->logicalOperation) {
@@ -319,15 +339,15 @@ final readonly class SessionAccess
 		array $payloads,
 		array $values,
 	): array {
-		$realized = array_filter($cmd->getRealizedItems(), static fn ($item) => ! $item instanceof ChangeSet);
-		if ($cmd->ignoresIfExists() || count($creation->origins) !== count($realized)) {
+		$sources = array_column($attempt->plan->getMutations($cmd), 'source');
+		if ($cmd->getEndpoints() !== [] || count($creation->origins) !== count($sources)) {
 			$this->deny();
 		}
 		$scopes = [];
 		$keys = [];
 		foreach ($creation->origins as $origin) {
 			$link = $origin['link'];
-			if (! in_array($link, $realized, true)) {
+			if (! in_array($link, $sources, true)) {
 				$this->deny();
 			}
 			$parent = $this->nestedParentOperation($origin['owner'], $link, $attempt);
@@ -557,7 +577,7 @@ final readonly class SessionAccess
 	/** Validate the actual deleted keys before dispatch or publication.
 	 * @param list<array<string, mixed>> $rows
 	 */
-	public function authorizeDeletedKeys(Command $command, array $rows): void
+	public function authorizeDeletedKeys(Command $command, array $rows, Attempt $attempt): void
 	{
 		if (! $this->requiresDeleteKeys($command)) {
 			return;
@@ -565,9 +585,10 @@ final readonly class SessionAccess
 		$owner = $command->source->getRecord();
 		$parent = null;
 		$relation = null;
-		foreach ($command->getRealizedItems() as $item) {
+		foreach ($attempt->plan->getMutations($command) as $mutation) {
+			$item = $mutation->source;
 			if ($owner !== null && $item instanceof RelationReplace) {
-				$parent = $this->operation($owner->collection, Action::Update, $owner->getKey()?->getValues(), []);
+				$parent = $this->operation($owner->collection, Action::Update, $this->recordIdentity($owner, $attempt), []);
 				$relation = $item->relation;
 
 				break;

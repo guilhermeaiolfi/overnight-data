@@ -11,7 +11,9 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\ExecutionHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\Policy\AllowAllPolicy;
@@ -91,6 +93,49 @@ final class BulkUpdateReadbackTest extends TestCase
 		self::assertSame(['plain', 'seed', 'seed'], $this->labels());
 	}
 
+	public function testCascadeReadbackSeesOwnChangesWithoutLockingUnrelatedChildren(): void
+	{
+		$this->pdo->exec('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+		$this->pdo->exec("UPDATE {$this->table} SET tenant_id = id * 10");
+		$this->pdo->exec("ALTER TABLE {$this->table} ADD UNIQUE (tenant_id)");
+		$children = $this->table . '_children';
+		$this->pdo->exec("CREATE TABLE $children (id INT PRIMARY KEY, tenant_id INT, label INT DEFAULT 0,
+			FOREIGN KEY (tenant_id) REFERENCES {$this->table}(tenant_id) ON UPDATE CASCADE) ENGINE=InnoDB");
+
+		try {
+			$this->pdo->exec("INSERT INTO $children (id, tenant_id) VALUES (1, 10), (2, 30)");
+			$definitions = new Definitions();
+			$items = $definitions->collection($this->table)->primaryKey('id');
+			$items->field('id', 'int');
+			$items->field('tenant_id', 'int');
+			$items->unique('tenant_id');
+			$child = $definitions->collection($children)->primaryKey('id');
+			$child->field('id', 'int');
+			$child->field('tenant_id', 'int');
+			$child->belongsTo('item', $this->table)->innerKey('tenant_id')->outerKey('tenant_id')->onUpdate('cascade');
+			$registry = $definitions->build();
+			$session = new Session(Database::fromPdo($this->pdo), $registry);
+			$child = $registry->getCollection($children);
+			$session->load($child, ['id' => 1, 'tenant_id' => 10]);
+			$session->load($child, ['id' => 2, 'tenant_id' => 30]);
+
+			$other = $this->connect();
+			$other->exec('SET innodb_lock_wait_timeout = 1');
+			$session->on(CommandHook::BeforeExecute, function () use ($children, $other): void {
+				self::assertSame(10, $this->pdo->query("SELECT tenant_id FROM $children WHERE id = 1")->fetchColumn());
+				$other->exec("UPDATE $children SET label = 1 WHERE id = 2");
+			});
+			$session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $tx) use ($child, $children, $other): void {
+				self::assertSame(11, $tx->getRecord($child->getKey(1))->get('tenant_id'));
+				self::assertSame(1, $other->exec("UPDATE $children SET label = 2 WHERE id = 2"));
+			});
+			$session->update(['id' => 1, 'tenant_id' => 11], $registry->getCollection($this->table));
+			self::assertTrue($session->flush());
+		} finally {
+			$this->pdo->exec("DROP TABLE $children");
+		}
+	}
+
 	public function testPlainNoOpRefreshesOnlyTrackedMatchesAcrossAnOlderSnapshot(): void
 	{
 		$this->pdo->exec('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
@@ -117,7 +162,8 @@ final class BulkUpdateReadbackTest extends TestCase
 
 		self::assertTrue($session->flush());
 		self::assertSame('same', $byId[1]->label);
-		self::assertSame('same', $record->get('label'));
+		self::assertSame('seed', $record->get('label'));
+		self::assertSame('same', $session->recordStore->find($items->getKey(1))->get('label'));
 		self::assertSame('seed', $byId[2]->label);
 		self::assertNull($session->recordStore->find($items->getKey(3)));
 		self::assertCount(3, $this->pdo->statements);

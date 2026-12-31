@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Query\Relation;
 
 use ON\Data\Database\Exception\UnsupportedQueryException;
-use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Mapper\Support\CompiledArrayPaths;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Expression\AggregateExpression;
@@ -32,9 +31,6 @@ final class FetchMapping
 
 	/** @var array<int, FetchColumns> */
 	private array $columns = [];
-
-	/** @var array<int, array<string, array{CollectionInterface, array<string, string>}>> */
-	private array $flatKeys = [];
 
 	/** @internal */
 	public function getColumns(LoadBranch $branch): FetchColumns
@@ -308,8 +304,9 @@ final class FetchMapping
 	 * Read a planned scalar. An absent optional child projects null, while an
 	 * omitted executor column supplies no value, even for a nullable field.
 	 * @param array<int|string, Record|array<string, mixed>> $sources Occurrence-specific fields.
+	 * @param array<string, mixed>|null $extras
 	 */
-	public function readValue(LoadBranch $branch, Record $record, array $sources, RepresentationNodeInterface $node, mixed &$value): bool
+	public function readValue(LoadBranch $branch, Record $record, array $sources, RepresentationNodeInterface $node, mixed &$value, ?array $extras = null): bool
 	{
 		if ($node instanceof FieldNode && isset($sources[$node->getSourcePathKey()])) {
 			return self::readField($sources[$node->getSourcePathKey()], $node->getFieldName(), $value);
@@ -317,6 +314,15 @@ final class FetchMapping
 
 		$alias = $this->getColumns($branch)->getProjectionAlias($node->getPath());
 		if ($alias !== null) {
+			if ($extras !== null) {
+				if (! array_key_exists($alias, $extras)) {
+					return false;
+				}
+				$value = $extras[$alias];
+
+				return true;
+			}
+
 			return $branch->readProjection($record, $alias, $value);
 		}
 
@@ -329,26 +335,30 @@ final class FetchMapping
 	 * absent columns from explicit nulls and preventing record-reuse leakage on sparse rows.
 	 *
 	 * @param array<int|string, Record|array<string, mixed>> $sources
-	 * @param array<string, mixed>|null $rowFields
+	 * @param array<string, mixed>|null $extras
 	 */
 	public function readInput(
 		LoadBranch $branch,
 		Record $record,
 		array $sources,
-		?array $rowFields,
-		string $representedKey,
 		FieldNode $input,
 		mixed &$value,
+		?array $extras = null,
 	): bool {
 		$sourceKey = $input->getSourcePathKey();
 		$fieldName = $input->getFieldName();
 
-		if ($rowFields !== null && $sourceKey === $representedKey) {
-			return self::readField($rowFields, $fieldName, $value);
-		}
-
 		$alias = $this->getColumns($branch)->getPrivateAlias($sourceKey, $fieldName);
 		if ($alias !== null) {
+			if ($extras !== null) {
+				if (! array_key_exists($alias, $extras)) {
+					return false;
+				}
+				$value = $extras[$alias];
+
+				return true;
+			}
+
 			return $branch->readProjection($record, $alias, $value);
 		}
 		if (isset($sources[$sourceKey])) {
@@ -378,17 +388,14 @@ final class FetchMapping
 		// Only to-one paths are delegated to loaded children during planning.
 		foreach ($path as $segment) {
 			$branch = $branch->getChild($segment);
-			$record = $branch->getMembers($record);
-			if ($record === null) {
+			$members = $branch->getMembers($record);
+			if ($members === []) {
 				$value = null;
 
 				return true;
 			}
-			if (is_array($record) && isset($record['target'])) {
-				$record = $record['target'];
-			} elseif (is_array($record)) {
-				return false;
-			}
+			$first = $members[0];
+			$record = is_array($first) ? $first['target'] : $first;
 		}
 
 		return self::readField($record, $field, $value);
@@ -433,7 +440,7 @@ final class FetchMapping
 			}
 
 			if (! $this->isMapped($branch)) {
-				throw new RelationLoaderException("Flat field '{$path}' requires a loaded to-one relation or a query source.");
+				throw new RelationLoaderException("Flat field '{$path}' requires an unfiltered, unpaginated to-one path or a query source.");
 			}
 			$key = $field->getSourcePathKey();
 			$this->sources[spl_object_id($branch)][$key] ??= $this->resolveFlatSource($branch, $sourcePath);
@@ -451,83 +458,6 @@ final class FetchMapping
 			$this->ensureField($branch, $fieldName);
 		} else {
 			$branch->requireFields([$fieldName]);
-		}
-	}
-
-	/**
-	 * Preserve the paired keys of flat to-one joins that have no separate loader.
-	 */
-	public function planFlatKeys(LoadBranch $branch): void
-	{
-		$schema = $branch->getRepresentationSchema();
-		$id = spl_object_id($branch);
-		$keys = [];
-		foreach ($schema->getSources() as $source) {
-			$path = $source->getSelectionPath();
-			if (! $path || ! isset($this->sources[$id][$source->getPathKey()])) {
-				continue;
-			}
-			$prefix = $schema->getRepresentedPath();
-			$links = array_slice($source->getSourceLinks(), count($prefix));
-			foreach ($links as $i => $step) {
-				$linksAtStep = $step->getRelationPath()->navigationPath();
-				if (count($linksAtStep) !== 1 || $linksAtStep[0]->cardinality->isMany()) {
-					break;
-				}
-				$link = $linksAtStep[0];
-				$this->bindFlatKeys($branch, $keys, $prefix, $link->source, $link->keys->getLeftFields());
-				$prefix[] = $path[$i];
-				$key = FieldNode::sourcePathKey($prefix);
-				$this->sources[$id][$key] ??= $this->resolveFlatSource($branch, array_slice($path, 0, $i + 1));
-				$this->bindFlatKeys($branch, $keys, $prefix, $link->target, $link->keys->getRightFields());
-			}
-		}
-
-		if ($keys !== []) {
-			$this->flatKeys[$id] = $keys;
-		}
-	}
-
-	public function hasFlatKeys(LoadBranch $branch): bool
-	{
-		return isset($this->flatKeys[spl_object_id($branch)]);
-	}
-
-	public function ingestFlatKeys(LoadBranch $branch, array $sqlRow): void
-	{
-		foreach ($this->flatKeys[spl_object_id($branch)] ?? [] as [$collection, $columns]) {
-			$row = [];
-			foreach ($columns as $name => $alias) {
-				if (! array_key_exists($alias, $sqlRow)) {
-					continue 2;
-				}
-				$row[$name] = $sqlRow[$alias];
-			}
-			if (LoadBranch::extractKeyTuple($collection->getPrimaryKey(), $row) !== null) {
-				$branch->ingest($collection, $row);
-			}
-		}
-	}
-
-	/**
-	 * @param array<string, array{CollectionInterface, array<string, string>}> $keys
-	 * @param list<string> $path
-	 * @param list<string> $fields
-	 */
-	private function bindFlatKeys(LoadBranch $branch, array &$keys, array $path, CollectionInterface $collection, array $fields): void
-	{
-		if (! $collection->hasPrimaryKey()) {
-			return;
-		}
-		$pk = $collection->getPrimaryKey();
-		// Selected sources already supply their primary keys.
-		if (array_diff($fields, $pk) === [] && $branch->getRepresentationSchema()->getSource($path) !== null) {
-			return;
-		}
-		$key = FieldNode::sourcePathKey($path);
-		$keys[$key] ??= [$collection, []];
-		foreach ([...$pk, ...$fields] as $name) {
-			$keys[$key][1][$name] = $this->ensureField($branch, $name, $key);
 		}
 	}
 
@@ -593,7 +523,7 @@ final class FetchMapping
 	}
 
 	/**
-	 * Loaded to-one child destination matching a relative source path, or null.
+	 * A flat field can reuse a loaded path only if every step preserves membership.
 	 *
 	 * @param list<string> $relativePath
 	 */
@@ -609,9 +539,11 @@ final class FetchMapping
 			$next = null;
 
 			foreach ($current->getChildren() as $child) {
+				$selection = $child->getSelection();
 				if (
-					$child->getSelection()->getName() === $segment
-					&& $child->getSelection()->isSelected()
+					$selection->getName() === $segment
+					&& $selection->isSelected()
+					&& ! $selection->hasMembershipConstraints()
 				) {
 					$next = $child->getResult();
 

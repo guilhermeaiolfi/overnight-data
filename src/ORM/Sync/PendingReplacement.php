@@ -30,7 +30,7 @@ final readonly class PendingReplacement
 
 	public function references(Record $record): bool
 	{
-		return $this->owner === $record || in_array($record, $this->targets, true);
+		return $this->owner->getIdentity() === $record->getIdentity() || $record->isIn($this->targets);
 	}
 
 	public function beginEdits(int $phase): ?ReplacementEdits

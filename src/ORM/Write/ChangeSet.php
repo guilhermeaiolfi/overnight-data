@@ -36,7 +36,6 @@ final class ChangeSet
 	public readonly ReturningFields $returning;
 
 	private ConditionList $conditions;
-	private ?ConditionList $frozenConditions = null;
 	private ExpectedAffectedRows $expectedRows;
 	private bool $allowAll = false;
 	private bool $frozen = false;
@@ -178,8 +177,8 @@ final class ChangeSet
 	 */
 	public function getConditions(): ConditionList
 	{
-		if ($this->frozenConditions !== null) {
-			return $this->frozenConditions->cloneList();
+		if ($this->frozen) {
+			return $this->conditions->cloneList();
 		}
 
 		return $this->conditions;
@@ -279,7 +278,7 @@ final class ChangeSet
 			FieldRef::assertConditionBelongsTo($condition, $this->getCollection());
 		}
 
-		$this->frozenConditions = $this->conditions->cloneList();
+		$this->conditions = $this->conditions->cloneList();
 		$this->frozen = true;
 		$this->values->freeze();
 		$this->returning->freeze();

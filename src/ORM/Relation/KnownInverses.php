@@ -9,10 +9,9 @@ use function array_diff;
 use function array_keys;
 use function array_values;
 use function count;
-use function in_array;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\FixedTargetRelationInterface;
+use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Hook\HookRegistry;
@@ -30,7 +29,6 @@ use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
-use function spl_object_id;
 
 /** Exposes inverse deltas to hooks and to the commands that perform the write. */
 final class KnownInverses
@@ -43,7 +41,6 @@ final class KnownInverses
 		Attempt $attempt,
 		?HookRegistry $hooks,
 	): void {
-		$sources = [];
 		$explicit = [];
 		foreach ($changes as $change) {
 			$owner = $change->getRecord();
@@ -51,31 +48,31 @@ final class KnownInverses
 				continue;
 			}
 			foreach ($change->getRelations() as $delta) {
-				$sources[spl_object_id($delta)] = $owner;
-				$explicit[spl_object_id($owner)][$delta->relation][] = $delta;
+				$explicit[$owner->getIdentity()][$delta->relation][] = $delta;
 			}
 		}
 
 		$observations = [];
 		$links = [];
 		foreach ($commands as $command) {
-			foreach ($command->getRealizedItems() as $delta) {
-				$owner = $sources[spl_object_id($delta)] ?? null;
-				if ($owner === null) {
+			foreach ($attempt->plan->getMutations($command) as $mutation) {
+				$owner = $mutation->owner;
+				$delta = $mutation->source;
+				if ($delta === null) {
 					continue;
 				}
 				$relation = $owner->collection->getRelation($delta->relation);
-				$onOwner = self::eligibleForeignKeySide($relation);
-				if ($onOwner === null) {
+				$side = self::eligibleForeignKeySide($relation);
+				if ($side === null) {
 					continue;
 				}
-				foreach (self::inverseLinks($relation, $onOwner, $owner, $delta, $command, $recordStore, $attempt) as [$inverse, $name, $action, $target]) {
-					$ownerId = spl_object_id($inverse);
+				foreach (self::inverseLinks($relation, $side, $owner, $delta, $command, $recordStore, $attempt) as [$inverse, $name, $action, $target]) {
+					$ownerId = $inverse->getIdentity();
 					if (self::contains($explicit[$ownerId][$name] ?? [], $action, $target)) {
 						continue;
 					}
 					$change = $observations[$ownerId] ??= ChangeSet::relational($inverse, Origin::Inferred);
-					$targetId = spl_object_id($target);
+					$targetId = $target->getIdentity();
 					$link = $links[$ownerId][$name][$action][$targetId] ??= $action === 'link'
 						? $change->link($name, $target)
 						: $change->unlink($name, $target);
@@ -96,20 +93,22 @@ final class KnownInverses
 
 	private static function inverseLinks(
 		RelationInterface $relation,
-		bool $onOwner,
+		ReferenceSide $side,
 		Record $owner,
 		RelationLink|RelationReplace $delta,
 		Command $command,
 		RecordStore $recordStore,
 		Attempt $attempt,
 	): iterable {
-		$fk = foreignKeyFieldMap($relation, $onOwner);
+		$onOwner = $side === ReferenceSide::SOURCE;
+		$keys = RelationTarget::requireFixed($relation)->getKeyPairing();
+		$fk = ($onOwner ? $keys : $keys->reverse())->getMap();
 		$targetCollection = RelationTarget::requireFixed($relation)->getCollection();
 		$parents = $onOwner ? $targetCollection : $owner->collection;
 		$children = $onOwner ? $owner->collection : $targetCollection;
-		$hasMany = self::matching($parents, $children, false, $fk);
+		$hasMany = self::matching($parents, $children, ReferenceSide::TARGET, $fk);
 		$belongsTo = ! $onOwner
-			? self::matching($children, $parents, true, $fk)
+			? self::matching($children, $parents, ReferenceSide::SOURCE, $fk)
 			: [];
 
 		if ($onOwner) {
@@ -119,14 +118,14 @@ final class KnownInverses
 			$target = $delta instanceof RelationLink ? $delta->target : ($delta->targets[0] ?? null);
 			$old = self::previousOwner($owner, $parents, $fk, $target, $recordStore, $attempt);
 			if ($delta instanceof RelationLink && $delta->action === 'unlink') {
-				if ($old !== null && $old !== $target) {
+				if ($old !== null && $old->getIdentity() !== $target->getIdentity()) {
 					return;
 				}
 				$old = $target;
 				$target = null;
 			}
 
-			if ($old !== $target) {
+			if ($old?->getIdentity() !== $target?->getIdentity()) {
 				foreach ($hasMany as $name) {
 					if ($old !== null) {
 						yield [$old, $name, 'unlink', $owner];
@@ -146,7 +145,7 @@ final class KnownInverses
 			$tuple = $owner->getScalarTuple(array_values($fk));
 			if ($delta instanceof RelationReplace && $tuple !== null && $belongsTo !== []) {
 				foreach ($recordStore->query(new RecordSlice($children, array_keys($fk), $tuple)) as $member) {
-					if (! in_array($member, $delta->targets, true)) {
+					if (! $member->isIn($delta->targets)) {
 						foreach ($belongsTo as $name) {
 							yield [$member, $name, 'unlink', $owner];
 						}
@@ -159,7 +158,7 @@ final class KnownInverses
 
 		$old = self::previousOwner($child, $parents, $fk, $owner, $recordStore, $attempt);
 		if ($delta instanceof RelationLink && $delta->action === 'unlink') {
-			if ($old === null || $old === $owner) {
+			if ($old === null || $owner->getIdentity() === $old->getIdentity()) {
 				foreach ($belongsTo as $name) {
 					yield [$child, $name, 'unlink', $owner];
 				}
@@ -168,7 +167,7 @@ final class KnownInverses
 			return;
 		}
 
-		if ($old !== $owner) {
+		if ($owner->getIdentity() !== $old?->getIdentity()) {
 			foreach ($belongsTo as $name) {
 				yield [$child, $name, 'link', $owner];
 			}
@@ -210,13 +209,13 @@ final class KnownInverses
 			: null;
 	}
 
-	private static function matching(CollectionInterface $owner, CollectionInterface $target, bool $onOwner, array $fk): array
+	private static function matching(CollectionInterface $owner, CollectionInterface $target, ReferenceSide $side, array $fk): array
 	{
 		$names = [];
 		foreach ($owner->getRelations() as $candidate) {
-			if ($candidate instanceof FixedTargetRelationInterface && self::eligibleForeignKeySide($candidate) === $onOwner
+			if ($candidate instanceof FixedTargetRelationInterface && self::eligibleForeignKeySide($candidate) === $side
 				&& $candidate->getCollection() === $target
-				&& foreignKeyFieldMap($candidate, $onOwner) == $fk
+				&& ($side === ReferenceSide::SOURCE ? $candidate->getKeyPairing() : $candidate->getKeyPairing()->reverse())->getMap() == $fk
 			) {
 				$names[] = $candidate->getName();
 			}
@@ -225,19 +224,20 @@ final class KnownInverses
 		return $names;
 	}
 
-	private static function eligibleForeignKeySide(RelationInterface $relation): ?bool
+	private static function eligibleForeignKeySide(RelationInterface $relation): ?ReferenceSide
 	{
-		if (! $relation instanceof AbstractRelation || $relation->getWhere() !== []) {
+		if ($relation->getWhere() !== []) {
 			return null;
 		}
 
 		try {
 			$loader = LoaderResolver::getLoaderClass($relation);
-			if ($loader === null || ! is_a($loader, MatchesByKeyInterface::class, true) || count($relation->getRelationPath()->navigationPath()) !== 1) {
+			$nav = $relation->getRelationPath()->navigationPath();
+			if ($loader === null || ! is_a($loader, MatchesByKeyInterface::class, true) || count($nav) !== 1) {
 				return null;
 			}
 
-			return $relation->foreignKeyOnOwner();
+			return $nav[0]->referenceSide;
 		} catch (RelationLoaderException) {
 			// Loader validation belongs to reads. An invalid loader cannot establish an inverse link.
 			return null;
@@ -248,10 +248,10 @@ final class KnownInverses
 	{
 		foreach ($deltas as $delta) {
 			if ($delta instanceof RelationLink) {
-				if ($delta->action === $action && $delta->target === $target) {
+				if ($delta->action === $action && $target->getIdentity() === $delta->target->getIdentity()) {
 					return true;
 				}
-			} elseif (in_array($target, $delta->targets, true) === ($action === 'link')) {
+			} elseif ($target->isIn($delta->targets) === ($action === 'link')) {
 				return true;
 			}
 		}

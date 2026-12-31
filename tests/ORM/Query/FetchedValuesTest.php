@@ -48,44 +48,60 @@ final class FetchedValuesTest extends TestCase
 		self::assertSame(['code' => '010'], $db->fetchRow('SELECT code FROM customers WHERE id = 10'));
 	}
 
-	#[TestWith([false, OrderLabel::class, 'REF-007', 'changed'])]
-	#[TestWith([true, OrderLabel::class, 'REF-007', 'changed'])]
-	#[TestWith([false, NumericOrder::class, 7, 8])]
-	#[TestWith([true, NumericOrder::class, 7, 8])]
-	public function testCanonicalCodeAndMappedBaselineSurviveNoOpAndRealEdit(bool $explicit, string $class, string|int $mapped, string|int $edit): void
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testDisplayGetterPreservesWritableCode(bool $explicit): void
 	{
 		[$query, $session, $db] = $this->fixture();
 		$query->select(...($explicit ? ['id', 'code'] : ['code']));
-		$order = $query->to($class)->writable($session)->fetchOne(1);
-		$tracked = $session->representations->getTracked($order);
+		$order = $query->to(OrderLabel::class)->writable($session)->fetchOne(1);
+		$tracked = $session->representations->getRepresentation($order);
 		self::assertSame('007', $tracked->getRootRecord()->get('code'));
 		self::assertSame(['id' => 1], $tracked->getRootRecord()->getKey()?->getValues());
-		self::assertSame($mapped, $order->code);
-		self::assertSame($mapped, $tracked->fieldBaseline['code']);
+		self::assertSame('REF-007', $order->getCode());
+		self::assertSame('007', $tracked->getValues()['code']);
 		if (! $explicit) {
-			self::assertArrayNotHasKey('id', $tracked->fieldBaseline);
+			self::assertArrayNotHasKey('id', $tracked->getValues());
 		}
 
 		self::assertTrue($session->flush());
 		self::assertSame([], $db->sql->fetchAll('SELECT * FROM updates'));
 		self::assertSame('007', $tracked->getRootRecord()->get('code'));
-		$order->code = $edit;
+		$order->code = '009';
 		self::assertTrue($session->flush());
 		self::assertTrue($session->flush());
-		self::assertSame([['id' => 1, 'code' => (string) $edit]], $db->sql->fetchAll('SELECT * FROM updates'));
+		self::assertSame([['id' => 1, 'code' => '009']], $db->sql->fetchAll('SELECT * FROM updates'));
 	}
 
-	public function testDirectAliasesKeepFetchedIdentityWhenConstructorChangesBothFields(): void
+	#[TestWith([NumericOrder::class])]
+	#[TestWith([PrefixedOrder::class])]
+	public function testLossyMappingCannotBecomeAWritableObservation(string $class): void
+	{
+		[$query, $session, $db] = $this->fixture();
+
+		try {
+			$query->select('code')->to($class)->writable($session)->fetchOne(1);
+			self::fail('A lossy mapping must be rejected.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString('reversible', $error->getMessage());
+		}
+
+		self::assertSame([], $session->recordStore->query($query->getCollection())->getAll());
+		self::assertTrue($session->flush());
+		self::assertSame([], $db->sql->fetchAll('SELECT * FROM updates'));
+	}
+
+	public function testDirectAliasesKeepFetchedIdentity(): void
 	{
 		[$query, $session, $db] = $this->fixture();
 		$query->select($query->id->as('number'), $query->code->as('label'));
 		[$order] = $query->orderBy($query->id->asc())->to(OrderSummary::class)->writable($session)->fetchAll();
-		$tracked = $session->representations->getTracked($order);
-		self::assertTrue($tracked->representation->has('number'));
-		self::assertSame(1, $tracked->representation->get('number'));
-		self::assertTrue($tracked->representation->has('label'));
-		self::assertSame('007', $tracked->representation->get('label'));
-		self::assertSame(['number' => 101, 'label' => 'REF-007'], $tracked->fieldBaseline);
+		$tracked = $session->representations->getRepresentation($order);
+		self::assertTrue($tracked->has('number'));
+		self::assertSame(1, $tracked->get('number'));
+		self::assertTrue($tracked->has('label'));
+		self::assertSame('007', $tracked->get('label'));
+		self::assertSame(['number' => 1, 'label' => '007'], $tracked->getValues());
 		self::assertSame(['id' => 1, 'code' => '007'], $tracked->getRootRecord()->getFields());
 		self::assertNull($session->recordStore->find($query->getCollection()->getKey(101)));
 
@@ -100,22 +116,22 @@ final class FetchedValuesTest extends TestCase
 		$query->select(new ObjectSelection('info', number: 'id', label: 'customer.code'));
 		[$one, $two, $three] = $query->orderBy($query->id->asc())->to(GroupedOrder::class)->writable($session)->fetchAll();
 
-		$first = $session->representations->getTracked($one);
+		$first = $session->representations->getRepresentation($one);
 		self::assertSame(['id' => 1], $first->getRootRecord()->getKey()?->getValues());
-		self::assertSame(['info.number' => 101, 'info.label' => 'REF-009'], $first->fieldBaseline);
-		self::assertSame('009', $first->getRecordForSourceKey('customer')->get('code'));
-		$second = $session->representations->getTracked($two);
-		self::assertSame('missing', $second->fieldBaseline['info.label']);
-		self::assertArrayHasKey('code', $second->getRecordForSourceKey('customer')->getFields());
-		self::assertNull($second->getRecordForSourceKey('customer')->get('code'));
-		self::assertSame('missing', $three->info->label);
-		self::assertTrue($first->representation->has('info.label'));
-		self::assertSame('009', $first->representation->get('info.label'));
-		self::assertTrue($second->representation->has('info.label'));
-		self::assertNull($second->representation->get('info.label'));
+		self::assertSame(['info.number' => 1, 'info.label' => '009'], $first->getValues());
+		self::assertSame('009', $first->getSource('customer')->get('code'));
+		$second = $session->representations->getRepresentation($two);
+		self::assertNull($second->getValues()['info.label']);
+		self::assertArrayHasKey('code', $second->getSource('customer')->getFields());
+		self::assertNull($second->getSource('customer')->get('code'));
+		self::assertNull($three->info->label);
+		self::assertTrue($first->has('info.label'));
+		self::assertSame('009', $first->get('info.label'));
+		self::assertTrue($second->has('info.label'));
+		self::assertNull($second->get('info.label'));
 		self::assertTrue($session->representations->getRepresentation($three)->has('info.label'));
 		self::assertNull($session->representations->getRepresentation($three)->get('info.label'));
-		self::assertNull($session->representations->getTracked($three)->getRecordForSourceKey('customer'));
+		self::assertNull($session->representations->getRepresentation($three)->getSource('customer'));
 
 		self::assertTrue($session->flush());
 		$two->info->label = 'new';
@@ -135,17 +151,17 @@ final class FetchedValuesTest extends TestCase
 		$separate ? $customer->separate() : $customer->join();
 
 		$order = $query->to(OrderWithCustomer::class)->writable($session)->fetchOne(1);
-		$parent = $session->representations->getTracked($order);
-		$child = $session->representations->getTracked($order->customer);
-		self::assertSame($parent->getRecordForSourceKey('customer'), $child->getRootRecord());
+		$parent = $session->representations->getRepresentation($order);
+		$child = $session->representations->getRepresentation($order->customer);
+		self::assertSame($parent->getSource('customer'), $child->getRootRecord());
 		self::assertSame(['id' => 10], $child->getRootRecord()->getKey()?->getValues());
 		self::assertSame('009', $child->getRootRecord()->get('code'));
-		self::assertSame(9, $parent->fieldBaseline['customerCode']);
-		self::assertSame(['number' => 110, 'label' => 'REF-009'], $child->fieldBaseline);
+		self::assertSame('009', $parent->getValues()['customerCode']);
+		self::assertSame(['number' => 10, 'label' => '009'], $child->getValues());
 		$order->customer->label = '010';
 		self::assertTrue($session->flush());
 		self::assertSame(['code' => '010'], $db->fetchRow('SELECT code FROM customers WHERE id = 10'));
-		self::assertSame(10, $order->customerCode);
+		self::assertSame('010', $order->customerCode);
 	}
 
 	public function testFailedMappingDoesNotPublishAnySourceOrChangeAnEarlierBaseline(): void
@@ -153,7 +169,7 @@ final class FetchedValuesTest extends TestCase
 		[$query, $session, $db] = $this->fixture();
 		$query->select('code')->to(OrderLabel::class)->writable($session);
 		$order = $query->fetchOne(1);
-		$tracked = $session->representations->getTracked($order);
+		$tracked = $session->representations->getRepresentation($order);
 		$order->code = 'pending';
 		$db->exec("UPDATE orders SET external_code = 'fresh' WHERE id = 1");
 		$db->exec("UPDATE orders SET external_code = 'reject' WHERE id = 3");
@@ -171,10 +187,10 @@ final class FetchedValuesTest extends TestCase
 		} finally {
 			OrderLabel::$observe = null;
 		}
-		self::assertSame(['fresh', 'fresh', 'fresh'], $duringMapping);
+		self::assertSame(['007', '007', '007'], $duringMapping);
 		self::assertSame([$tracked->getRootRecord()], $session->recordStore->query($query->getCollection())->getAll());
 		self::assertSame('007', $tracked->getRootRecord()->get('code'));
-		self::assertSame(['code' => 'REF-007'], $tracked->fieldBaseline);
+		self::assertSame(['code' => '007'], $tracked->getValues());
 		self::assertSame('pending', $order->code);
 	}
 
@@ -219,6 +235,19 @@ final class OrderLabel
 		if ($code === 'reject') {
 			throw new RuntimeException('Rejected code');
 		}
+		$this->code = $code;
+	}
+
+	public function getCode(): string
+	{
+		return 'REF-' . $this->code;
+	}
+}
+
+final class PrefixedOrder
+{
+	public function __construct(public string $code)
+	{
 		$this->code = 'REF-' . $code;
 	}
 }
@@ -230,14 +259,8 @@ final class NumericOrder
 
 final class OrderSummary
 {
-	public string $label;
+	public ?string $label;
 	public int $number;
-
-	public function __construct(int $number, ?string $label)
-	{
-		$this->number = 100 + $number;
-		$this->label = $label === null ? 'missing' : 'REF-' . $label;
-	}
 }
 
 final class GroupedOrder
@@ -247,6 +270,6 @@ final class GroupedOrder
 
 final class OrderWithCustomer
 {
-	public int $customerCode;
+	public string $customerCode;
 	public OrderSummary $customer;
 }

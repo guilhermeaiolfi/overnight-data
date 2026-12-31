@@ -55,9 +55,6 @@ class Collection extends DefinitionNode implements CollectionInterface
 	/** @var list<list<string>>|null */
 	private ?array $uniqueKeys = null;
 
-	/** @var list<list<string>>|null */
-	private ?array $uniqueKeyColumns = null;
-
 	/**
 	 * @param array<string, mixed> $values
 	 * @param array<string, array<string, mixed>> $rawChildren
@@ -596,24 +593,6 @@ class Collection extends DefinitionNode implements CollectionInterface
 		return $keys;
 	}
 
-	public function getUniqueKeyColumns(): array
-	{
-		if ($this->uniqueKeyColumns !== null) {
-			return $this->uniqueKeyColumns;
-		}
-
-		$keys = [];
-		foreach ($this->getUniqueKeys() as $fields) {
-			$keys[] = array_map(fn (string $name): string => $this->fields->get($name)->getColumn(), $fields);
-		}
-
-		if ($this->isBuilt()) {
-			$this->uniqueKeyColumns = $keys;
-		}
-
-		return $keys;
-	}
-
 	public function isCompositePrimaryKey(): bool
 	{
 		return count($this->getPrimaryKey()) > 1;
@@ -691,12 +670,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function getVisibleColumns(): array
 	{
-		$columns = [];
-		foreach ($this->getVisibleFields() as $fieldName) {
-			$columns[] = $this->fields->get($fieldName)->getColumn();
-		}
-
-		return $columns;
+		return $this->fields->getColumnNames($this->getVisibleFields());
 	}
 
 	public function getFieldNameByColumn(string $columnName): ?string

@@ -11,6 +11,8 @@ use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\Record\Record;
+use ON\Data\Record\ValueRef;
 
 /** Capability valid until the end of the cooperative hook point, including its continuations. */
 trait HookScope
@@ -24,7 +26,7 @@ trait HookScope
 	}
 
 	/** @internal @param list<Closure> $handlers */
-	public static function dispatch(array $handlers, ChangeSet|Command|Outcome $item, Attempt $attempt, ?Closure $fingerprint = null): void
+	public static function dispatch(array $handlers, ChangeSet|Command|Outcome|array $item, Attempt $attempt, ?Closure $fingerprint = null): void
 	{
 		if (! $handlers) {
 			return;
@@ -32,7 +34,7 @@ trait HookScope
 		(new self($attempt))->invoke($handlers, $item, $fingerprint);
 	}
 
-	private function invoke(array $handlers, ChangeSet|Command|Outcome $item, ?Closure $fingerprint = null): void
+	private function invoke(array $handlers, ChangeSet|Command|Outcome|array $item, ?Closure $fingerprint = null): void
 	{
 		try {
 			HookDispatcher::dispatch($handlers, [$item, $this], $this->active(), $fingerprint);
@@ -44,6 +46,24 @@ trait HookScope
 	private function active(): Attempt
 	{
 		return $this->attempt ?? throw new LogicException('Hook scope has expired.');
+	}
+
+	public function getResult(Record $target): Record
+	{
+		return $this->active()->getResult($target);
+	}
+
+	public function getCurrent(Record $record): Record
+	{
+		$attempt = $this->active();
+		$result = $attempt->getResult($record);
+
+		return $attempt->getStore()?->getCurrent($result) ?? $result;
+	}
+
+	public function resolve(ValueRef $reference): int|float|string|bool|null|ValueRef
+	{
+		return $this->active()->resolve($reference);
 	}
 
 	public function getNow(): DateTimeImmutable
