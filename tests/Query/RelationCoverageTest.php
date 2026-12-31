@@ -17,14 +17,17 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
+use function ON\Data\Query\x;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use stdClass;
+use Tests\ON\Data\Fixture\IntStatusEnum;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class RelationCoverageTest extends TestCase
@@ -77,6 +80,42 @@ final class RelationCoverageTest extends TestCase
 		$links->field('tagId', 'int')->column('tag_id');
 		$links->field('note', 'string');
 		$this->registry = $defs->build();
+	}
+
+	#[TestWith(['int', 'integer', [1, 2]])]
+	#[TestWith([IntStatusEnum::class, 'int', [1, 0]])]
+	#[TestWith(['bool', 'boolean', [true, false]])]
+	#[TestWith(['float', 'double', [1.5, 2.5]])]
+	#[TestWith(['bigint', 'string', ['1', '2']])]
+	#[TestWith(['string', 'string', ['1', '01']])]
+	public function testCompatibleKeysAgreeOnLoadedMembersAndFullCoverage(string $source, string $target, array $values): void
+	{
+		$column = is_string($values[0]) ? 'TEXT' : 'NUMERIC';
+		$this->pdo->exec("ALTER TABLE users ADD COLUMN code {$column}; ALTER TABLE posts ADD COLUMN owner_code {$column}");
+		foreach ($values as $index => $value) {
+			$key = is_bool($value) ? (int) $value : $value;
+			$this->pdo->prepare('UPDATE users SET code = ? WHERE id = ?')->execute([$key, $index + 1]);
+			$this->pdo->prepare('UPDATE posts SET owner_code = ? WHERE id = ?')->execute([$key, 10 * ($index + 1)]);
+		}
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('code', $source)->end();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('owner', $target)->column('owner_code');
+		$users->hasMany('posts', 'posts')->innerKey('code')->outerKey('owner');
+		$user = $definitions->build()->getCollection('users');
+
+		$query = new SelectQuery($user, $this->executor);
+		$query->select('id')->where(x()->exists($query->relatedQuery($query->posts)));
+		$query->posts->select('id', 'owner')->separate();
+		$owners = $this->fetch($query);
+		self::assertEqualsCanonicalizing([1, 2], array_column($owners, 'id'));
+		$records = $this->session->representations;
+		foreach ($owners as $dto) {
+			self::assertSame([10 * $dto->id], array_column($dto->posts, 'id'));
+			self::assertSame($values[$dto->id - 1], $dto->posts[0]->owner);
+			$result = $this->session->navigate($user->getRelation('posts'), $records->getRecord($dto));
+			self::assertSame([$records->getRecord($dto->posts[0])], $result['members']);
+			self::assertSame(RelationCoverage::Full, $result['coverage']);
+		}
 	}
 
 	public function testRootWritableProjectionFetchesAnImplicitIdentity(): void

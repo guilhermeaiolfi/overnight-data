@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Mapper;
 
+use BackedEnum;
 use Closure;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Mapper\Exception\DuplicateMapperComponentRegistrationException;
@@ -33,6 +34,7 @@ use ON\Data\Mapper\Mapper\ObjectMapper;
 use ON\Data\Mapper\Metadata\ObjectProperties;
 use ON\Data\Mapper\Policy\UnknownKeyPolicyInterface;
 use ON\Data\Mapper\Representation\RepresentationInterface;
+use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\Mapper\Resolution\LeafNodeResolutionInterface;
 use ON\Data\Mapper\Resolver\DefinitionNodeResolver;
@@ -44,6 +46,9 @@ use ON\Data\Mapper\Resolver\ReflectionPropertyNodeResolver;
 use ON\Data\Mapper\Writer\ArrayWriter;
 use ON\Data\Mapper\Writer\ObjectWriter;
 use ON\Data\Mapper\Writer\WriterInterface;
+use ReflectionEnum;
+use ReflectionMethod;
+use ReflectionNamedType;
 use stdClass;
 
 final class MapperManager
@@ -216,6 +221,24 @@ final class MapperManager
 		}
 
 		return $fieldType::getStorageType($field);
+	}
+
+	/** The non-null scalar encoded for records, independent of the SQL column type. */
+	public function getStorageScalarType(FieldInterface $field): ?string
+	{
+		$type = $this->resolveFieldType(LeafNodeResolution::fromField($field));
+		if ($type === null) {
+			return null;
+		}
+		$encoder = $this->resolveFieldTypeCodec($type, StorageRepresentation::class) ?? $type;
+		if ($encoder === BackedEnumFieldType::class && enum_exists($field->getType()) && is_a($field->getType(), BackedEnum::class, true)) {
+			return (new ReflectionEnum($field->getType()))->getBackingType()?->getName();
+		}
+
+		$return = (new ReflectionMethod($encoder, 'fromPhp'))->getReturnType();
+
+		return $return instanceof ReflectionNamedType && in_array($return->getName(), ['int', 'float', 'bool', 'string'], true)
+			? $return->getName() : null;
 	}
 
 	/**

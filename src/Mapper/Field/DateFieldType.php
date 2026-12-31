@@ -42,7 +42,7 @@ final class DateFieldType implements FieldTypeInterface, StorageTypeProviderInte
 		return self::parseDateString($value, self::STORAGE_FORMAT, $field);
 	}
 
-	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
+	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): string
 	{
 		return self::normalizeDateObject($value)->format(self::STORAGE_FORMAT);
 	}

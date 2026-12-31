@@ -93,6 +93,14 @@ Source snapshots preserve the declarations. Each `build()` works on a detached c
 
 The sealed registry stores plain metadata under `data.policy`, `data.behaviors` and `data.registryBehaviors`. Use the DSL to declare these entries. Restoring a cache with `Registry::fromArray()` skips all build hooks.
 
+### Relation key types
+
+Each pair of logical fields must use the same canonical storage scalar. For example, `users.id` of type `int` can match `posts.authorId` of type `integer`. A `string` or `bigint` author ID fails validation because both encode as strings. SQL may treat `1` and `'1'` as equal, but records compare them strictly. Disabling the foreign key does not change this rule.
+
+`build()` checks every component, each side of a pivot independently, and every declared morph target. Restored links and targets chosen at runtime are checked when their schema resolves.
+
+Use the same type name on both ends for custom types. For different names, the default mapper must be able to identify the same scalar from both storage encoders' `fromPhp()` return types or enum backing types. A runtime-specific mapper must preserve that storage contract.
+
 ### Services and operation lifetimes
 
 `build()` defaults to `SimpleServiceResolver`, which can instantiate classes with no required constructor parameters. For injected dependencies, supply the same bindings at build time and at runtime. `instance()` shares a service. `factory()` supplies a fresh instance on each resolution. Use `DataRuntimeProvider` with a closure to defer database setup until the first call to `get()`.

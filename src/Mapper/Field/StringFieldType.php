@@ -30,7 +30,7 @@ final class StringFieldType implements FieldTypeInterface, StorageTypeProviderIn
 		return self::convertToString($value, $field);
 	}
 
-	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
+	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): string
 	{
 		return self::convertToString($value, $field);
 	}

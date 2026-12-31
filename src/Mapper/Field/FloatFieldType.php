@@ -28,7 +28,7 @@ final class FloatFieldType implements FieldTypeInterface, StorageTypeProviderInt
 		return self::convertToFloat($value, $field);
 	}
 
-	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): mixed
+	public static function fromPhp(mixed $value, LeafNodeResolutionInterface $field): float
 	{
 		return self::convertToFloat($value, $field);
 	}
