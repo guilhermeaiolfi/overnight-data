@@ -67,7 +67,7 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 		$ownerValues = mapRefs($owner, $fk);
 		$unlink = null;
 		if ($baseline !== null) {
-			$unlink = $planning->getUnlink($owner, $relation->getName(), $baseline)
+			$unlink = $planning->reuseUnlink($owner, $relation->getName(), $baseline)
 				?? planInverseForeignKeyUnlink($relation, $owner, $baseline, $fk, $planning, ExpectedAffectedRows::exactly(1));
 		}
 

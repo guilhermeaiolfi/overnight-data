@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\M2MRelation;
+use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\ExecutionHook;
@@ -19,9 +20,11 @@ use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Relation\Planning\ManyToManyPlanner;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
+use ON\Data\ORM\Relation\Planning\RelationPlannerInterface;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
+use ON\Data\ORM\Write\RelationLink;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Database\Database;
@@ -220,6 +223,56 @@ final class AttemptUpsertInsertTest extends TestCase
 		self::assertSame($refA1, $refA2);
 		self::assertNotSame($refA1, $refB1);
 		self::assertSame('ok', $refA1?->values->get('note'));
+	}
+
+	public function testAppliedUnlinksUseConfirmedIdentitiesForBothEndpoints(): void
+	{
+		$definitions = new Definitions();
+		$definitions->collection('items')->primaryKey('id')->field('id', 'int');
+		$items = $definitions->build()->getCollection('items');
+		$attempt = new Attempt(new DateTimeImmutable());
+		$owner = new Record($items);
+		$child = new Record($items);
+		foreach ([$owner, $child] as $i => $pending) {
+			$insert = Command::fromChangeSet(ChangeSet::create($pending));
+			$attempt->addCommand($insert);
+			$insert->freeze();
+			$attempt->recordOutcome(new Outcome($insert, 1, rows: [['id' => $i + 1]]));
+		}
+		$unlink = Command::fromChangeSet(ChangeSet::delete($child));
+		$attempt->addUnlinkCommand($unlink, $owner, 'children', $child);
+		$unlink->freeze();
+		$attempt->recordOutcome(new Outcome($unlink, 1));
+
+		$ownerId = $attempt->getResult($owner)->getIdentity();
+		$childId = $attempt->getResult($child)->getIdentity();
+		self::assertSame([$ownerId => ['children' => [$childId => true]]], $attempt->appliedUnlinks());
+	}
+
+	public function testPlannerReplacementCarriesTheRelationIntent(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('parentId', 'int');
+		$items->belongsTo('parent', 'items')->innerKey('parentId')->outerKey('id');
+		$items = $definitions->build()->getCollection('items');
+		$store = new RecordStore();
+		$owner = $store->identify($items->getKey(1));
+		$parent = $store->identify($items->getKey(2));
+		$attempt = new Attempt(new DateTimeImmutable(), $store);
+		$change = ChangeSet::update($owner)->set(['parentId' => 2]);
+		$attempt->addCommand(Command::fromChangeSet($change));
+		$link = new RelationLink('parent', 'link', $parent);
+		$planner = new class () implements RelationPlannerInterface {
+			public function plan(RelationInterface $relation, RelationMutation $mutation, Planning $planning): void
+			{
+				$source = $planning->primaryCommandFor($mutation->owner)->source;
+				$planning->replacePrimaryCommand($source, Command::fromChangeSet($source));
+			}
+		};
+		Planning::relation($planner, $items->getRelation('parent'), RelationMutation::link($owner, $parent, source: $link), $store, $attempt);
+		self::assertContains($link, $attempt->primaryCommandFor($owner)->getRealizedItems());
 	}
 
 	public function testManyToManyPlannerAttachesRealizesAndDependenciesToSelectedCommand(): void

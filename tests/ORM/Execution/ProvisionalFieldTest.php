@@ -81,6 +81,22 @@ final class ProvisionalFieldTest extends TestCase
 		self::assertSame('A', $attempt->resolve($item->ref('code')));
 	}
 
+	public function testRecoveryNeverResolvesAnOmittedFieldFromUnwrittenInputs(): void
+	{
+		$definitions = new Definitions();
+		$items = $definitions->collection('items')->primaryKey('id');
+		$items->field('id', 'int');
+		$items->field('label', 'string');
+		$pending = new Record($definitions->build()->getCollection('items'));
+		$attempt = new Attempt(new DateTimeImmutable());
+		$command = Command::fromChangeSet(ChangeSet::create($pending)->set(['id' => 1, 'label' => 'proposal']))->recoverOn('id');
+		$attempt->addCommand($command);
+		$command->freeze();
+		$attempt->recordOutcome(new Outcome($command, 0, 1, rows: [['id' => 1]]));
+		$reference = $pending->ref('label');
+		self::assertSame($reference, $attempt->resolve($reference));
+	}
+
 	public function testUnresolvedAssignmentShadowsOlderValuesForHooksAndUniqueMatches(): void
 	{
 		$definitions = new Definitions();

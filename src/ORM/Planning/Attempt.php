@@ -99,7 +99,7 @@ final class Attempt
 			$link = $this->unlinkCommands[spl_object_id($outcome->command)] ?? null;
 			if ($link !== null && $outcome->applied()) {
 				[$owner, $name, $target] = $link;
-				$removed[$owner->getIdentity()][$name][$target->getIdentity()] = true;
+				$removed[$this->getResult($owner)->getIdentity()][$name][$this->getResult($target)->getIdentity()] = true;
 			}
 		}
 
@@ -472,6 +472,12 @@ final class Attempt
 		return $this->plan->getPending();
 	}
 
+	/** @internal @return list<string> */
+	public function getReferencedFields(Command $producer): array
+	{
+		return $this->plan->getReferencedFields($producer);
+	}
+
 	/** @internal @return list<Command> */
 	public function order(): array
 	{
@@ -678,6 +684,10 @@ final class Attempt
 			$row = $outcome->insertResult?->getFields() ?? $outcome->getFirstRow() ?? [];
 			if (array_key_exists($field, $row)) {
 				return $row[$field];
+			}
+			if ($outcome->wasRecovered()) {
+				// No input was written. Only the recovered row can supply this value.
+				return $reference;
 			}
 			if ($command->values->has($field)) {
 				// A later unresolved assignment supersedes any previous value.

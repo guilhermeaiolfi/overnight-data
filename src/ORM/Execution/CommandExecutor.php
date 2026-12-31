@@ -198,16 +198,27 @@ final class CommandExecutor
 			// A database generator can also describe a default or a trigger-generated value.
 			$autoIncrement = $field->isAutoIncrement() && $generated && ! $field->hasDefault() && $integerIdentity;
 		}
-		$returning = in_array('*', $returning, true) ? ['*'] : array_values(array_unique([...$returning, ...$expected]));
-		$returning = $this->storage->columns($col, $returning);
+		$match = $this->storage->columns($col, $cmd->getRecoveryFields());
+		$ignore = $match !== [];
+		$projection = [];
+		if ($ignore) {
+			// Existing rows contribute only the fields needed by this write and its dependents.
+			$projection = $this->storage->columns($col, [
+				...$pkCols,
+				...array_keys($resolved),
+				...$cmd->getRecoveryFields(),
+				...$this->attempt->getReferencedFields($cmd),
+				...$expected,
+				...($cmd->returning->has('*') ? $col->getVisibleFields() : $returning),
+			]);
+		}
+		$returning = $cmd->returning->has('*') ? ['*'] : $this->storage->columns($col, [...$returning, ...$expected]);
 		$expected = $this->storage->columns($col, $expected);
 		$missingPk = $missingPk === null ? null : StorageValues::column($col, $missingPk);
 		$storedValues = $this->storage->encode($col, $resolved);
-		$match = $this->storage->columns($col, $cmd->getRecoveryFields());
-		$ignore = $match !== [];
 		$fetched = null;
 		if ($match !== [] && ! $this->database->dialect()->supportsOnConflictDoNothing()) {
-			$fetched = $this->recover($col, $storedValues, $match);
+			$fetched = $this->recover($col, $storedValues, $match, $projection);
 			$ignore = false;
 		}
 		$dbCmd = $resolved === [] && ! $ignore
@@ -224,7 +235,7 @@ final class CommandExecutor
 		$affected = $writeResult?->affectedRows ?? 0;
 		$returnedRow = $writeResult?->firstRow() ?? [];
 		if ($affected === 0 && $match !== []) {
-			$fetched ??= $this->recover($col, $storedValues, $match)
+			$fetched ??= $this->recover($col, $storedValues, $match, $projection)
 				?? throw new RuntimeException("No matching row for ignored INSERT on '{$col->getName()}'.");
 			$returnedRow = $fetched;
 		} elseif ($missingPk !== null && ! isset($returnedRow[$missingPk]) && $writeResult?->generatedId !== null) {
@@ -241,9 +252,6 @@ final class CommandExecutor
 
 		$row = $this->storage->decode($col, $returnedRow);
 		$resolved = $fetched === null ? array_replace($resolved, $row) : $row;
-		if ($fetched !== null) {
-			$this->assertAgreements($col, $resolved, $cmd->getAgreements());
-		}
 		if ($nested !== null && $access !== null) {
 			$identity = array_intersect_key($resolved, array_fill_keys($pkCols, true));
 			if ($affected !== 1 || $pkCols === [] || count($identity) !== count($pkCols) || in_array(null, $identity, true)) {
@@ -280,6 +288,7 @@ final class CommandExecutor
 			}
 			if ($outcome->wasRecovered()) {
 				$access?->authorizeRecovery($outcome->insertResult);
+				$this->assertAgreements($col, $resolved, $cmd->getAgreements());
 			}
 			$this->publication->stageInsert($outcome);
 		}
@@ -291,9 +300,10 @@ final class CommandExecutor
 	/**
 	 * @param array<string, mixed> $resolved
 	 * @param list<string> $required Additional columns that must agree with the unique match.
+	 * @param list<string> $projection
 	 * @return array<string, mixed>|null
 	 */
-	private function recover(CollectionInterface $col, array $resolved, array $required): ?array
+	private function recover(CollectionInterface $col, array $resolved, array $required, array $projection): ?array
 	{
 		$keys = [];
 		foreach ($col->getUniqueKeyColumns() as $key) {
@@ -311,7 +321,7 @@ final class CommandExecutor
 		}
 
 		// A primary key and a secondary key can conflict with two different rows.
-		$query = $this->database->table($col->getTable())->select('*')->where(Expr::or(...$keys))->limit(2);
+		$query = $this->database->table($col->getTable())->select(...$projection)->where(Expr::or(...$keys))->limit(2);
 		$rows = $query->fetchAll();
 		if (count($rows) > 1) {
 			throw new RuntimeException("Ambiguous INSERT conflict on '{$col->getName()}'.");

@@ -63,7 +63,10 @@ final class Planning
 		return $this->active()->hasPendingCreate($record);
 	}
 
-	/** @param list<string> $columns */
+	/**
+	 * @internal
+	 * @param list<string> $columns
+	 */
 	public function ownershipSource(Record $record, array $columns): SelectBuilder
 	{
 		return $this->active()->ownershipSource($record, $columns);
@@ -112,7 +115,7 @@ final class Planning
 		$this->bind($command);
 	}
 
-	public function getUnlink(Record $owner, string $name, Record $target): ?Command
+	public function reuseUnlink(Record $owner, string $name, Record $target): ?Command
 	{
 		$command = $this->active()->unlinkCommandFor($owner, $name, $target);
 
@@ -150,5 +153,6 @@ final class Planning
 	public function replacePrimaryCommand(ChangeSet $source, Command $replacement): void
 	{
 		$this->active()->replacePrimaryCommand($source, $replacement);
+		$this->bind($replacement);
 	}
 }

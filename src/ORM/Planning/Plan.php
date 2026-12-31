@@ -29,6 +29,8 @@ final class Plan
 	private array $producers = [];
 	/** @var array<array-key, Command> */
 	private array $primary = [];
+	/** @var array<int, array<string, true>> Fields consumed from INSERT results in this round. */
+	private array $referencedFields = [];
 	private int $cursor = 0;
 
 	/** Register a command, returning the displaced strategy when replacing a primary write. */
@@ -87,6 +89,12 @@ final class Plan
 		return $this->producers[$record->getIdentity()] ?? null;
 	}
 
+	/** @return list<string> */
+	public function getReferencedFields(Command $producer): array
+	{
+		return array_keys($this->referencedFields[spl_object_id($producer)] ?? []);
+	}
+
 	/** @return list<Command> */
 	public function getCommands(): array
 	{
@@ -107,6 +115,7 @@ final class Plan
 	public function order(array $executed): array
 	{
 		$commands = $this->getPending();
+		$this->referencedFields = [];
 		/** @var array<int, list<Command>> $deps */
 		$deps = [];
 		foreach ($commands as $cmd) {
@@ -123,7 +132,13 @@ final class Plan
 			}
 			foreach (self::extractValueRefs($cmd) as $ref) {
 				$producer = $this->getProducer($ref->record);
-				if ($producer !== null && $producer !== $cmd && ! in_array($producer, $cmdDeps, true)) {
+				if ($producer === null || $producer === $cmd) {
+					continue;
+				}
+				if ($producer->getRecoveryFields() !== []) {
+					$this->referencedFields[spl_object_id($producer)][$ref->getFieldName()] = true;
+				}
+				if (! in_array($producer, $cmdDeps, true)) {
 					$cmdDeps[] = $producer;
 				}
 			}
