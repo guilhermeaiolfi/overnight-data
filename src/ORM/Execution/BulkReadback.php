@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Execution;
 
 use function array_chunk;
+use function array_diff;
 use function array_fill_keys;
 use function array_intersect;
 use function array_intersect_key;
@@ -159,6 +160,32 @@ final readonly class BulkReadback
 		}
 	}
 
+	/**
+	 * The old referenced tuple may be absent from a partial owner or compare
+	 * differently under SQL collation. Check tracked dependents by their own keys.
+	 *
+	 * @param list<string> $updatedFields
+	 */
+	public function refreshCascades(CollectionInterface $collection, array $updatedFields): void
+	{
+		$registry = $collection->getRegistry();
+		foreach ($registry->getUpdateCascades($collection->getName(), $updatedFields) as $name => $fields) {
+			$dependent = $registry->resolveCollection($name);
+			if ($dependent === null) {
+				throw new LogicException("Unknown cascade target '{$name}'.");
+			}
+			$this->invalidateUpdatedIndexes($dependent, $fields);
+			$mask = array_fill_keys($fields, true);
+			$tracked = [];
+			foreach ($this->recordStore->query($dependent) as $record) {
+				if (array_intersect_key($record->getFields(), $mask) !== [] && $this->recordStore->isConfirmed($record)) {
+					$tracked[] = $record;
+				}
+			}
+			$this->reconfirmTracked($dependent, $tracked, $fields);
+		}
+	}
+
 	/** @param list<Record> $matched
 	 * @param list<Record> $unidentifiable
 	 */
@@ -273,24 +300,47 @@ final readonly class BulkReadback
 
 	/**
 	 * @param list<Record> $candidates
+	 * @param list<string> $fields
 	 */
 	private function reconfirmTracked(
 		CollectionInterface $col,
 		array $candidates,
+		array $fields = [],
 	): void {
 		if ($candidates === []) {
 			return;
 		}
 
+		// A cascade can move the primary key itself. Verify the old identities
+		// and retire missing ones without guessing the new keys.
 		[$groups, $unidentifiable] = $this->groupTrackedByKey($col, $candidates);
 		foreach ($groups as $group) {
-			$survivingKeys = $this->selectTrackedRows($col, $group['fields'], $group['items']);
+			$extra = array_values(array_diff($fields, $group['fields']));
+			$rows = $this->selectTrackedRows(
+				$col,
+				$group['fields'],
+				$group['items'],
+				fields: $extra,
+				readback: $this->database->dialect()->getWriteReadback(),
+			);
 			foreach ($group['items'] as $item) {
-				if (! isset($survivingKeys[$item['encoded']])) {
-					$this->recordStore->remove($item['record'], rememberDeletion: true);
+				$record = $item['record'];
+				$row = $rows[$item['encoded']] ?? null;
+				if ($row === null) {
+					$this->recordStore->remove($record, rememberDeletion: true);
+
+					continue;
+				}
+				$changes = [];
+				foreach ($extra as $field) {
+					if ($record->has($field) && $record->get($field) !== $row[$field]) {
+						$changes[$field] = $row[$field];
+					}
+				}
+				if ($changes !== []) {
+					$this->attempt->ingest($record, $changes);
 				}
 			}
-			unset($survivingKeys);
 		}
 
 		foreach ($unidentifiable as $rec) {

@@ -14,6 +14,7 @@ use ON\Data\Definition\Internal\DefinitionEnvelope;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Definition\Internal\MetadataPath;
 use ON\Data\Definition\Internal\PlainData;
+use ON\Data\Definition\Relation\ForeignKeyAction;
 
 /**
  * Sealed runtime registry of validated schema definitions.
@@ -40,6 +41,9 @@ class Registry implements CollectionLookupInterface
 
 	/** @var array<string, mixed> */
 	private array $passthrough;
+
+	/** @var array<string, array<string, list<array{string, string}>>>|null Referenced field to dependent fields. */
+	private ?array $updateCascades = null;
 
 	/**
 	 * @param array<string, array<string, mixed>> $collections
@@ -195,6 +199,58 @@ class Registry implements CollectionLookupInterface
 	public function getCollections(): array
 	{
 		return array_filter($this->allCollections(), static fn (CollectionInterface $collection) => ! $collection->isGenerated());
+	}
+
+	/**
+	 * Logical fields reachable through declared ON UPDATE CASCADE constraints.
+	 *
+	 * @internal
+	 * @param list<string> $fields
+	 * @return array<string, list<string>> Fields by dependent collection, including intermediate tables.
+	 */
+	public function getUpdateCascades(string $collection, array $fields): array
+	{
+		$this->updateCascades ??= $this->indexUpdateCascades();
+		if (! isset($this->updateCascades[$collection])) {
+			return [];
+		}
+
+		$pending = [];
+		foreach ($fields as $field) {
+			$pending[] = [$collection, $field];
+		}
+		$affected = [];
+		while ($pending !== []) {
+			[$source, $field] = array_pop($pending);
+			foreach ($this->updateCascades[$source][$field] ?? [] as [$target, $foreignKey]) {
+				if (! isset($affected[$target][$foreignKey])) {
+					$affected[$target][$foreignKey] = true;
+					$pending[] = [$target, $foreignKey];
+				}
+			}
+		}
+
+		return array_map(array_keys(...), $affected);
+	}
+
+	/** @return array<string, array<string, list<array{string, string}>>> */
+	private function indexUpdateCascades(): array
+	{
+		$index = [];
+		foreach ($this->allCollections() as $collection) {
+			foreach ($collection->getRelations() as $relation) {
+				foreach ($relation->getForeignKeySpecs() as $spec) {
+					if (! $spec->enabled || $spec->onUpdate !== ForeignKeyAction::CASCADE) {
+						continue;
+					}
+					foreach ($spec->referencedFields as $i => $field) {
+						$index[$spec->referencedCollection][$field][] = [$spec->owningCollection, $spec->owningFields[$i]];
+					}
+				}
+			}
+		}
+
+		return $index;
 	}
 
 	/**

@@ -441,6 +441,10 @@ final class CommandExecutor
 			);
 		}
 
+		if ($outcome->applied()) {
+			$this->bulk->refreshCascades($col, $updatedFields);
+		}
+
 		return $outcome;
 	}
 
@@ -506,6 +510,7 @@ final class CommandExecutor
 			} else {
 				$this->attempt->ingest($record, $finalValues);
 			}
+			$this->bulk->refreshCascades($col, [...array_keys($values), ...$generated]);
 		}
 
 		return $outcome;
