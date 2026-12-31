@@ -90,17 +90,6 @@ abstract class LoadBranch
 	/** @var WeakMap<object, array<string, mixed>>|null */
 	private ?WeakMap $extras = null;
 
-	public function setExtras(Record $record, array $extras): void
-	{
-		if ($extras === []) {
-			unset($this->extras[$record->getKey() ?? $record]);
-
-			return;
-		}
-		$this->extras ??= new WeakMap();
-		$this->extras[$record->getKey() ?? $record] = $extras;
-	}
-
 	/** Release weak keys and scratch state even if a loader keeps the branch graph alive. */
 	public function releaseSelections(): void
 	{
@@ -239,6 +228,96 @@ abstract class LoadBranch
 	public function getChildren(): array
 	{
 		return $this->children;
+	}
+
+	/**
+	 * Resolve visible child branches for $owner, promoting visible descendants through hidden intermediates.
+	 *
+	 * @return list<array{name: string, branch: RelationLoadBranch, many: bool, items: list<Record|array{target: Record, identity: string, sources: array<string, Record>, expressions: array}>, promoted: bool}>
+	 */
+	public function getVisibleChildren(Record $owner): array
+	{
+		$visible = [];
+		foreach ($this->children as $level) {
+			$child = $level->getResult();
+			$items = $child->getMembers($owner);
+			if ($child->getSelection()->isVisible()) {
+				$visible[] = [
+					'name' => $child->getSelection()->getName(),
+					'branch' => $child,
+					'many' => $child->returnsMany(),
+					'items' => $items,
+					'promoted' => false,
+				];
+
+				continue;
+			}
+			foreach ($child->collectPromoted($items, $child->returnsMany()) as $name => $entry) {
+				$visible[] = [
+					'name' => $name,
+					'branch' => $entry['branch'],
+					'many' => $entry['many'],
+					'items' => array_values($entry['items']),
+					'promoted' => true,
+				];
+			}
+		}
+
+		return $visible;
+	}
+
+	/**
+	 * @param list<Record|array{target: Record, identity: string, sources: array<string, Record>, expressions: array}> $items
+	 * @return array<string, array{branch: RelationLoadBranch, many: bool, items: array<int|string, Record|array{target: Record, identity: string, sources: array<string, Record>, expressions: array}>}>
+	 */
+	private function collectPromoted(array $items, bool $forceMany): array
+	{
+		$promoted = $this->defaultPromotions($forceMany);
+		foreach ($items as $item) {
+			$record = is_array($item) ? $item['target'] : $item;
+			foreach ($this->children as $level) {
+				$child = $level->getResult();
+				$name = $child->getSelection()->getName();
+				$childItems = $child->getMembers($record);
+				if ($child->getSelection()->isVisible()) {
+					foreach ($childItems as $target) {
+						$identity = is_array($target) ? $target['identity'] : $target->getIdentity();
+						$promoted[$name]['items'][$identity] ??= $target;
+					}
+
+					continue;
+				}
+				foreach ($child->collectPromoted($childItems, $forceMany || $child->returnsMany()) as $alias => $entry) {
+					$promoted[$alias]['items'] += $entry['items'];
+				}
+			}
+		}
+
+		return $promoted;
+	}
+
+	/**
+	 * @return array<string, array{branch: RelationLoadBranch, many: bool, items: array<int|string, Record|array{target: Record, identity: string, sources: array<string, Record>, expressions: array}>}>
+	 */
+	private function defaultPromotions(bool $forceMany): array
+	{
+		$promoted = [];
+		foreach ($this->children as $level) {
+			$child = $level->getResult();
+			$name = $child->getSelection()->getName();
+			if ($child->getSelection()->isVisible()) {
+				$promoted[$name] = [
+					'branch' => $child,
+					'many' => $forceMany || $child->returnsMany(),
+					'items' => [],
+				];
+
+				continue;
+			}
+			$promoted += $child->defaultPromotions($forceMany || $child->returnsMany());
+		}
+
+		return $promoted;
 	}
 
 	protected function register(Record $record): Record

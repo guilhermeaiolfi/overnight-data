@@ -22,7 +22,7 @@ final class FirstOfManyLoader extends AbstractLoader
 
 	public function fetch(Load $load): ?Closure
 	{
-		$load->setCoverage(RelationCoverage::Full);
+		$load->setCoverage(RelationCoverage::Partial);
 		$relationRef = $load->getSelection();
 		$strategy = $this->resolveStrategy($load);
 

@@ -20,6 +20,7 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\FixedTargetRelationInterface;
+use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
@@ -64,11 +65,11 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationHandle;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\WriteIntent;
-use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
@@ -244,15 +245,85 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$this->bindCollection($schema->getCollection());
 	}
 
-	public function track(array $objects, RepresentationBuilder $builder): void
+	public function track(WeakMap $bindings): void
 	{
-		$this->read(function () use ($objects, $builder): void {
-			$this->mergeRecords($builder->getRecords(), $builder->getSlices());
-			$this->attacher->attachQuery($objects, $builder);
+		// Include selected children even when their owner DTO omits the property.
+		$views = iterator_to_array($bindings, false);
+		$seen = $records = $slices = [];
+		for ($i = 0; isset($views[$i]); ++$i) {
+			$view = $views[$i];
+			$id = spl_object_id($view);
+			if (isset($seen[$id])) {
+				continue;
+			}
+			$seen[$id] = true;
+			foreach ($view->getSources() as $record) {
+				$records[spl_object_id($record)] = $record;
+			}
+			$schema = $view->getSchema();
+			$owner = $view->getRootRecord();
+			foreach ($view->getRelations() as $path => $binding) {
+				$children = $binding->getChildren();
+				array_push($views, ...$children);
+				$coverage = $binding->getCoverage();
+				if ($coverage === RelationCoverage::Unknown || ! $schema->hasRelation($path)) {
+					continue;
+				}
+				$nav = RelationDispatcher::keyNavigationPath($schema->getRelation($path)->getDefinition());
+				if ($nav === [] || $nav[0]->referenceSide !== ReferenceSide::TARGET || ! $nav[0]->target->hasPrimaryKey()) {
+					continue;
+				}
+				$tuple = $owner->getScalarTuple($nav[0]->keys->getLeftFields());
+				if ($tuple === null) {
+					continue;
+				}
+				$members = [];
+				if (count($nav) === 1) {
+					$members = $binding->getMembers();
+				} else {
+					foreach ($children as $child) {
+						$occurrence = $child->getOccurrence();
+						if ($occurrence !== null) {
+							$members[] = $occurrence;
+						}
+					}
+				}
+				self::collectSlice(
+					$slices,
+					new RecordSlice($nav[0]->target, $nav[0]->keys->getRightFields(), $tuple),
+					$coverage,
+					$members,
+				);
+			}
+		}
+
+		$this->read(function () use ($bindings, $records, $slices): void {
+			$this->mergeRecords($records, $slices);
+			$this->attacher->attachQuery($bindings);
 		});
 	}
 
-	/** @param iterable<Record> $records */
+	/**
+	 * @param array<string, array{slice: RecordSlice, coverage: RelationCoverage, members: array<array-key, Record>}> $slices
+	 * @param list<Record> $members
+	 */
+	private static function collectSlice(array &$slices, RecordSlice $slice, RelationCoverage $coverage, array $members): void
+	{
+		$key = spl_object_id($slice->getCollection()) . "\0" . $slice->getSpec() . "\0" . $slice->getEncodedValues();
+		if (! isset($slices[$key])) {
+			$slices[$key] = ['slice' => $slice, 'coverage' => $coverage, 'members' => []];
+		} elseif ($slices[$key]['coverage'] !== $coverage) {
+			$slices[$key]['coverage'] = RelationCoverage::Partial;
+		}
+		foreach ($members as $member) {
+			$slices[$key]['members'][$member->getIdentity()] = $member;
+		}
+	}
+
+	/**
+	 * @param iterable<Record> $records
+	 * @param array<string, array{slice: RecordSlice, coverage: RelationCoverage, members: array<array-key, Record>}> $slices
+	 */
 	private function mergeRecords(iterable $records, array $slices): void
 	{
 		$store = $this->attacher->recordStore;
@@ -265,7 +336,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		}
 		foreach ($slices as ['slice' => $slice, 'coverage' => $coverage, 'members' => $members]) {
 			$this->bindCollection($slice->getCollection());
-			$store->reconcileRead($slice, $coverage, $members);
+			$store->reconcileRead($slice, $coverage, array_values($members));
 		}
 	}
 
@@ -611,8 +682,27 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$ownerRecord?->getKey(),
 		);
 
-		return $this->read(function (RecordStore $store) use ($relation, $result, $ownerDto, $dtoCoverage, $filtered, $orderSpec): array {
-			$this->mergeRecords($result['records'], $result['slices']);
+		return $this->read(function (RecordStore $store) use ($relation, $ownerKeyValues, $result, $ownerDto, $dtoCoverage, $filtered, $orderSpec): array {
+			$slices = [];
+			$coverage = $result['coverage'];
+			if ($coverage !== RelationCoverage::Unknown) {
+				$nav = RelationDispatcher::keyNavigationPath($relation);
+				if ($nav !== [] && $nav[0]->referenceSide === ReferenceSide::TARGET && $nav[0]->target->hasPrimaryKey()) {
+					$slice = new RecordSlice($nav[0]->target, $nav[0]->keys->getRightFields(), $ownerKeyValues);
+					if (count($nav) === 1) {
+						$members = $result['members'];
+					} else {
+						$members = [];
+						foreach ($result['records'] as $record) {
+							if ($record->collection === $nav[0]->target && $slice->matches($record->getFields())) {
+								$members[] = $record;
+							}
+						}
+					}
+					self::collectSlice($slices, $slice, $coverage, $members);
+				}
+			}
+			$this->mergeRecords($result['records'], $slices);
 			$loaded = array_map($store->getCurrent(...), $result['members']);
 
 			if ($ownerDto !== null) {

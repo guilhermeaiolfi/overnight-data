@@ -14,12 +14,14 @@ final readonly class RelationBinding
 {
 	/**
 	 * @param list<Record> $members
+	 * @param list<RecordRepresentation> $children
 	 */
 	public function __construct(
 		private bool $many,
 		private array $members = [],
 		private RelationCoverage $coverage = RelationCoverage::Unknown,
 		private array $context = [],
+		private array $children = [],
 	) {
 	}
 
@@ -60,6 +62,17 @@ final readonly class RelationBinding
 		return $this->members;
 	}
 
+	/** @return list<RecordRepresentation> */
+	public function getChildren(): array
+	{
+		return $this->children;
+	}
+
+	public function getChild(int $index): ?RecordRepresentation
+	{
+		return $this->children[$index] ?? null;
+	}
+
 	/** @return Record|list<Record>|null */
 	public function getValue(): Record|array|null
 	{
@@ -71,6 +84,7 @@ final readonly class RelationBinding
 		return $this->many === $other->many
 			&& $this->coverage === $other->coverage
 			&& $this->members === $other->members
+			&& $this->children === $other->children
 			&& $this->context === $other->context;
 	}
 }

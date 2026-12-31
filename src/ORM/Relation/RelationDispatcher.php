@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Relation;
 
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
@@ -41,9 +42,21 @@ final class RelationDispatcher
 			return $navigator->navigate($relation, $owner, $recordStore);
 		}
 
-		$links = $loader !== null && is_a($loader, MatchesByKeyInterface::class, true) ? $relation->getRelationPath()->navigationPath() : [];
+		return $recordStore->followPath($owner, self::keyNavigationPath($relation));
+	}
 
-		return $recordStore->followPath($owner, $links);
+	/**
+	 * Structural links whose membership can be derived from and written back to RecordStore key slices.
+	 *
+	 * @return list<RelationSchema>
+	 */
+	public static function keyNavigationPath(RelationInterface $relation): array
+	{
+		$loader = LoaderResolver::getLoaderClass($relation);
+
+		return $loader !== null && is_a($loader, MatchesByKeyInterface::class, true)
+			? $relation->getRelationPath()->navigationPath()
+			: [];
 	}
 
 	public static function plan(

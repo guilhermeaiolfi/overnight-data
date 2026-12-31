@@ -363,7 +363,7 @@ Use `save()`, `has()` and `get()` for execution-local scratch state on the curre
 
 The loader resolves row-dependent links with `$load->resolve($owner)`. A destination group runs with its own fields, scopes and policies. Returning several rows for a singular owner fails. Only matched records supply references to descendants.
 
-Report coverage for an owner even when the list is empty. Omit the owner to set a branch default. An undeclared custom result has `Unknown` coverage. A later structural step can narrow coverage for an owner whose items pass through that step. `Full` means all matches for the relation. Filters, paging and restricted scopes cap that claim at `Partial`. Only report a collection slice through `$load->observeSlices($coverage)` when the corresponding underlying records are known. A complete list of featured products can still be a partial list of products.
+Report coverage for an owner even when the list is empty. Omit the owner to set a branch default. An undeclared custom result has `Unknown` coverage. A later structural step can narrow coverage for an owner whose items pass through that step. `Full` means all matches for the relation. Filters, paging, and restricted scopes cap that claim at `Partial`. Loaders that return a narrowed window per owner (such as `FirstOfManyLoader`) report `Partial` directly.
 
 `SqlLoaderInterface` adds `join()` for SQL expressions and `correlate()` for related queries. `AbstractLoader` supplies single-link helpers for key-based membership and the optional shared `query()` above. A fetch-only rule without either guarantee rejects SQL predicates. A custom loader can override them independently.
 
@@ -435,7 +435,7 @@ A loader can supply several fragments of one keyed row through `put()` or `putRo
 
 Unmatched rows stay local to the loader branch. Neither a writable query nor `Session::loadRelation()` inserts them into the session or refreshes an existing record with their values. Use `Session::load($collection, $row)` explicitly to register a separate confirmed row. Only the loader's explicit slice coverage can establish complete membership.
 
-Call `$load->observeSlices($coverage)` when the loader knows the coverage of the underlying key slices. After all batches, the runtime reconciles each owner tuple with the matched members of that branch. A full empty slice records an observed absence. A partial slice preserves earlier complete knowledge. M2M links have their own records, with both references separate from target identity.
+When publishing a writable read or `Session::loadRelation()`, the session translates non-`Unknown` relation coverage into `RecordStore` key slices through `RelationPath::navigationPath()`. A full empty result records an observed absence. A partial result preserves earlier complete knowledge. M2M links keep their own records, with both references separate from target identity.
 
 ## MorphTo
 

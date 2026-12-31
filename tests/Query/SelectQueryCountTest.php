@@ -12,13 +12,13 @@ use ON\Data\Query\Expression\AggregateExpression;
 use ON\Data\Query\Expression\AggregateFunction;
 use ON\Data\Query\Expression\AliasedExpression;
 use function ON\Data\Query\query;
-use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Schema\RepresentationSchema;
 use PHPUnit\Framework\TestCase;
 use stdClass;
+use WeakMap;
 
 final class SelectQueryCountTest extends TestCase
 {
@@ -196,7 +196,7 @@ final class CountingWritableHandler implements WritableQuerySessionInterface
 		++$this->assertWritableCalls;
 	}
 
-	public function track(array $objects, RepresentationBuilder $builder): void
+	public function track(WeakMap $bindings): void
 	{
 		++$this->trackCalls;
 	}

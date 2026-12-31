@@ -50,6 +50,8 @@ use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\ObjectExportClassValidator;
+use ON\Data\Query\Result\RecordRepresentation;
+use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Schema\ProjectionAliases;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
@@ -73,9 +75,11 @@ use ON\Data\Schema\SelectionInterface;
 use ON\Data\Schema\ValueNodeInterface;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Query\Tag\TagSet;
+use RuntimeException;
 use stdClass;
 use Throwable;
 use UnitEnum;
+use WeakMap;
 
 final class SelectQuery implements QuerySourceInterface
 {
@@ -221,7 +225,7 @@ final class SelectQuery implements QuerySourceInterface
 	 *
 	 * @internal
 	 * @param list<scalar> $tuple
-	 * @return array{members: list<Record>, coverage: RelationCoverage, records: iterable<Record>, slices: array}
+	 * @return array{members: list<Record>, coverage: RelationCoverage, records: iterable<Record>}
 	 */
 	public function fetchRelationByKey(
 		string $name,
@@ -1057,8 +1061,10 @@ final class SelectQuery implements QuerySourceInterface
 		$leafFieldMap = $query->projectionFieldMap($schema);
 		$runtime = $query->createLoadRuntime($schema, $session !== null);
 
+		$roots = $session === null ? null : [];
+
 		try {
-			$rows = $runtime->fetchRows($single);
+			$rows = $runtime->fetchRows($single, $roots);
 			if ($single || $query->resultClass === null) {
 				$rows = is_array($rows) ? $rows : iterator_to_array($rows, false);
 				if ($query->resultClass === null || $rows === []) {
@@ -1066,14 +1072,24 @@ final class SelectQuery implements QuerySourceInterface
 				}
 			}
 
-			$builder = $session === null ? null : $runtime->getBuilder();
-			$bind = $builder?->onMapped($single);
+			$bind = null;
+			if ($session !== null) {
+				/** @var WeakMap<object, RecordRepresentation> $bindings */
+				$bindings = new WeakMap();
+				$bind = RepresentationBuilder::bindMapped($roots, $bindings, $single);
+			}
 			/** @var list<object> $objects */
 			$objects = $single
 				? [$this->mapProjection($rows[0], $leafFieldMap)->to($query->resultClass, $bind)]
 				: $this->mapProjection($rows, $leafFieldMap)->collection()->to($query->resultClass, $bind);
-			if ($session !== null && $builder !== null) {
-				$session->track($objects, $builder);
+			if ($session !== null) {
+				unset($rows, $bind, $roots);
+				foreach ($objects as $object) {
+					if (! isset($bindings[$object])) {
+						throw new RuntimeException('Writable result requires a mapped object binding.');
+					}
+				}
+				$session->track($bindings);
 			}
 
 			return $objects;
