@@ -134,9 +134,4 @@ class BelongsToRelation extends AbstractRelation implements RelationSchemaResolv
 	{
 		return [ForeignKeySpec::fromSchema($this->resolveSchema(), $this)];
 	}
-
-	public function foreignKeyOnOwner(): bool
-	{
-		return true;
-	}
 }

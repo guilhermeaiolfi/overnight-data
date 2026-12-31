@@ -34,11 +34,6 @@ class HasOneRelation extends AbstractRelation implements RequiresEmptyTargetInte
 		$this->requireCollectionParent(static::class);
 	}
 
-	public function foreignKeyOnOwner(): bool
-	{
-		return false;
-	}
-
 	public function validate(DefinitionBuildContext $context): void
 	{
 		$this->validateRequiredTargetAndKeys($context);
