@@ -16,7 +16,6 @@ use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Data\Support\SimpleServiceResolver;
-use ReflectionMethod;
 use UnitEnum;
 use WeakMap;
 
@@ -280,12 +279,6 @@ final class BehaviorResolver
 		return function (CollectionInterface $collection, HooksInterface $hooks) use ($runtime, $user, $handlers, $defaults): void {
 			$registrations = $this->registryRegistrations($collection->getRegistry()) + $this->collectionRegistrations($collection);
 			foreach (array_replace($defaults, $registrations) as $class => $options) {
-				// An ignored delete transformation could turn a soft delete into a physical one.
-				foreach (['beforeFlush', 'planOperation', 'transform', 'beforeCommit', 'afterCommit', 'afterFlushCommit', 'afterFlushRollback'] as $method) {
-					if (method_exists($class, $method) && (new ReflectionMethod($class, $method))->isPublic()) {
-						throw new LogicException("Unsupported write callback {$class}::{$method}() on '{$collection->getName()}'. Register hooks through WriteBehaviorInterface.");
-					}
-				}
 				if (is_a($class, WriteBehaviorInterface::class, true)) {
 					$handlers->get($class)->register($hooks, $collection, $options, $user, $runtime());
 				}

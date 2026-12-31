@@ -13,6 +13,7 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Operation\Action;
 use ON\Data\Operation\Execution;
 use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Execution\Outcome;
@@ -55,12 +56,12 @@ final class WriteBehaviorTest extends TestCase
 		$trace->runtimes = [];
 		$services = new SimpleServiceResolver([
 			AttemptWriteBehavior::class => static fn (): AttemptWriteBehavior => new AttemptWriteBehavior($trace),
-			UnsupportedWriteBehavior::class => static fn () => throw new LogicException('Unused behavior was resolved.'),
+			UnexpectedWriteBehavior::class => static fn () => throw new LogicException('Unused behavior was resolved.'),
 		]);
 		$behaviors = (new BehaviorResolver($services))
 			->registerForCollection($notes, AttemptWriteBehavior::class, ['source' => 'runtime override'])
 			->registerForCollection($audits, AttemptWriteBehavior::class, ['source' => 'runtime'])
-			->registerForCollection('unused', UnsupportedWriteBehavior::class);
+			->registerForCollection('unused', UnexpectedWriteBehavior::class);
 		$user = (object) ['id' => 7];
 		$gateway = ConversionGateway::createDefault();
 		$session = new Session($db, execution: new Execution($services, user: $user, behaviors: $behaviors), gateway: $gateway);
@@ -108,13 +109,13 @@ final class WriteBehaviorTest extends TestCase
 	}
 
 	#[TestWith([null])]
-	#[TestWith([[UnsupportedWriteBehavior::class]])]
+	#[TestWith([[UnexpectedWriteBehavior::class]])]
 	public function testDisabledWriteBehaviorDoesNotRegister(?array $disabled): void
 	{
 		$db = Database::sqliteMemory();
 		$db->sql('CREATE TABLE notes (id INTEGER PRIMARY KEY)');
 		$definitions = $this->definitions();
-		$definitions->collection('notes')->use(UnsupportedWriteBehavior::class);
+		$definitions->collection('notes')->use(UnexpectedWriteBehavior::class);
 		$notes = $definitions->build()->getCollection('notes');
 		$services = new SimpleServiceResolver();
 		$session = new Session($db, execution: new Execution($services, disabled: $disabled));
@@ -144,19 +145,30 @@ final class WriteBehaviorTest extends TestCase
 
 	#[TestWith([false])]
 	#[TestWith([true])]
-	public function testRegisteringHooksCannotEnableAnUnsupportedWriteCallback(bool $register): void
+	public function testScopeOnlyBehaviorFiltersReadsAndBulkWrites(bool $runtime): void
 	{
 		$db = Database::sqliteMemory();
 		$db->sql('CREATE TABLE notes (id INTEGER PRIMARY KEY)');
+		$db->sql('INSERT INTO notes VALUES (1), (2)');
 		$definitions = $this->definitions();
-		$definitions->collection('notes')->use(UnsupportedWriteBehavior::class, ['register' => $register]);
-		$notes = $definitions->build()->getCollection('notes');
-		$session = new Session($db);
-		$session->create(['id' => 1], $notes);
+		if (! $runtime) {
+			$definitions->collection('notes')->use(NoteScope::class);
+		}
+		$registry = $definitions->build();
+		$notes = $registry->getCollection('notes');
+		$services = new SimpleServiceResolver();
+		$execution = null;
+		if ($runtime) {
+			$execution = new Execution($services);
+			$execution->behaviors->registerForCollection($notes, NoteScope::class);
+		}
+		$session = new Session($db, $registry, services: $services, execution: $execution);
 
-		$this->expectException(LogicException::class);
-		$this->expectExceptionMessage(UnsupportedWriteBehavior::class . '::transform');
-		$session->flush();
+		self::assertSame($services, $session->services);
+		self::assertSame([2], array_column($session->query($notes)->fetchAll(), 'id'));
+		$session->bulk($notes)->all()->delete();
+		self::assertTrue($session->flush());
+		self::assertSame([2], array_column($db->table('notes')->select('id')->fetchAll(), 'id'));
 	}
 
 	private function definitions(): Definitions
@@ -209,18 +221,21 @@ final class ReadMiddleware extends Behavior
 	}
 }
 
-final class UnsupportedWriteBehavior extends Behavior implements WriteBehaviorInterface
+final class UnexpectedWriteBehavior extends Behavior implements WriteBehaviorInterface
 {
 	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
-		if ($options['register'] ?? false) {
-			$hooks->on(ReportHook::BeforeCommit, static function (): void {
-			});
-		}
+		throw new LogicException('Unexpected write hook registration.');
 	}
+}
 
-	public function transform(): void
+final class NoteScope extends Behavior
+{
+	public function operationScope(OperationContext $context, ScopeContext $scope, array $options): Scope
 	{
+		$id = $context->permission === Action::Delete ? 1 : 2;
+
+		return new Scope('note', static fn (FieldSourceInterface $row) => $row->field('id')->eq($id), required: true);
 	}
 }
 
