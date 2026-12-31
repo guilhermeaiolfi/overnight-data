@@ -44,7 +44,7 @@ final class ChangeSet
 	/** @var list<ConditionInterface> Conditions explicitly provided via where()/whereTagged(). */
 	private array $explicitUserConditions = [];
 
-	/** @var list<RelationLink|RelationReplace> */
+	/** @var list<RelationMutationInterface> */
 	private array $relations = [];
 
 	private function __construct(
@@ -226,33 +226,37 @@ final class ChangeSet
 
 	public function link(string $relation, Record $target, ?Origin $origin = null): RelationLink
 	{
-		$this->assertMutable();
-		$item = new RelationLink($relation, 'link', $target, $origin ?? $this->origin);
-		$this->relations[] = $item;
-
-		return $item;
+		return $this->relations[] = new RelationLink($this->relationOwner(), $relation, $target, $origin ?? $this->origin);
 	}
 
-	public function unlink(string $relation, Record $target, ?Origin $origin = null, ?Record $occurrence = null): RelationLink
+	public function unlink(string $relation, Record $target, ?Origin $origin = null, ?Record $occurrence = null): RelationUnlink
 	{
-		$this->assertMutable();
-		$item = new RelationLink($relation, 'unlink', $target, $origin ?? $this->origin, $occurrence);
-		$this->relations[] = $item;
-
-		return $item;
+		return $this->relations[] = new RelationUnlink($this->relationOwner(), $relation, $target, $origin ?? $this->origin, $occurrence);
 	}
 
 	/** @param list<Record> $targets */
 	public function replace(string $relation, array $targets, ?Origin $origin = null, ?int $submissionPhase = null): RelationReplace
 	{
-		$this->assertMutable();
-		$item = new RelationReplace($relation, $targets, $origin ?? $this->origin, $submissionPhase);
-		$this->relations[] = $item;
-
-		return $item;
+		return $this->relations[] = new RelationReplace($this->relationOwner(), $relation, $targets, $origin ?? $this->origin, $submissionPhase);
 	}
 
-	/** @return list<RelationLink|RelationReplace> */
+	private function relationOwner(): Record
+	{
+		$this->assertMutable();
+
+		return $this->getRecord() ?? throw new LogicException('A relation requires an individual owner.');
+	}
+
+	/** @internal Preserve the exact submission when merging synchronized changes. */
+	public function addRelation(RelationMutationInterface $mutation): void
+	{
+		if ($this->relationOwner()->getIdentity() !== $mutation->getOwner()->getIdentity()) {
+			throw new InvalidArgumentException('Relation owner does not match the change set.');
+		}
+		$this->relations[] = $mutation;
+	}
+
+	/** @return list<RelationMutationInterface> */
 	public function getRelations(): array
 	{
 		return $this->relations;

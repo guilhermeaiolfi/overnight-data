@@ -46,7 +46,9 @@ use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
 use ON\Data\ORM\Write\RelationReplace;
+use ON\Data\ORM\Write\RelationUnlink;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\Result\RelationBinding;
@@ -94,7 +96,7 @@ final class Synchronizer
 	/** @var array<array-key, array<string, list<array{value: mixed, collection: string}>>> Unchanged assignments asserted by edited Computed setters for conflict detection. */
 	private array $computedAssertions = [];
 
-	/** @var list<array{owner: Record, change: RelationLink|RelationReplace|ReplacementEdits}> */
+	/** @var list<RelationMutationInterface|ReplacementEdits> */
 	private array $queuedRelations = [];
 
 	/** @var array<array-key, array<string, ReplacementEdits>> */
@@ -135,7 +137,7 @@ final class Synchronizer
 	}
 
 	/**
-	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}> $pending
+	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|RelationMutationInterface> $pending
 	 * @return list<ChangeSet>
 	 */
 	public function synchronize(
@@ -199,20 +201,17 @@ final class Synchronizer
 					$extraChanges[] = $item;
 				} elseif ($item instanceof PendingReplacement) {
 					$name = $item->relation->getName();
-					$this->queuedRelations[] = [
-						'owner' => $item->owner,
-						'change' => $this->replacements[$item->owner->getIdentity()][$name]
-							?? new RelationReplace($name, $item->targets, submissionPhase: $this->submissionPhase),
-					];
+					$this->queuedRelations[] = $this->replacements[$item->owner->getIdentity()][$name]
+						?? new RelationReplace($item->owner, $name, $item->targets, submissionPhase: $this->submissionPhase);
 				} else {
 					$this->queuedRelations[] = $item;
 				}
 			}
 
 			// Later write intents can still contribute edits to an earlier replacement.
-			foreach ($this->queuedRelations as $i => ['change' => $change]) {
+			foreach ($this->queuedRelations as $i => $change) {
 				if ($change instanceof ReplacementEdits) {
-					$this->queuedRelations[$i]['change'] = $change->resolve($observations);
+					$this->queuedRelations[$i] = $change->resolve($observations);
 				}
 			}
 			$this->validateRelationGraph();
@@ -245,8 +244,8 @@ final class Synchronizer
 	}
 
 	/**
-	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}> $pending
-	 * @return list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}>
+	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|RelationMutationInterface> $pending
+	 * @return list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|RelationMutationInterface>
 	 */
 	private function withoutSupersededReplacements(array $pending): array
 	{
@@ -267,7 +266,7 @@ final class Synchronizer
 	}
 
 	/**
-	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}> $pending
+	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|RelationMutationInterface> $pending
 	 * @return list<int>
 	 */
 	private function submissionPhases(array $pending): array
@@ -334,7 +333,7 @@ final class Synchronizer
 	}
 
 	/**
-	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}> $pending
+	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|RelationMutationInterface> $pending
 	 * @param list<int> $phases
 	 * @return array<int, int>
 	 */
@@ -626,7 +625,8 @@ final class Synchronizer
 
 	private function applyQueuedRelations(): void
 	{
-		foreach ($this->queuedRelations as ['owner' => $owner, 'change' => $delta]) {
+		foreach ($this->queuedRelations as $delta) {
+			$owner = $delta->getOwner();
 			$rowId = $owner->getIdentity();
 			$phase = array_key_first($this->byRecord[$rowId] ?? []) ?? 0;
 			$cs = $this->byRecord[$rowId][$phase] ??= ChangeSet::relational($owner);
@@ -758,9 +758,9 @@ final class Synchronizer
 	}
 
 	/** @internal */
-	public function queueRelation(Record $owner, RelationLink|RelationReplace $delta): void
+	public function queueRelation(RelationMutationInterface $delta): void
 	{
-		$this->queuedRelations[] = ['owner' => $owner, 'change' => $delta];
+		$this->queuedRelations[] = $delta;
 	}
 
 	/**
@@ -833,7 +833,7 @@ final class Synchronizer
 
 				foreach ($currentMembers as $rowId => $member) {
 					if (! isset($baselineMembers[$rowId]) && ! isset($handledItems[$rowId])) {
-						$this->queueRelation($ownerRecord, new RelationLink($relName, 'link', $member, Origin::Inferred));
+						$this->queueRelation(new RelationLink($ownerRecord, $relName, $member, Origin::Inferred));
 					}
 				}
 
@@ -844,7 +844,7 @@ final class Synchronizer
 				) {
 					foreach ($baselineMembers as $rowId => $oldMember) {
 						if (! isset($currentMembers[$rowId]) && ! isset($handledItems[$rowId])) {
-							$this->queueRelation($ownerRecord, new RelationLink($relName, 'unlink', $oldMember, Origin::Inferred));
+							$this->queueRelation(new RelationUnlink($ownerRecord, $relName, $oldMember, Origin::Inferred));
 						}
 					}
 				}
@@ -965,7 +965,7 @@ final class Synchronizer
 			if (isset($targetOnly[$id])) {
 				throw new RuntimeException("Ambiguous edit on '{$relation}'. Keep the loaded item instead of a target-only reference.");
 			}
-			$this->queueRelation($owner, new RelationLink($relation, 'unlink', $target, Origin::Inferred, $occurrence));
+			$this->queueRelation(new RelationUnlink($owner, $relation, $target, Origin::Inferred, $occurrence));
 			$handled[$id] = true;
 		}
 
@@ -1012,7 +1012,7 @@ final class Synchronizer
 				return;
 			}
 			foreach ($members as $member) {
-				$this->queueRelation($ownerRecord, new RelationLink($relation->getName(), 'link', $member, Origin::Inferred));
+				$this->queueRelation(new RelationLink($ownerRecord, $relation->getName(), $member, Origin::Inferred));
 			}
 		}
 
@@ -1306,21 +1306,18 @@ final class Synchronizer
 		/** @var array<array-key, array<array-key, string>> childId => parentId => relationName */
 		$dependencies = [];
 
-		foreach ($this->queuedRelations as ['owner' => $owner, 'change' => $delta]) {
+		foreach ($this->queuedRelations as $delta) {
+			$owner = $delta->getOwner();
 			$ownerCol = $owner->collection;
-			if (! $ownerCol->hasRelation($delta->relation)) {
+			if (! $ownerCol->hasRelation($delta->getRelation())) {
 				continue;
 			}
-			$relDef = $ownerCol->getRelation($delta->relation);
+			$relDef = $ownerCol->getRelation($delta->getRelation());
 
-			if ($delta instanceof RelationLink) {
-				if ($delta->action !== 'link') {
-					continue;
-				}
-				$targets = [$delta->target];
-			} else {
-				$targets = $delta->targets;
+			if ($delta instanceof RelationUnlink) {
+				continue;
 			}
+			$targets = $delta->getTargets();
 
 			$path = $relDef->getRelationPath();
 			$link = count($path->steps) === 1 ? $path->fixedStep() : null;
@@ -1342,12 +1339,12 @@ final class Synchronizer
 							"Conflicting parent link on '%s.%s' via relation '%s'.",
 							$child->collection->getName(),
 							$fkCol,
-							$delta->relation,
+							$delta->getRelation(),
 						));
 					}
 					$assignedFkParent[$childId][$fkCol] = $parent;
 					if (! $parent->has($parentRefCol)) {
-						$dependencies[$childId][$parentId] = $delta->relation;
+						$dependencies[$childId][$parentId] = $delta->getRelation();
 					}
 				}
 			}
@@ -1459,27 +1456,27 @@ final class Synchronizer
 		}
 	}
 
-	private function applyRelation(ChangeSet $cs, RelationLink|RelationReplace $incoming): void
+	private function applyRelation(ChangeSet $cs, RelationMutationInterface $incoming): void
 	{
 		foreach ($cs->getRelations() as $existing) {
-			if ($existing->relation !== $incoming->relation) {
+			if ($existing->getRelation() !== $incoming->getRelation()) {
 				continue;
 			}
 
-			if ($existing instanceof RelationLink && $incoming instanceof RelationLink) {
+			if (! $existing instanceof RelationReplace && ! $incoming instanceof RelationReplace) {
 				if ($existing->target->getIdentity() !== $incoming->target->getIdentity()) {
 					continue;
 				}
-				if ($existing->action !== $incoming->action) {
+				if ($existing::class !== $incoming::class) {
 					throw new RuntimeException(sprintf(
 						"Conflicting relation intents on '%s': %s vs %s for the same target.",
-						$incoming->relation,
-						$existing->action,
-						$incoming->action,
+						$incoming->getRelation(),
+						$existing::class,
+						$incoming::class,
 					));
 				}
 
-				if ($existing->occurrence?->getIdentity() !== $incoming->occurrence?->getIdentity()) {
+				if ($existing instanceof RelationUnlink && $existing->occurrence?->getIdentity() !== $incoming->occurrence?->getIdentity()) {
 					continue;
 				}
 
@@ -1489,28 +1486,22 @@ final class Synchronizer
 			if ($existing instanceof RelationReplace && $incoming instanceof RelationReplace) {
 				continue;
 			}
-			[$link, $replace] = $existing instanceof RelationLink ? [$existing, $incoming] : [$incoming, $existing];
+			[$link, $replace] = ! $existing instanceof RelationReplace ? [$existing, $incoming] : [$incoming, $existing];
 			$inTargets = $link->target->isIn($replace->targets);
 			// A local edit can remove one occurrence while another still represents this target.
-			if ($link->action === 'unlink' && $link->origin === Origin::Inferred && $link->occurrence !== null) {
+			if ($link instanceof RelationUnlink && $link->origin === Origin::Inferred && $link->occurrence !== null) {
 				continue;
 			}
-			if (($link->action === 'link') !== $inTargets) {
+			if (($link instanceof RelationLink) !== $inTargets) {
 				throw new RuntimeException(sprintf(
 					"Conflicting relation intents on '%s': %s vs %s.",
-					$incoming->relation,
-					$existing instanceof RelationLink ? $existing->action : 'replace',
-					$incoming instanceof RelationLink ? $incoming->action : 'replace',
+					$incoming->getRelation(),
+					$existing::class,
+					$incoming::class,
 				));
 			}
 		}
 
-		if ($incoming instanceof RelationReplace) {
-			$cs->replace($incoming->relation, $incoming->targets, $incoming->origin, $incoming->submissionPhase);
-		} elseif ($incoming->action === 'link') {
-			$cs->link($incoming->relation, $incoming->target, $incoming->origin);
-		} else {
-			$cs->unlink($incoming->relation, $incoming->target, $incoming->origin, $incoming->occurrence);
-		}
+		$cs->addRelation($incoming);
 	}
 }

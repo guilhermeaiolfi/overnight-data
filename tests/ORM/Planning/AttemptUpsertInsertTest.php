@@ -19,12 +19,13 @@ use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Relation\Planning\ManyToManyPlanner;
-use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\Planning\RelationPlannerInterface;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
+use ON\Data\ORM\Write\RelationUnlink;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Database\Database;
@@ -239,7 +240,7 @@ final class AttemptUpsertInsertTest extends TestCase
 			$attempt->recordOutcome(new Outcome($insert, 1, rows: [['id' => $i + 1]]));
 		}
 		$unlink = Command::fromChangeSet(ChangeSet::delete($child));
-		$attempt->addUnlinkCommand($unlink, $owner, 'children', $child);
+		$attempt->addUnlinkCommand($unlink, new RelationUnlink($owner, 'children', $child));
 		$unlink->freeze();
 		$attempt->recordOutcome(new Outcome($unlink, 1));
 
@@ -262,15 +263,15 @@ final class AttemptUpsertInsertTest extends TestCase
 		$attempt = new Attempt(new DateTimeImmutable(), $store);
 		$change = ChangeSet::update($owner)->set(['parentId' => 2]);
 		$attempt->addCommand(Command::fromChangeSet($change));
-		$link = new RelationLink('parent', 'link', $parent);
+		$link = new RelationLink($owner, 'parent', $parent);
 		$planner = new class () implements RelationPlannerInterface {
-			public function plan(RelationInterface $relation, RelationMutation $mutation, Planning $planning): void
+			public function plan(RelationInterface $relation, RelationMutationInterface $mutation, Planning $planning): void
 			{
-				$source = $planning->primaryCommandFor($mutation->owner)->source;
+				$source = $planning->primaryCommandFor($mutation->getOwner())->source;
 				$planning->replacePrimaryCommand($source, Command::fromChangeSet($source));
 			}
 		};
-		Planning::relation($planner, $items->getRelation('parent'), RelationMutation::link($owner, $parent, source: $link), $store, $attempt);
+		Planning::relation($planner, $items->getRelation('parent'), $link, $store, $attempt);
 		self::assertSame(['parentId' => 2], $attempt->primaryCommandFor($owner)->values->getAll());
 	}
 
@@ -306,11 +307,11 @@ final class AttemptUpsertInsertTest extends TestCase
 		$attempt = new Attempt(new DateTimeImmutable(), $store);
 		$unrelatedPivotCmd = Command::fromChangeSet(ChangeSet::update($managedPivot)->set(['note' => 'unrelated']));
 		$attempt->addCommand($unrelatedPivotCmd);
-		Planning::relation($planner, $relation, RelationMutation::link($person, $tag1), $store, $attempt);
+		Planning::relation($planner, $relation, new RelationLink($person, $relation->getName(), $tag1), $store, $attempt);
 		self::assertCount(1, $attempt->getCommands());
 		self::assertSame($unrelatedPivotCmd, $attempt->getCommands()[0]);
 
-		Planning::relation($planner, $relation, RelationMutation::link($person, $tag1, ['note' => 'patched']), $store, $attempt);
+		Planning::relation($planner, $relation, new RelationLink($person, $relation->getName(), $tag1, payload: ['note' => 'patched']), $store, $attempt);
 		self::assertCount(2, $attempt->getCommands());
 		$pivotUpdate = $attempt->getCommands()[1];
 		self::assertSame(ChangeOperation::Update, $pivotUpdate->kind);
@@ -319,8 +320,8 @@ final class AttemptUpsertInsertTest extends TestCase
 		// 2. Mutable join key update + duplicate link coalesces into the single pending Create and attaches after($ownerUpdate)
 		$ownerUpdate = Command::fromChangeSet(ChangeSet::update($person)->set(['code' => 'new']));
 		$attempt->addCommand($ownerUpdate);
-		Planning::relation($planner, $relation, RelationMutation::link($person, $tag2), $store, $attempt);
-		Planning::relation($planner, $relation, RelationMutation::link($person, $tag2, ['note' => 'coalesced']), $store, $attempt);
+		Planning::relation($planner, $relation, new RelationLink($person, $relation->getName(), $tag2), $store, $attempt);
+		Planning::relation($planner, $relation, new RelationLink($person, $relation->getName(), $tag2, payload: ['note' => 'coalesced']), $store, $attempt);
 		self::assertCount(4, $attempt->getCommands());
 		$pivotCreate = $attempt->getCommands()[3];
 		self::assertSame(ChangeOperation::Create, $pivotCreate->kind);

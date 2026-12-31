@@ -19,11 +19,12 @@ use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Relation\Planning\ForeignKeyPlanner;
-use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\Planning\RelationPlannerInterface;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
+use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\Load;
@@ -778,10 +779,10 @@ readonly class MetadataRelationPlanner implements RelationPlannerInterface
 	{
 	}
 
-	public function plan(RelationInterface $relation, RelationMutation $mutation, Planning $planning): void
+	public function plan(RelationInterface $relation, RelationMutationInterface $mutation, Planning $planning): void
 	{
 		$fk = new ForeignKeyPlanner($relation, $planning);
-		$command = $mutation->action === 'link' ? $fk->link($mutation->owner, $mutation->targets[0]) : $fk->unlink($mutation->owner, $mutation->targets[0]);
+		$command = $mutation instanceof RelationLink ? $fk->link($mutation->getOwner(), $mutation->getTargets()[0]) : $fk->unlink($mutation->getOwner(), $mutation->getTargets()[0]);
 		$command->values->set('label', $this->label, Origin::Inferred);
 	}
 }

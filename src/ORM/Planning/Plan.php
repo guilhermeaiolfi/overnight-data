@@ -9,9 +9,9 @@ use function in_array;
 use function ksort;
 use LogicException;
 use ON\Data\ORM\Execution\Outcome;
-use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\ORM\Write\RelationMutationInterface;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
@@ -34,16 +34,27 @@ final class Plan
 	private array $referencedFields = [];
 	private int $cursor = 0;
 
-	/** @var array<int, array<int, RelationMutation>> Relation inputs to each command, including coalesced writes. */
+	/** @var array<int, array<int, RelationMutationInterface>> Relation inputs to each command, including coalesced writes. */
 	private array $mutations = [];
+	/** @var array<int, array<int, RelationMutationInterface>> Local operations observable on each command. */
+	private array $planned = [];
 
-	public function bind(Command $command, RelationMutation $mutation): void
+	public function bind(Command $command, RelationMutationInterface $mutation, ?RelationMutationInterface $local = null): void
 	{
-		$this->mutations[spl_object_id($command)][spl_object_id($mutation)] = $mutation;
+		$id = spl_object_id($command);
+		$this->mutations[$id][spl_object_id($mutation)] = $mutation;
+		$local ??= $mutation;
+		$this->planned[$id][spl_object_id($local)] = $local;
 	}
 
-	/** @return array<int, RelationMutation> */
-	public function getMutations(Command $command): array
+	/** @return array<int, RelationMutationInterface> */
+	public function getPlannedMutations(Command $command): array
+	{
+		return $this->planned[spl_object_id($command)] ?? [];
+	}
+
+	/** @return array<int, RelationMutationInterface> */
+	public function getSubmittedMutations(Command $command): array
 	{
 		return $this->mutations[spl_object_id($command)] ?? [];
 	}
@@ -74,10 +85,14 @@ final class Plan
 
 		$previous = $old?->getRecord()?->getIdentity();
 		if ($old !== null) {
-			foreach ($this->getMutations($old) as $mutation) {
-				$this->bind($command, $mutation);
+			$command->observes(...$old->getObservedItems());
+			$from = spl_object_id($old);
+			$to = spl_object_id($command);
+			if (isset($this->mutations[$from]) && $from !== $to) {
+				$this->mutations[$to] = $this->mutations[$from];
+				$this->planned[$to] = $this->planned[$from];
+				unset($this->mutations[$from], $this->planned[$from]);
 			}
-			unset($this->mutations[spl_object_id($old)]);
 		}
 		if ($previous !== null) {
 			if (($this->producers[$previous] ?? null) === $old) {
@@ -220,8 +235,7 @@ final class Plan
 			if ($phase !== null && $command->source->isCollective()) {
 				$collective[$collection] = true;
 			}
-			foreach ($this->getMutations($command) as $mutation) {
-				$item = $mutation->source;
+			foreach ($this->getSubmittedMutations($command) as $item) {
 				if ($item instanceof RelationReplace && $item->submissionPhase !== null) {
 					$collective[$collection] = true;
 					$phase = $item->submissionPhase;

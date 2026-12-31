@@ -20,13 +20,14 @@ use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\NestedCreation;
-use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
 use ON\Data\ORM\Write\RelationReplace;
+use ON\Data\ORM\Write\RelationUnlink;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
@@ -142,13 +143,12 @@ final readonly class SessionAccess
 		return $exec->planner->plan($this->base, [$operation->collection], $exec->user, $operation, $exec->authorize);
 	}
 
-	public function relation(RelationInterface $relation, RelationMutation $mutation, ?Attempt $attempt = null): void
+	public function relation(RelationInterface $relation, RelationMutationInterface $mutation, ?Attempt $attempt = null): void
 	{
-		$owner = $mutation->owner;
+		$owner = $mutation->getOwner();
 		$ownerKey = $this->recordIdentity($owner, $attempt);
-		$link = $mutation->source;
-		if ($attempt !== null && $link instanceof RelationLink && ($source = $attempt->nestedOwnerFor($link)) !== null) {
-			$parent = $this->nestedParentOperation($source, $link, $attempt);
+		if ($attempt !== null && $mutation instanceof RelationLink && ($source = $attempt->nestedOwnerFor($mutation)) !== null) {
+			$parent = $this->nestedParentOperation($source, $mutation, $attempt);
 			$this->verifyEndpoint($owner, $this->authorizeAndPlan($parent), $ownerKey);
 
 			// The INSERT authorizes the child with its resolved payload under every origin.
@@ -157,22 +157,26 @@ final readonly class SessionAccess
 		$ownerScope = $this->context(
 			$owner->collection,
 			$ownerKey !== null ? Action::Update : Action::Create,
-			[$relation->getName() => $mutation->action],
+			[$relation->getName() => match (true) {
+				$mutation instanceof RelationLink => 'link',
+				$mutation instanceof RelationUnlink => 'unlink',
+				$mutation instanceof RelationReplace => 'replace',
+			}],
 			$ownerKey
 		);
 		$this->verifyEndpoint($owner, $ownerScope, $ownerKey);
 		$target = RelationTarget::requireFixed($relation)->getCollection();
-		foreach ($mutation->targets as $member) {
+		foreach ($mutation->getTargets() as $member) {
 			$memberKey = $this->recordIdentity($member, $attempt);
 			$scope = $this->context($target, $memberKey !== null ? Action::Get : Action::Create, identity: $memberKey);
 			$this->verifyEndpoint($member, $scope, $memberKey);
 		}
-		if ($mutation->action === 'replace') {
+		if ($mutation instanceof RelationReplace) {
 			$this->verifyReplacement($relation);
 		}
 	}
 
-	/** @param list<array{RelationInterface, RelationMutation}> $mutations */
+	/** @param list<array{RelationInterface, RelationMutationInterface}> $mutations */
 	public function relations(array $mutations, Attempt $attempt): void
 	{
 		if ($this->execution !== null) {
@@ -186,10 +190,10 @@ final readonly class SessionAccess
 		$groups = [];
 		$scoped = [];
 		foreach ($mutations as [$relation, $mutation]) {
-			if ($mutation->action === 'replace') {
+			if ($mutation instanceof RelationReplace) {
 				$this->verifyReplacement($relation);
 			}
-			foreach ([$mutation->owner, ...$mutation->targets] as $endpoint) {
+			foreach ([$mutation->getOwner(), ...$mutation->getTargets()] as $endpoint) {
 				$col = $endpoint->collection;
 				$collectionId = spl_object_id($col);
 				$scoped[$collectionId] ??= $this->base->activeForRoot($col) !== [];
@@ -339,7 +343,7 @@ final readonly class SessionAccess
 		array $payloads,
 		array $values,
 	): array {
-		$sources = array_column($attempt->plan->getMutations($cmd), 'source');
+		$sources = $attempt->plan->getSubmittedMutations($cmd);
 		if ($cmd->getEndpoints() !== [] || count($creation->origins) !== count($sources)) {
 			$this->deny();
 		}
@@ -387,7 +391,7 @@ final readonly class SessionAccess
 			$owner->collection,
 			$source->operation === ChangeOperation::Create ? Action::Create : Action::Update,
 			$this->recordIdentity($owner, $attempt),
-			[$link->relation => $link->action],
+			[$link->relation => 'link'],
 		);
 	}
 
@@ -585,8 +589,7 @@ final readonly class SessionAccess
 		$owner = $command->source->getRecord();
 		$parent = null;
 		$relation = null;
-		foreach ($attempt->plan->getMutations($command) as $mutation) {
-			$item = $mutation->source;
+		foreach ($attempt->plan->getSubmittedMutations($command) as $item) {
 			if ($owner !== null && $item instanceof RelationReplace) {
 				$parent = $this->operation($owner->collection, Action::Update, $this->recordIdentity($owner, $attempt), []);
 				$relation = $item->relation;

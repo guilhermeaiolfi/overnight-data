@@ -15,6 +15,9 @@ use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\Origin;
+use ON\Data\ORM\Write\RelationMutationInterface;
+use ON\Data\ORM\Write\RelationReplace;
+use ON\Data\ORM\Write\RelationUnlink;
 use ON\Data\Record\Record;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Record\ValueRef;
@@ -24,7 +27,7 @@ use function sprintf;
 
 final readonly class HasManyPlanner implements RelationPlannerInterface
 {
-	public function plan(RelationInterface $relation, RelationMutation $mutation, Planning $planning): void
+	public function plan(RelationInterface $relation, RelationMutationInterface $mutation, Planning $planning): void
 	{
 		if (! $relation instanceof HasManyRelation) {
 			throw new RuntimeException('HasManyPlanner requires HasManyRelation.');
@@ -34,40 +37,40 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$exclusive = $relation->isExclusive();
 		$nullable = $relation->isNullable();
 
-		if ($mutation->action === 'replace') {
+		if ($mutation instanceof RelationReplace) {
 			$this->planReplace($relation, $mutation, $fk, $exclusive, $nullable, $planning);
 
 			return;
 		}
 
-		$child = $mutation->targets[0] ?? throw new RuntimeException('HasMany mutation requires a target.');
+		$child = $planning->getCurrent($mutation->getTargets()[0]);
 
-		if ($mutation->action === 'unlink') {
-			$fk->unlink($mutation->owner, $child);
+		if ($mutation instanceof RelationUnlink) {
+			$fk->unlink($planning->getCurrent($mutation->getOwner()), $child);
 
 			return;
 		}
 
-		$fk->link($mutation->owner, $child);
+		$fk->link($planning->getCurrent($mutation->getOwner()), $child);
 	}
 
 	private function planReplace(
 		HasManyRelation $relation,
-		RelationMutation $mutation,
+		RelationReplace $mutation,
 		ForeignKeyPlanner $fk,
 		bool $exclusive,
 		bool $nullable,
 		Planning $planning,
 	): void {
-		$owner = $mutation->owner;
+		$owner = $planning->getCurrent($mutation->getOwner());
 		$childCol = $relation->getCollection();
-		$targets = self::deduplicateRecords($mutation->targets);
+		$targets = self::deduplicateRecords(array_map($planning->getCurrent(...), $mutation->targets));
 		$fkMap = $fk->ownerValues($owner, allowUnpersisted: true);
 
 		if (! $exclusive && ! $nullable) {
 			$this->assertNoRemovalsForRequiredReplace($relation, $owner, $targets, $fkMap, $planning);
 			foreach ($targets as $child) {
-				$fk->link($owner, $child);
+				$planning->link($child, static fn () => $fk->link($owner, $child));
 			}
 
 			return;
@@ -121,7 +124,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$planning->addCommand($removeCmd);
 
 		foreach ($targets as $child) {
-			$fk->link($owner, $child);
+			$planning->link($child, static fn () => $fk->link($owner, $child));
 		}
 	}
 
