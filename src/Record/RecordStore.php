@@ -273,51 +273,6 @@ final class RecordStore implements RecordIndexInterface
 		return $record;
 	}
 
-	/**
-	 * Atomically register multiple identities without observing rows or cloning StoreState.
-	 * Existing records keep their current values and confirmation state.
-	 *
-	 * @param list<Key> $keys
-	 */
-	public function identifyAll(array $keys): void
-	{
-		if ($keys === []) {
-			return;
-		}
-		if (count($keys) === 1) {
-			$this->identify($keys[0]);
-
-			return;
-		}
-		$this->assertUnlocked('Cannot register a new identity while RecordStore is locked.');
-		$new = [];
-		$seen = [];
-		foreach ($keys as $key) {
-			if ($this->find($key) !== null) {
-				continue;
-			}
-			$collection = $key->getCollection();
-			$id = spl_object_id($collection);
-			$slot = $id . ':' . $key->getHash();
-			if (isset($new[$slot])) {
-				continue;
-			}
-			foreach (self::uniqueEntries($collection, $key->getValues()) as $spec => $encoded) {
-				$owner = $seen[$id][$spec][$encoded] ?? $this->state->uniqueIndexes[$id][$spec][$encoded] ?? null;
-				if ($owner !== null && ! $owner->equals($key)) {
-					$fields = str_replace("\0", ', ', $spec);
-
-					throw new RuntimeException("Unique key violation in RecordStore on '{$collection->getName()}' ({$fields}).");
-				}
-				$seen[$id][$spec][$encoded] = $key;
-			}
-			$new[$slot] = $key;
-		}
-		foreach ($new as $key) {
-			$this->identify($key);
-		}
-	}
-
 	/** Registering an identity alone does not establish that a row exists. */
 	public function isConfirmed(Record $record): bool
 	{

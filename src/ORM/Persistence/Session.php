@@ -270,7 +270,16 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$colDef = $this->bindCollection($schema->getCollection());
 		$normalizedKey = $identity !== null ? $this->normalizeKey($colDef, $identity) : null;
 		$prepared = $this->attacher->prepareAdopt($representation, $schema, $normalizedKey);
-		$this->recordStore->identifyAll($prepared['keys']);
+		$keys = $prepared['keys'];
+		if (count($keys) === 1) {
+			$this->recordStore->identify($keys[0]);
+		} elseif ($keys !== []) {
+			$this->recordStore->atomic(function () use ($keys): void {
+				foreach ($keys as $key) {
+					$this->recordStore->identify($key);
+				}
+			});
+		}
 		$this->attacher->attachPrepared($prepared['attachments']);
 
 		return $this;
