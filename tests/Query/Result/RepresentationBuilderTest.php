@@ -11,9 +11,10 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\MorphToRelation;
 use ON\Data\Mapper\Attribute\MapCollection;
+use function ON\Data\Mapper\map;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Relation\LoadRuntime;
-use ON\Data\Query\Result\RecordRepresentation;
+use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\RelationCoverage;
@@ -27,7 +28,6 @@ use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
-use WeakMap;
 use WeakReference;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -135,20 +135,17 @@ final class RepresentationBuilderTest extends TestCase
 			{
 			}
 
-			public function track(WeakMap $bindings): void
+			public function track(array $objects, RepresentationBuilder $builder): void
 			{
 				++$this->trackCalls;
-				foreach ($bindings as $entry) {
-					if (! $entry->has('displayName')) {
-						continue;
-					}
-					$this->contexts[] = WeakReference::create($entry);
-					TestCase::assertInstanceOf(RecordRepresentation::class, $entry);
+				$this->contexts[] = WeakReference::create($builder);
+				foreach ($objects as $object) {
+					$values = $builder->getValues($object);
 					$this->inspected[] = [
-						'displayName' => $entry->get('displayName'),
-						'upperName' => $entry->get('upperName'),
-						'companyName' => $entry->get('companyName'),
-						'coverage' => $entry->getRelation('posts')->getCoverage(),
+						'displayName' => $values['displayName'],
+						'upperName' => $values['upperName'],
+						'companyName' => $values['companyName'],
+						'coverage' => $builder->getCoverage($object, 'posts'),
 					];
 				}
 			}
@@ -212,12 +209,13 @@ final class RepresentationBuilderTest extends TestCase
 		// Managed
 		$managedQuery = $build();
 		$managedRuntime = new LoadRuntime($managedQuery, $executor, $managedQuery->getRepresentationSchema(), managed: true);
-		$roots = [];
-		$managedRows = iterator_to_array($managedRuntime->fetchRows(false, $roots), false);
+		$managedRows = iterator_to_array($managedRuntime->fetchRows(false), false);
 		self::assertSame($detached, $managedRows);
-		self::assertFalse($roots[0]->has('companyName'));
-		self::assertTrue($roots[1]->has('companyName'));
-		self::assertNull($roots[1]->get('companyName'));
+		$builder = $managedRuntime->getBuilder();
+		[$first, $second] = map($managedRows)->collection()->to(stdClass::class, $builder->onMapped());
+		self::assertArrayNotHasKey('companyName', $builder->getValues($first));
+		self::assertArrayHasKey('companyName', $builder->getValues($second));
+		self::assertNull($builder->getValues($second)['companyName']);
 		$managedRuntime->releaseSelections();
 	}
 
@@ -264,8 +262,7 @@ final class RepresentationBuilderTest extends TestCase
 		// Managed
 		$managedQuery = $build();
 		$runtime = new LoadRuntime($managedQuery, $this->executor, $managedQuery->getRepresentationSchema(), managed: true);
-		$roots = [];
-		$managedRows = iterator_to_array($runtime->fetchRows(true, $roots), false);
+		$managedRows = iterator_to_array($runtime->fetchRows(true), false);
 		self::assertSame(['Bia#1', 'Bia#2'], array_column(array_column($managedRows[0]['posts'], 'reviewer'), 'tag'));
 		$runtime->releaseSelections();
 	}
@@ -303,20 +300,23 @@ final class RepresentationBuilderTest extends TestCase
 		}
 		$schema = $query->getRepresentationSchema();
 		$runtime = new LoadRuntime($query->copy(), $executor, $schema, managed: true);
-		$roots = [];
-		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
+		$rows = iterator_to_array($runtime->fetchRows(false), false);
 		$extra = $assemble ? ['meta' => []] : [];
 		self::assertSame([
 			['id' => 1, 'name' => 'Ada'] + $extra,
 			['id' => 1] + $extra,
 			['id' => 1, 'name' => null] + $extra,
 		], $rows);
-		self::assertSame($roots[0]->getRootRecord()->getIdentity(), $roots[2]->getRootRecord()->getIdentity());
-		self::assertSame('Ada', $roots[0]->getRootRecord()->get('name'));
-		self::assertNull($roots[2]->getRootRecord()->get('name'));
-		self::assertSame($roots[0]->getRootRecord(), $roots[1]->getRootRecord());
-		self::assertTrue($roots[0]->has('name'));
-		self::assertFalse($roots[1]->has('name'));
+		$builder = $runtime->getBuilder();
+		[$first, $second, $third] = map($rows)->collection()->to(stdClass::class, $builder->onMapped());
+		$original = $builder->getSources($first)[''];
+		$updated = $builder->getSources($third)[''];
+		self::assertSame($original->getIdentity(), $updated->getIdentity());
+		self::assertSame('Ada', $original->get('name'));
+		self::assertNull($updated->get('name'));
+		self::assertSame($original, $builder->getSources($second)['']);
+		self::assertArrayHasKey('name', $builder->getValues($first));
+		self::assertArrayNotHasKey('name', $builder->getValues($second));
 		$runtime->releaseSelections();
 	}
 
@@ -331,18 +331,17 @@ final class RepresentationBuilderTest extends TestCase
 			->orderBy($join->field('id')->asc());
 
 		$runtime = new LoadRuntime($flatQuery, $this->executor, $flatQuery->getRepresentationSchema(), managed: true);
-		$roots = [];
-		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
+		$rows = iterator_to_array($runtime->fetchRows(false), false);
 
 		self::assertSame([
 			['id' => 1, 'postTitle' => 'FIRST'],
 			['id' => 1, 'postTitle' => 'SECOND'],
 		], $rows);
-		self::assertCount(2, $roots);
-		self::assertSame($roots[0]->getRootRecord(), $roots[1]->getRootRecord());
-		self::assertNotSame($roots[0], $roots[1]);
-		self::assertSame('FIRST', $roots[0]->get('postTitle'));
-		self::assertSame('SECOND', $roots[1]->get('postTitle'));
+		$builder = $runtime->getBuilder();
+		[$first, $second] = map($rows)->collection()->to(stdClass::class, $builder->onMapped());
+		self::assertSame($builder->getSources($first)[''], $builder->getSources($second)['']);
+		self::assertSame('FIRST', $builder->getValues($first)['postTitle']);
+		self::assertSame('SECOND', $builder->getValues($second)['postTitle']);
 		$runtime->releaseSelections();
 
 		// Case 2: Assembled processRoot() raw-rows path (implicit PK triggers row assembly without children)
@@ -361,10 +360,10 @@ final class RepresentationBuilderTest extends TestCase
 			{
 			}
 
-			public function track(WeakMap $bindings): void
+			public function track(array $objects, RepresentationBuilder $builder): void
 			{
-				foreach ($bindings as $entry) {
-					$this->titles[] = $entry->get('postTitle');
+				foreach ($objects as $object) {
+					$this->titles[] = $builder->getValues($object)['postTitle'];
 				}
 			}
 		};
@@ -430,13 +429,12 @@ final class RepresentationBuilderTest extends TestCase
 		})->orderBy($query->id->asc());
 
 		$runtime = new LoadRuntime($query, $this->executor, $query->getRepresentationSchema(), managed: true);
-		$roots = [];
 		$ctxRef = null;
 
 		try {
-			foreach ($runtime->fetchRows(false, $roots) as $index => $row) {
+			foreach ($runtime->fetchRows(false) as $index => $row) {
 				if ($index === 0) {
-					$ctxRef = WeakReference::create($roots[0]);
+					$ctxRef = WeakReference::create($runtime->getBuilder());
 				}
 			}
 			self::fail('Expected mid-stream exception.');
@@ -445,7 +443,7 @@ final class RepresentationBuilderTest extends TestCase
 			unset($error);
 		}
 
-		unset($roots);
+		$runtime->releaseSelections();
 		gc_collect_cycles();
 		self::assertNotNull($ctxRef);
 		self::assertNull($ctxRef->get());
@@ -486,12 +484,12 @@ final class RepresentationBuilderTest extends TestCase
 			{
 			}
 
-			public function track(WeakMap $bindings): void
+			public function track(array $objects, RepresentationBuilder $builder): void
 			{
-				foreach ($bindings as $dto => $_) {
+				foreach ($objects as $dto) {
 					if ($dto instanceof ReorderingAuthorDto) {
 						foreach ($dto->posts as $postDto) {
-							$this->titles[] = $bindings[$postDto]->get('title');
+							$this->titles[] = $builder->getValues($postDto)['title'];
 						}
 					}
 				}

@@ -258,8 +258,7 @@ final class MapperManager
 		$mapper = null;
 		if (
 			$options->isShallow()
-			&& $source instanceof stdClass
-			&& $source::class === stdClass::class
+			&& is_object($source)
 			&& $target === []
 			&& $options->getMapperClass() === null
 			&& $options->getWriterClass() === null
@@ -275,7 +274,7 @@ final class MapperManager
 		) {
 			$mapper = $this->resolveMapper($source, $options);
 			if ($mapper instanceof ObjectMapper) {
-				return get_object_vars($source);
+				return $source::class === stdClass::class ? get_object_vars($source) : $this->properties($source)->read($source);
 			}
 		}
 

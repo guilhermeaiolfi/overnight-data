@@ -11,6 +11,8 @@ use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\MappingNode;
+use ON\Data\Mapper\MappingOptions;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
@@ -30,7 +32,6 @@ use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
 use Tests\ON\Data\Smoke\Support\SqliteMemoryHarness;
-use WeakMap;
 
 final class WritableProjectionSourcesTest extends TestCase
 {
@@ -90,6 +91,9 @@ final class WritableProjectionSourcesTest extends TestCase
 			$record = $session->representations->getRecord($dto);
 			self::assertNotNull($record);
 			self::assertSame($session->recordStore->find($key), $record);
+			$view = $session->representations->getRepresentation($dto);
+			self::assertSame($record, $view->getSourceFor('owner'));
+			self::assertSame(array_key_exists('owner', $properties), $view->has('owner'));
 		}
 		$dto->title = 'edited';
 		self::assertTrue($session->flush());
@@ -670,12 +674,11 @@ final class WritableProjectionSourcesTest extends TestCase
 		Session $session,
 	): RecordRepresentation {
 		$root = new RootLoadBranch(new SelectQuery($schema->getCollection()), managed: true);
-		$roots = [];
-		$builder = new RepresentationBuilder(ConversionGateway::createDefault());
-		iterator_to_array($builder->bindFlat($root, $schema, [$sourceRow], $roots));
-		$bindings = new WeakMap();
-		$bindings[$object] = $roots[0];
-		$session->track($bindings);
+		$gateway = ConversionGateway::createDefault();
+		$builder = new RepresentationBuilder($gateway, $schema);
+		[$row] = iterator_to_array($builder->bindFlat($root, [$sourceRow]));
+		$builder->onMapped(single: true)(MappingNode::root($row, $object::class, new MappingOptions($gateway)), $object);
+		$session->track([$object], $builder);
 		$tracked = $session->representations->getRepresentation($object);
 		self::assertInstanceOf(RecordRepresentation::class, $tracked);
 

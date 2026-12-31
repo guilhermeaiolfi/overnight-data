@@ -5,9 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\Query\Result;
 
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage;
-use ON\Data\Schema\RepresentationSchema;
 
 /**
  * Typed relation slice carried on a {@see RecordRepresentation}.
@@ -16,18 +14,12 @@ final readonly class RelationBinding
 {
 	/**
 	 * @param list<Record> $members
-	 * @param list<RecordRepresentation> $children
-	 * @param list<array{slice: RecordSlice, coverage: RelationCoverage, members: list<Record>}> $slices
 	 */
 	public function __construct(
 		private bool $many,
 		private array $members = [],
 		private RelationCoverage $coverage = RelationCoverage::Unknown,
-		private ?RepresentationSchema $schema = null,
-		private array $children = [],
-		private bool $deferred = false,
 		private array $context = [],
-		private array $slices = [],
 	) {
 	}
 
@@ -57,26 +49,6 @@ final readonly class RelationBinding
 		return $this->many;
 	}
 
-	public function isDeferred(): bool
-	{
-		return $this->deferred;
-	}
-
-	public function getSchema(): ?RepresentationSchema
-	{
-		return $this->schema;
-	}
-
-	/**
-	 * Store membership established during this fetch. A complete latest image
-	 * does not establish the complete set of images for its owner.
-	 * @return list<array{slice: RecordSlice, coverage: RelationCoverage, members: list<Record>}>
-	 */
-	public function getSlices(): array
-	{
-		return $this->slices;
-	}
-
 	public function getCoverage(): RelationCoverage
 	{
 		return $this->coverage;
@@ -88,17 +60,6 @@ final readonly class RelationBinding
 		return $this->members;
 	}
 
-	public function getChild(int $index): ?RecordRepresentation
-	{
-		return $this->children[$index] ?? null;
-	}
-
-	/** @return list<RecordRepresentation> */
-	public function getChildren(): array
-	{
-		return $this->children;
-	}
-
 	/** @return Record|list<Record>|null */
 	public function getValue(): Record|array|null
 	{
@@ -108,12 +69,8 @@ final readonly class RelationBinding
 	public function equals(self $other): bool
 	{
 		return $this->many === $other->many
-			&& $this->deferred === $other->deferred
 			&& $this->coverage === $other->coverage
-			&& $this->schema === $other->schema
 			&& $this->members === $other->members
-			&& $this->children === $other->children
-			&& $this->context === $other->context
-			&& $this->slices === $other->slices;
+			&& $this->context === $other->context;
 	}
 }

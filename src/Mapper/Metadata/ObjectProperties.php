@@ -87,6 +87,31 @@ final class ObjectProperties
 		$this->mapTo = $to;
 	}
 
+	public function isVisible(string $name): bool
+	{
+		if (isset($this->declared[$name])) {
+			return isset($this->visible[$name]);
+		}
+		if (isset($this->outputs[$name])) {
+			throw new MappingException("Dynamic property '{$name}' conflicts with a declared output on " . $this->reflection->getName() . '.');
+		}
+
+		return true;
+	}
+
+	/** @return array<array-key, mixed> Initialized properties with their mapped output names. */
+	public function read(object $source): array
+	{
+		$values = [];
+		foreach (get_object_vars($source) as $name => $value) {
+			if ($this->isVisible((string) $name)) {
+				$values[$this->mapTo[$name] ?? $name] = $value;
+			}
+		}
+
+		return $values;
+	}
+
 	public function output(string $name): ?ReflectionProperty
 	{
 		return $this->outputs[$name] ?? null;

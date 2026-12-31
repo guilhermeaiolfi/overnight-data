@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Result;
 
+use Closure;
 use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\MappingNode;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
@@ -17,6 +19,7 @@ use ON\Data\Query\Relation\RelationLoadBranch;
 use ON\Data\Query\Relation\RootLoadBranch;
 use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\ObjectNode;
@@ -25,11 +28,11 @@ use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\ValueNodeInterface;
 use RuntimeException;
 use Throwable;
+use WeakMap;
 
 /**
- * Builds occurrence-specific {@see RecordRepresentation} instances for loaded records
- * and materializes public arrays exclusively through {@see RecordRepresentation::has()}
- * and {@see RecordRepresentation::get()}.
+ * Projects loaded records directly into PHP arrays. For a writable fetch, retain
+ * source records and selected values by original mapping path only until attachment.
  *
  * @phpstan-type Placement array{target: Record, identity: string, sources: array<string, Record>, expressions: array}
  * @phpstan-type ChildValue Record|Placement|list<Record|Placement>|null
@@ -41,35 +44,139 @@ final class RepresentationBuilder
 	/** @var array<int, array<int, array{array<int|string, Record>, array<string, true>}>> Branch and target to resolved shared sources and omitted field paths. */
 	private array $sharedSources = [];
 
-	public function __construct(private readonly ConversionGateway $gateway)
+	/** @var WeakMap<object, string>|null */
+	private ?WeakMap $positions = null;
+
+	/** @var array<int|string, array{sources: array<int|string, Record>, values: array<string, mixed>, coverage?: array<string, RelationCoverage>}> */
+	private array $selections = [];
+
+	/** @var list<array{slice: RecordSlice, coverage: RelationCoverage, members: list<Record>}> */
+	private array $slices = [];
+
+	public function __construct(
+		private readonly ConversionGateway $gateway,
+		private readonly ?RepresentationSchema $schema = null,
+	) {
+	}
+
+	public function getSchema(): RepresentationSchema
 	{
+		return $this->schema ?? throw LoadRuntimeException::schemaMissing();
 	}
 
 	/**
-	 * Build representations for flat managed rows that skipped relation assembly
-	 * and stream materialized public arrays.
-	 *
+	 * Remember each occurrence before a parent constructor can reorder its children.
+	 * @return Closure(MappingNode, object): void
+	 */
+	public function onMapped(bool $single = false): Closure
+	{
+		$this->positions ??= new WeakMap();
+
+		return function (MappingNode $node, object $object) use ($single): void {
+			$path = $node->getPath();
+			if ($single) {
+				$path = $path === '' ? '0' : '0.' . $path;
+			}
+			if (! isset($this->selections[$path])) {
+				return;
+			}
+			if (isset($this->positions[$object]) && $this->positions[$object] !== $path) {
+				throw new RuntimeException('A writable object cannot represent multiple fetched occurrences.');
+			}
+			$this->positions[$object] = $path;
+		};
+	}
+
+	private function getPosition(object $dto): string
+	{
+		return $this->positions[$dto] ?? throw new RuntimeException('Writable result requires a mapped object binding.');
+	}
+
+	/** @return array<int|string, Record> */
+	public function getSources(object $dto): array
+	{
+		return $this->selections[$this->getPosition($dto)]['sources'];
+	}
+
+	/** @return array<string, mixed> */
+	public function getValues(object $dto): array
+	{
+		return $this->selections[$this->getPosition($dto)]['values'];
+	}
+
+	public function getCoverage(object $dto, string $relation): RelationCoverage
+	{
+		return $this->selections[$this->getPosition($dto)]['coverage'][$relation] ?? RelationCoverage::Unknown;
+	}
+
+	/** @return list<array{slice: RecordSlice, coverage: RelationCoverage, members: list<Record>}> */
+	public function getSlices(): array
+	{
+		return $this->slices;
+	}
+
+	/** @return iterable<Record> Confirmed sources, including selected rows with no DTO property. */
+	public function getRecords(): iterable
+	{
+		$records = [];
+		foreach ($this->selections as $selection) {
+			foreach ($selection['sources'] as $record) {
+				$records[spl_object_id($record)] = $record;
+			}
+		}
+		// A loader can confirm a link without finding a visible destination.
+		foreach ($this->slices as $slice) {
+			foreach ($slice['members'] as $record) {
+				$records[spl_object_id($record)] = $record;
+			}
+		}
+
+		return $records;
+	}
+
+	/** @param array<array-key, mixed> $items */
+	public function validateMembers(object $dto, string $name, bool $many, array $items): void
+	{
+		$prefix = $this->getPosition($dto) . '.' . $name;
+		$expected = [];
+		if ($many) {
+			for ($i = 0; isset($this->selections[$prefix . '.' . $i]); ++$i) {
+				$expected[$prefix . '.' . $i] = true;
+			}
+		} elseif (isset($this->selections[$prefix])) {
+			$expected[$prefix] = true;
+		}
+		if (count($items) !== count($expected)) {
+			throw new RuntimeException("Writable relation '{$name}' must retain all mapped items.");
+		}
+		foreach ($items as $item) {
+			$key = is_object($item) ? ($this->positions[$item] ?? null) : null;
+			if ($key === null || ! isset($expected[$key])) {
+				throw new RuntimeException("Writable relation '{$name}' must retain each mapped object exactly once.");
+			}
+			unset($expected[$key]);
+		}
+	}
+
+	/**
 	 * @param list<array<string, mixed>> $rows
-	 * @param list<RecordRepresentation> $roots Populated before each row is yielded.
 	 * @return iterable<int, array<string, mixed>>
 	 */
-	public function bindFlat(RootLoadBranch $root, RepresentationSchema $schema, array $rows, array &$roots): iterable
+	public function bindFlat(RootLoadBranch $root, array $rows): iterable
 	{
-		$representedKey = $schema->getRepresentedSourceKey();
+		$schema = $this->getSchema();
 
 		try {
-			foreach ($rows as $row) {
+			foreach ($rows as $index => $row) {
 				[$sources, $computed, $bindings] = $this->extractFlat($schema, $row);
 				$records = self::resolveSources($root, $schema, $sources);
-				$record = $records[$representedKey];
 				$values = new MaterializedFields($this->gateway);
 				foreach ($bindings as $path => $field) {
 					$computed[$path] = $values->get($field, $row[$path]);
 				}
-				$representation = new RecordRepresentation($schema, $record, $bindings, $records, $computed);
-				$roots[] = $representation;
+				$this->selections[$index] = ['sources' => $records, 'values' => $computed];
 
-				yield $this->materialize($representation);
+				yield self::materializeValues($schema->getNodes(), $computed);
 			}
 		} catch (Throwable $failure) {
 			$root->releaseSelections();
@@ -79,28 +186,16 @@ final class RepresentationBuilder
 	}
 
 	/**
-	 * Build representations for loaded records and stream materialized public rows.
-	 *
-	 * - Managed reads pass `$roots` and keep representations alive until the caller attaches them.
-	 * - Detached reads omit `$roots` so temporary representations are freed as rows stream.
-	 *
-	 * Flat joins retain every raw row. With relation attachments the loaders
-	 * have already folded the rows into ordered root records.
-	 *
+	 * Flat joins retain every raw row. Loaded relations already have ordered root records.
 	 * @param list<array<string, mixed>>|null $rawRows
-	 * @param list<RecordRepresentation>|null $roots Populated before each row is yielded when requested.
 	 * @return iterable<int, array<string, mixed>>
 	 */
-	public function processRoot(
-		RootLoadBranch $root,
-		?array $rawRows,
-		?array &$roots = null,
-	): iterable {
-		$release = $roots === null;
+	public function processRoot(RootLoadBranch $root, ?array $rawRows): iterable
+	{
 		$columns = $root->getFetchMapping()->getColumns($root);
 
 		try {
-			foreach ($rawRows ?? $root->getRecords() as $item) {
+			foreach ($rawRows ?? $root->getRecords() as $index => $item) {
 				$fields = null;
 				$record = $item;
 				if (is_array($item)) {
@@ -109,67 +204,19 @@ final class RepresentationBuilder
 					$root->setExtras($record, $extras);
 				}
 
-				$representation = $this->buildRepresentation($root, $record, projectScalars: true, rowFields: $fields);
-				if ($roots !== null) {
-					$roots[] = $representation;
-				}
-
-				yield $this->materialize($representation);
+				yield $this->project($root, $record, $root->isManaged() ? (string) $index : null, rowFields: $fields);
 			}
-		} catch (Throwable $failure) {
-			$release = true;
-
-			throw $failure;
 		} finally {
 			$this->sharedSources = [];
-			if ($release) {
-				$root->releaseSelections();
-			}
+			$root->releaseSelections();
 		}
-	}
-
-	/** @internal A dynamic target can occur under multiple owners. */
-	public function project(RootLoadBranch $root, Record $record): array
-	{
-		return $this->materialize($this->buildRepresentation($root, $record, projectScalars: true));
-	}
-
-	/**
-	 * Materialize a public array exclusively from a {@see RecordRepresentation}.
-	 *
-	 * @return array<string, mixed>
-	 */
-	private function materialize(RecordRepresentation $representation): array
-	{
-		$public = self::materializeValues($representation->getSchema()->getNodes(), $representation);
-
-		foreach ($representation->getRelations() as $name => $binding) {
-			if ($binding->isDeferred()) {
-				$public[$name] = $representation->get($name);
-
-				continue;
-			}
-			if (! $binding->isMany()) {
-				$child = $binding->getChild(0);
-				$public[$name] = $child === null ? null : $this->materialize($child);
-
-				continue;
-			}
-			$items = [];
-			foreach ($binding->getChildren() as $child) {
-				$items[] = $this->materialize($child);
-			}
-			$public[$name] = $items;
-		}
-
-		return $public;
 	}
 
 	/**
 	 * @param array<string, RepresentationNodeInterface> $nodes
 	 * @return array<string, mixed>
 	 */
-	private static function materializeValues(array $nodes, RecordRepresentation $representation): array
+	private static function materializeValues(array $nodes, array $values): array
 	{
 		$result = [];
 		foreach ($nodes as $name => $node) {
@@ -177,139 +224,84 @@ final class RepresentationBuilder
 				continue;
 			}
 			if ($node instanceof ObjectNode) {
-				$result[$name] = self::materializeValues($node->children, $representation);
+				$result[$name] = self::materializeValues($node->children, $values);
 
 				continue;
 			}
 			$path = $node->getPath();
-			if ($representation->has($path)) {
-				$result[$name] = $representation->get($path);
+			if (array_key_exists($path, $values)) {
+				$result[$name] = $values[$path];
 			}
 		}
 
 		return $result;
 	}
 
-	private function buildRepresentation(
+	public function project(
 		LoadBranch $branch,
 		Record $record,
-		bool $projectScalars,
+		?string $position = null,
+		bool $projectScalars = true,
 		?array $occurrence = null,
 		?array $rowFields = null,
-	): RecordRepresentation {
+	): array {
 		$schema = $branch->getRepresentationSchema();
-		[$fieldBindings, $sources, $computed] = $this->bindScalars($branch, $record, $projectScalars, $occurrence, $rowFields);
-		$rootKey = $schema->getRepresentedSourceKey();
-		if ($rowFields !== null) {
-			// A repeated root shares its record, but each flat result owns its selection.
-			foreach ($fieldBindings as $path => $field) {
-				if ($field->getSourcePathKey() === $rootKey && ! array_key_exists($field->getFieldName(), $rowFields)) {
-					unset($fieldBindings[$path], $computed[$path]);
-				}
-			}
+		[$sources, $computed] = $this->bindScalars($branch, $record, $projectScalars, $occurrence, $rowFields);
+		if ($position !== null) {
+			$this->selections[$position] = ['sources' => $sources, 'values' => $computed];
 		}
-		/** @var array<string, RelationBinding> $relations */
-		$relations = [];
 
+		$public = self::materializeValues($schema->getNodes(), $computed);
 		foreach ($branch->getChildren() as $level) {
 			$child = $level->getResult();
 			$name = $child->getSelection()->getName();
+			$value = $child->getMembers($record);
 			if ($child->getSelection()->isVisible()) {
-				$value = $child->getMembers($record);
-				if ($child->getSelection()->getRelationPath()->destination === null) {
-					$computed[$name] = $this->extractDeferredProjection($child, $value);
-					$relations[$name] = new RelationBinding(
-						many: $child->returnsMany(),
-						coverage: $level->getCoverage($record),
-						deferred: true,
-					);
-
-					continue;
+				if ($position !== null) {
+					$this->selections[$position]['coverage'][$name] = $level->getCoverage($record);
+					array_push($this->slices, ...$level->getSlices($record));
 				}
-				$relations[$name] = $this->bindVisibleRelation($child, $value, $child->returnsMany(), $record);
+				$public[$name] = $this->projectRelation($child, $value, $child->returnsMany(), $position === null ? null : $position . '.' . $name);
 
 				continue;
 			}
 
-			$this->mergeBoundPromotions(
-				$computed,
-				$relations,
-				$this->collectHiddenOutput($child, $child->getMembers($record)),
-			);
+			foreach ($this->collectHiddenOutput($child, $value) as $alias => $entry) {
+				$items = $entry['items'];
+				$promoted = $entry['collection'] ? array_values($items) : ($items === [] ? null : reset($items));
+				$public[$alias] = $this->projectRelation($entry['branch'], $promoted, $entry['collection'], null);
+			}
 		}
 
-		$rootRecord = $sources[$rootKey] ?? $record;
-
-		return new RecordRepresentation($schema, $rootRecord, $fieldBindings, $sources, $computed, $relations);
+		return $public;
 	}
 
 	/** @param ChildValue $value */
-	private function bindVisibleRelation(
-		RelationLoadBranch $branch,
-		Record|array|null $value,
-		bool $many,
-		?Record $owner = null,
-	): RelationBinding {
-		$members = [];
-		$children = [];
-
+	private function projectRelation(RelationLoadBranch $branch, Record|array|null $value, bool $many, ?string $position): mixed
+	{
 		$items = is_array($value) && array_is_list($value) ? $value : ($value === null ? [] : [$value]);
-		foreach ($items as $item) {
-			$child = $this->bindVisibleItem($branch, $item);
-			$members[] = $child->getRootRecord();
-			$children[] = $child;
+		$rows = [];
+		foreach ($items as $index => $item) {
+			$record = is_array($item) ? $item['target'] : $item;
+			$rows[] = $branch->getSelection()->getRelationPath()->destination === null
+				? $branch->getDeferredProjection($record)
+				: $this->project(
+					$branch,
+					$record,
+					$position !== null && $many ? $position . '.' . $index : $position,
+					$branch->getSelection()->isSelected(),
+					is_array($item) ? $item : null,
+				);
 		}
 
-		return new RelationBinding(
-			many: $many,
-			members: $members,
-			coverage: $owner === null ? RelationCoverage::Unknown : $branch->getCoverage($owner),
-			schema: $branch->getRepresentationSchema(),
-			children: $children,
-			slices: $owner !== null && $branch->isManaged() ? $branch->getFirst()->getSlices($owner) : [],
-		);
-	}
-
-	/** @param Record|Placement $item */
-	private function bindVisibleItem(RelationLoadBranch $branch, Record|array $item): RecordRepresentation
-	{
-		$record = is_array($item) ? $item['target'] : $item;
-
-		return $this->buildRepresentation(
-			$branch,
-			$record,
-			projectScalars: $branch->getSelection()->isSelected(),
-			occurrence: is_array($item) ? $item : null,
-		);
+		return $many ? $rows : ($rows[0] ?? null);
 	}
 
 	/**
-	 * @param ChildValue $value
-	 */
-	private function extractDeferredProjection(RelationLoadBranch $branch, Record|array|null $value): mixed
-	{
-		if (is_array($value) && array_is_list($value)) {
-			$out = [];
-			foreach ($value as $item) {
-				$rec = is_array($item) ? $item['target'] : $item;
-				$out[] = $branch->getDeferredProjection($rec);
-			}
-
-			return $out;
-		}
-		if ($value === null) {
-			return null;
-		}
-		$rec = is_array($value) ? $value['target'] : $value;
-
-		return $branch->getDeferredProjection($rec);
-	}
-
-	/**
-	 * Resolve scalar bindings into the unified Record context format (fields, sources, values).
+	 * Resolve source records and materialize the selected PHP values once per occurrence.
 	 *
 	 * @param array<string, mixed>|null $rowFields
-	 * @return array{array<string, FieldNode>, array<int|string, Record>, array<string, mixed>}
+	 * @return array{array<int|string, Record>, array<string, mixed>}
 	 */
 	private function bindScalars(
 		LoadBranch $branch,
@@ -426,37 +418,16 @@ final class RepresentationBuilder
 		}
 
 		foreach ($fieldBindings as $path => $node) {
+			// A repeated root may share its record but omit a field in this particular row.
+			if ($rowFields !== null && $node->getSourcePathKey() === $representedKey && ! array_key_exists($node->getFieldName(), $rowFields)) {
+				continue;
+			}
 			$source = $sources[$node->getSourcePathKey()] ?? null;
 			$computed[$path] = $values->get($node, $source?->get($node->getFieldName()));
 		}
 
 		/** @var array<int|string, Record> $sources */
-		return [$fieldBindings, $sources, $computed];
-	}
-
-	/**
-	 * @param array<string, mixed> $computed
-	 * @param array<string, RelationBinding> $relations
-	 * @param HiddenPromotions $promotions
-	 */
-	private function mergeBoundPromotions(
-		array &$computed,
-		array &$relations,
-		array $promotions,
-	): void {
-		foreach ($promotions as $name => $entry) {
-			$items = $entry['items'];
-			$value = $entry['collection'] ? array_values($items) : ($items === [] ? null : reset($items));
-			$targetBranch = $entry['branch'];
-			if ($targetBranch->getSelection()->getRelationPath()->destination === null) {
-				$computed[$name] = $this->extractDeferredProjection($targetBranch, $value);
-				$relations[$name] = new RelationBinding(many: $entry['collection'], deferred: true);
-
-				continue;
-			}
-
-			$relations[$name] = $this->bindVisibleRelation($targetBranch, $value, $entry['collection']);
-		}
+		return [$sources, $computed];
 	}
 
 	/** @return array<int|string, Record> */

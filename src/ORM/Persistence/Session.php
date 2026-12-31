@@ -63,6 +63,7 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationHandle;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\WriteIntent;
+use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
@@ -241,36 +242,11 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$this->bindCollection($schema->getCollection());
 	}
 
-	public function track(WeakMap $bindings): void
+	public function track(array $objects, RepresentationBuilder $builder): void
 	{
-		// Include selected children even when their owner DTO omits the property.
-		$views = iterator_to_array($bindings, false);
-		$seen = $records = $slices = [];
-		for ($i = 0; isset($views[$i]); ++$i) {
-			$view = $views[$i];
-			$id = spl_object_id($view);
-			if (isset($seen[$id])) {
-				continue;
-			}
-			$seen[$id] = true;
-			foreach ($view->getSources() as $record) {
-				$records[spl_object_id($record)] = $record;
-			}
-			foreach ($view->getRelations() as $relation) {
-				array_push($views, ...$relation->getChildren());
-				array_push($slices, ...$relation->getSlices());
-			}
-		}
-		// A confirmed link may have no visible destination.
-		foreach ($slices as $slice) {
-			foreach ($slice['members'] as $member) {
-				$records[spl_object_id($member)] = $member;
-			}
-		}
-
-		$this->read(function () use ($bindings, $records, $slices): void {
-			$this->mergeRecords($records, $slices);
-			$this->attacher->attachQuery($bindings);
+		$this->read(function () use ($objects, $builder): void {
+			$this->mergeRecords($builder->getRecords(), $builder->getSlices());
+			$this->attacher->attachQuery($objects, $builder);
 		});
 	}
 

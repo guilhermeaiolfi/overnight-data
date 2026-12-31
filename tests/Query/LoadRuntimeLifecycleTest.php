@@ -12,6 +12,7 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\AbstractRelation;
 use ON\Data\Definition\Relation\RelationCardinality;
+use function ON\Data\Mapper\map;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\Query\Exception\LoadRuntimeException;
 use ON\Data\Query\Exception\RelationLoaderException;
@@ -209,16 +210,14 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users->select($users->name);
 		$users->posts->select('title')->separate();
 		$runtime = new LoadRuntime($users, $executor, $users->getRepresentationSchema(), managed: true);
-		$roots = [];
-		$rows = $runtime->fetchRows(false, $roots);
-		self::assertSame([], $roots);
-		foreach ($rows as $index => $public) {
-			self::assertSame(['name' => 'Ada', 'posts' => [['title' => 'Hello']]], $public);
-			self::assertCount($index + 1, $roots);
-		}
-		$root = $roots[0];
-		self::assertSame(1, $root->getRootRecord()->get('id'));
-		self::assertSame(10, $root->get('posts')[0]->get('id'));
+		$rows = $runtime->fetchRows(false);
+		$builder = $runtime->getBuilder();
+		self::assertSame([], $builder->getRecords());
+		$public = iterator_to_array($rows);
+		self::assertSame([['name' => 'Ada', 'posts' => [['title' => 'Hello']]]], $public);
+		[$root] = map($public)->collection()->to(stdClass::class, $builder->onMapped());
+		self::assertSame(1, $builder->getSources($root)['']->get('id'));
+		self::assertSame(10, $builder->getSources($root->posts[0])['']->get('id'));
 		$runtime->releaseSelections();
 	}
 
@@ -609,9 +608,10 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$users->posts->comments->select('body');
 		$runtime = new LoadRuntime($users, $executor, $users->getRepresentationSchema(), managed: true);
 
-		$roots = [];
-		$rows = iterator_to_array($runtime->fetchRows(false, $roots));
-		self::assertSame($roots[0]->getRelation('posts')->getMembers()[0], $roots[1]->getRelation('posts')->getMembers()[0]);
+		$rows = iterator_to_array($runtime->fetchRows(false));
+		$builder = $runtime->getBuilder();
+		[$first, $second] = map($rows)->collection()->to(stdClass::class, $builder->onMapped());
+		self::assertSame($builder->getSources($first->posts[0])[''], $builder->getSources($second->posts[0])['']);
 		self::assertSame([
 			[
 				'id' => 1,
@@ -639,10 +639,11 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$query = new SelectQuery($registry->getCollection('users'), $executor);
 		$query->posts->select('title')->author->select('name');
 		$runtime = new LoadRuntime($query, $executor, $query->getRepresentationSchema(), managed: true);
-		$roots = [];
-		$rows = iterator_to_array($runtime->fetchRows(false, $roots));
+		$rows = iterator_to_array($runtime->fetchRows(false));
 		self::assertSame('Ana', $rows[0]['posts'][0]['author']['name']);
-		$post = $roots[0]->getRelation('posts')->getMembers()[0];
+		$builder = $runtime->getBuilder();
+		[$dto] = map($rows)->collection()->to(stdClass::class, $builder->onMapped());
+		$post = $builder->getSources($dto->posts[0])[''];
 		self::assertSame(7, $post?->get('authorId'));
 	}
 

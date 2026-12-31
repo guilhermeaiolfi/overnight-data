@@ -9,8 +9,8 @@ use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
+use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
-use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage as Coverage;
 use ON\Data\Schema\RepresentationSchema;
@@ -20,7 +20,6 @@ use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
-use WeakMap;
 use WeakReference;
 
 final class ObservedSelectionTest extends TestCase
@@ -480,17 +479,11 @@ final class ObservedSelectionTest extends TestCase
 				$this->session->assertWritable($schema);
 			}
 
-			public function track(WeakMap $bindings): void
+			public function track(array $objects, RepresentationBuilder $builder): void
 			{
 				++$this->trackCalls;
-				foreach ($bindings as $dto => $representation) {
-					// Leaf views can be shared. Only query-time contexts retaining children must be released.
-					if ($representation->getRelations() !== []) {
-						$this->executionContexts[] = WeakReference::create($representation);
-					}
-					TestCase::assertInstanceOf(Record::class, $representation->getRootRecord());
-				}
-				$this->session->track($bindings);
+				$this->executionContexts[] = WeakReference::create($builder);
+				$this->session->track($objects, $builder);
 			}
 		};
 

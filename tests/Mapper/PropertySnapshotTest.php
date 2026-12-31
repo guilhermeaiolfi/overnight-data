@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\Mapper;
 
+use AllowDynamicProperties;
 use ON\Data\Mapper\Attribute\Hidden;
 use ON\Data\Mapper\Attribute\MapTo;
 use ON\Data\Mapper\ConversionGateway;
@@ -18,6 +19,26 @@ use stdClass;
 
 final class PropertySnapshotTest extends TestCase
 {
+	public function testTypedPropertiesRespectVisibilityAliasesAndDynamicOutputs(): void
+	{
+		$dto = new #[AllowDynamicProperties] class () {
+			#[MapTo('code')]
+			public ?string $label = null;
+			#[Hidden]
+			public string $secret = 'private';
+			public int $uninitialized;
+			public object $child;
+		};
+		$dto->child = new stdClass();
+		$dto->extra = 7;
+		self::assertSame(['code' => null, 'child' => $dto->child, 'extra' => 7], (new PropertySnapshot())->read($dto));
+
+		$dto->code = 'conflict';
+		$this->expectException(MappingException::class);
+		$this->expectExceptionMessage("Dynamic property 'code' conflicts with a declared output");
+		(new PropertySnapshot())->read($dto);
+	}
+
 	public function testRejectsDuplicateOutputsEvenWhenTheFirstPropertyIsUninitialized(): void
 	{
 		$dto = new class () {

@@ -307,8 +307,7 @@ final class ComposableSelectionTest extends TestCase
 
 		$query = (new SelectQuery($users, $nullRowExecutor))->select('id', new NullableFullName());
 		$runtime = new LoadRuntime($query->copy(), $nullRowExecutor, $query->getRepresentationSchema(), managed: true);
-		$roots = [];
-		$rows = iterator_to_array($runtime->fetchRows(false, $roots), false);
+		$rows = iterator_to_array($runtime->fetchRows(false), false);
 		self::assertSame([
 			['id' => 1, 'fullName' => 'Ada Lovelace'],
 			['id' => 1, 'fullName' => 'Ada'],
@@ -346,9 +345,8 @@ final class ComposableSelectionTest extends TestCase
 			self::assertStringContainsString('lastName', $error->getMessage());
 		}
 		$runtime2 = new LoadRuntime($query2->copy(), $absentRowExecutor, $query2->getRepresentationSchema(), managed: true);
-		$roots2 = [];
 		$this->expectException(LoadRuntimeException::class);
-		iterator_to_array($runtime2->fetchRows(false, $roots2), false);
+		iterator_to_array($runtime2->fetchRows(false), false);
 	}
 
 	public function testHiddenPrimaryKeyStillSupportsManagedComputedProjection(): void

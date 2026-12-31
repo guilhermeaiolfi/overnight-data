@@ -20,7 +20,6 @@ use ON\Data\Mapper\MapBuilder;
 use ON\Data\Mapper\Mapper\ArrayMapperOptions;
 use ON\Data\Mapper\MapperManager;
 use ON\Data\Mapper\Mapping;
-use ON\Data\Mapper\MappingNode;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
@@ -51,7 +50,6 @@ use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
 use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\ObjectExportClassValidator;
-use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Schema\ProjectionAliases;
 use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
@@ -75,11 +73,9 @@ use ON\Data\Schema\SelectionInterface;
 use ON\Data\Schema\ValueNodeInterface;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Query\Tag\TagSet;
-use RuntimeException;
 use stdClass;
 use Throwable;
 use UnitEnum;
-use WeakMap;
 
 final class SelectQuery implements QuerySourceInterface
 {
@@ -924,26 +920,18 @@ final class SelectQuery implements QuerySourceInterface
 	}
 
 	/**
-	 * @internal Read scoped occurrences and their relation bindings without attaching DTOs.
-	 * @return list<RecordRepresentation>
+	 * @internal Read scoped membership without projecting DTOs.
+	 * @return array<int|string, array{members: list<Record>, coverage: RelationCoverage}>
 	 */
-	public function fetchRepresentations(): array
+	public function fetchMembership(string $name): array
 	{
 		if ($this->requiresOperation()) {
-			return $this->execute(Action::List, null, static fn (self $query) => $query->fetchRepresentations());
+			return $this->execute(Action::List, null, static fn (self $query) => $query->fetchMembership($name));
 		}
 		$query = $this->fetchQuery(true);
 		$query->fetchSchema = $query->getRepresentationSchema();
-		$runtime = $query->createLoadRuntime(managed: true);
-		$roots = [];
 
-		try {
-			iterator_count($runtime->fetchRows(false, $roots));
-
-			return $roots;
-		} finally {
-			$runtime->releaseSelections();
-		}
+		return $query->createLoadRuntime(managed: true)->fetchMembership($name);
 	}
 
 	/**
@@ -1069,10 +1057,8 @@ final class SelectQuery implements QuerySourceInterface
 		$leafFieldMap = $query->projectionFieldMap($schema);
 		$runtime = $query->createLoadRuntime($schema, $session !== null);
 
-		$roots = $session === null ? null : [];
-
 		try {
-			$rows = $runtime->fetchRows($single, $roots);
+			$rows = $runtime->fetchRows($single);
 			if ($single || $query->resultClass === null) {
 				$rows = is_array($rows) ? $rows : iterator_to_array($rows, false);
 				if ($query->resultClass === null || $rows === []) {
@@ -1080,24 +1066,14 @@ final class SelectQuery implements QuerySourceInterface
 				}
 			}
 
-			$bind = null;
-			if ($session !== null) {
-				/** @var WeakMap<object, RecordRepresentation> $bindings */
-				$bindings = new WeakMap();
-				$bind = self::bindContextualMapping($roots, $bindings, $single);
-			}
+			$builder = $session === null ? null : $runtime->getBuilder();
+			$bind = $builder?->onMapped($single);
 			/** @var list<object> $objects */
 			$objects = $single
 				? [$this->mapProjection($rows[0], $leafFieldMap)->to($query->resultClass, $bind)]
 				: $this->mapProjection($rows, $leafFieldMap)->collection()->to($query->resultClass, $bind);
-			if ($session !== null) {
-				unset($rows, $bind, $roots);
-				foreach ($objects as $object) {
-					if (! isset($bindings[$object])) {
-						throw new RuntimeException('Writable result requires a mapped object binding.');
-					}
-				}
-				$session->track($bindings);
+			if ($session !== null && $builder !== null) {
+				$session->track($objects, $builder);
 			}
 
 			return $objects;
@@ -1106,59 +1082,6 @@ final class SelectQuery implements QuerySourceInterface
 				$runtime->releaseSelections();
 			}
 		}
-	}
-
-	/**
-	 * Capture each mapped object's query-time {@see RecordRepresentation} before its
-	 * parent constructor can reorder repeated children.
-	 *
-	 * @param list<RecordRepresentation> $roots
-	 * @param WeakMap<object, RecordRepresentation> $bindings
-	 */
-	private static function bindContextualMapping(array &$roots, WeakMap $bindings, bool $single): Closure
-	{
-		return static function (MappingNode $node, object $object) use (&$roots, $bindings, $single): void {
-			$segments = [];
-			while (($parent = $node->getParent()) !== null) {
-				$segments[] = $node->getName();
-				$node = $parent;
-			}
-			$segments = array_reverse($segments);
-			if ($single) {
-				$representation = $roots[0] ?? null;
-			} else {
-				$index = array_shift($segments);
-				$representation = $index !== null ? ($roots[$index] ?? null) : null;
-			}
-			if ($representation === null) {
-				return;
-			}
-
-			while ($segments !== []) {
-				$key = array_shift($segments);
-				$relation = is_string($key) ? $representation->getRelation($key) : null;
-				if ($relation === null || $relation->isDeferred()) {
-					return;
-				}
-				if (! $relation->isMany()) {
-					$child = $relation->getChild(0);
-				} else {
-					$index = array_shift($segments);
-					$child = is_int($index)
-						? $relation->getChild($index)
-						: (is_string($index) && ctype_digit($index) ? $relation->getChild((int) $index) : null);
-				}
-				if ($child === null) {
-					return;
-				}
-				$representation = $child;
-			}
-
-			if (isset($bindings[$object]) && $bindings[$object] !== $representation) {
-				throw new RuntimeException('A writable object cannot represent multiple fetched occurrences.');
-			}
-			$bindings[$object] = $representation;
-		};
 	}
 
 	/**
