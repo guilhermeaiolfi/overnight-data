@@ -275,11 +275,6 @@ final class Load
 		$this->branch()->setCoverage($coverage, $owner);
 	}
 
-	public function observeSlices(RelationCoverage $coverage): void
-	{
-		$this->branch()->observeSlices($coverage);
-	}
-
 	public function save(string $key, mixed $value): void
 	{
 		$this->branch();

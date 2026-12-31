@@ -37,10 +37,6 @@ final class M2MLoader extends AbstractLoader implements MatchesByKeyInterface
 		$load->bindSource($itemJoin);
 		$load->getResult()->bindSource($query);
 
-		if ($toPivot->target->hasPrimaryKey()) {
-			$load->observeSlices($this->resolveSliceCoverage($load));
-		}
-
 		return function (Load $load): void {
 			$page = $this->prepareCollectionQuery($load, self::DERIVED_ALIAS);
 			$this->executeSeparateByReferences($load, $page);

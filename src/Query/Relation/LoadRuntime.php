@@ -22,6 +22,8 @@ use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\RecordLiteral;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\ProjectionMode;
+use ON\Data\Query\Result\RecordRepresentation;
+use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
@@ -47,7 +49,6 @@ final class LoadRuntime
 	private RootLoadBranch $rootBranch;
 
 	private FetchMapping $mapping;
-	private ?RepresentationBuilder $builder = null;
 
 	private readonly SelectQuery $rootQuery;
 	private readonly ProjectionMode $mode;
@@ -69,7 +70,7 @@ final class LoadRuntime
 	 * Run the separate branch from the known left tuple. The owner here is
 	 * only a correlation source, never a confirmed row.
 	 * @param list<scalar> $values
-	 * @return array{members: list<Record>, coverage: RelationCoverage, records: iterable<Record>, slices: array}
+	 * @return array{binding: RelationBinding, records: list<Record>}
 	 */
 	public static function loadByKey(
 		RelationRef $ref,
@@ -109,10 +110,13 @@ final class LoadRuntime
 			}
 
 			return [
-				'members' => $branch->getResult()->getRecords(),
-				'coverage' => $branch->getCoverage($owner),
+				'binding' => new RelationBinding(
+					$branch->returnsMany(),
+					$branch->getResult()->getRecords(),
+					$branch->getCoverage($owner),
+					steps: $branch->getStepObservations($owner),
+				),
 				'records' => $records,
-				'slices' => $branch->getSlices($owner),
 			];
 		} finally {
 			$runtime->clearInputs();
@@ -136,24 +140,21 @@ final class LoadRuntime
 		return null;
 	}
 
-	public function getBuilder(): RepresentationBuilder
-	{
-		return $this->builder ??= new RepresentationBuilder($this->rootQuery->getGateway(), $this->schema);
-	}
-
 	/** @internal Release temporary execution contexts after attachment completes. */
 	public function releaseSelections(): void
 	{
-		$this->builder = null;
 		$this->clearInputs();
 		$this->rootBranch->releaseSelections();
 	}
 
-	/** @return iterable<int, array<string, mixed>> */
-	public function fetchRows(bool $single): iterable
+	/**
+	 * @param list<RecordRepresentation>|null $roots
+	 * @return iterable<int, array<string, mixed>>
+	 */
+	public function fetchRows(bool $single, ?array &$roots = null): iterable
 	{
 		try {
-			return $this->read($single);
+			return $this->read($single, $roots);
 		} catch (Throwable $failure) {
 			$this->clearInputs();
 			$this->rootBranch->releaseSelections();
@@ -165,9 +166,10 @@ final class LoadRuntime
 	}
 
 	/**
+	 * @param list<RecordRepresentation>|null $roots
 	 * @return iterable<int, array<string, mixed>>
 	 */
-	private function read(bool $single): iterable
+	private function read(bool $single, ?array &$roots = null): iterable
 	{
 		$projector = $this->prepareRowProjection();
 		$assemble = $this->mode === ProjectionMode::Records;
@@ -186,22 +188,38 @@ final class LoadRuntime
 			return $projector->project($this->materialize($rows));
 		}
 		if (! $assemble) {
-			if ($this->rootBranch->isManaged()) {
-				return $this->getBuilder()->bindFlat($this->rootBranch, $rows);
+			if ($roots !== null) {
+				$schema = $this->schema ?? throw LoadRuntimeException::schemaMissing();
+
+				return (new RepresentationBuilder($this->rootQuery->getGateway()))->buildFlat($schema, $rows, $roots);
 			}
 
 			return ArrayPathExpander::expandRows($this->materialize($rows));
 		}
 
+		$rawRows = $rows;
 		if ($this->rootBranch->getChildren() !== []) {
 			$this->rootBranch->setRows($rows);
 			unset($rows, $row);
 			$this->loadChildren();
-
-			return $this->getBuilder()->processRoot($this->rootBranch, null);
+			$rawRows = null;
 		}
 
-		return $this->getBuilder()->processRoot($this->rootBranch, $rows);
+		return $this->streamBranch($rawRows, $roots);
+	}
+
+	/**
+	 * @param list<array<string, mixed>>|null $rawRows
+	 * @param list<RecordRepresentation>|null $roots
+	 * @return iterable<int, array<string, mixed>>
+	 */
+	private function streamBranch(?array $rawRows, ?array &$roots): iterable
+	{
+		try {
+			yield from (new RepresentationBuilder($this->rootQuery->getGateway()))->processRoot($this->rootBranch, $rawRows, $roots);
+		} finally {
+			$this->rootBranch->releaseSelections();
+		}
 	}
 
 	/** @return array<int|string, array{members: list<Record>, coverage: RelationCoverage}> */
@@ -215,9 +233,8 @@ final class LoadRuntime
 			$branch = $level->getResult();
 			$result = [];
 			foreach ($this->rootBranch->getRecords() as $owner) {
-				$items = $branch->getMembers($owner);
 				$members = [];
-				foreach ($branch->returnsMany() ? $items : ($items === null ? [] : [$items]) as $item) {
+				foreach ($branch->getMembers($owner) as $item) {
 					$members[] = is_array($item) ? $item['target'] : $item;
 				}
 				$result[$owner->getIdentity()] = ['members' => $members, 'coverage' => $level->getCoverage($owner)];

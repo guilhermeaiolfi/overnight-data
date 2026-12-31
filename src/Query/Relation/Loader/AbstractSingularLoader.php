@@ -15,9 +15,6 @@ abstract class AbstractSingularLoader extends AbstractLoader
 		if ($load->hasSource()) {
 			return null;
 		}
-		if ($this->observesTargetSlice()) {
-			$load->observeSlices($this->resolveSliceCoverage($load));
-		}
 		$options = $load->getSelectionOptions();
 		$default = $options !== null && $options->getConditions() !== [] ? LoadStrategy::SEPARATE_QUERY : LoadStrategy::JOIN;
 		if ($this->resolveStrategy($load, $default) === LoadStrategy::SEPARATE_QUERY) {
@@ -40,10 +37,5 @@ abstract class AbstractSingularLoader extends AbstractLoader
 			$this->applySeparateQueryOptions($branch);
 		}
 		$this->executeSeparateByReferences($branch);
-	}
-
-	protected function observesTargetSlice(): bool
-	{
-		return true;
 	}
 }

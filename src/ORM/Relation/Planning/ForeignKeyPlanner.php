@@ -7,8 +7,9 @@ namespace ON\Data\ORM\Relation\Planning;
 use function array_fill_keys;
 use function array_keys;
 use function array_values;
+use function count;
+use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationInterface;
-use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
@@ -22,6 +23,7 @@ use ON\Data\Record\ValueRef;
 use ON\Database\Query\Expr;
 use ON\Database\Query\Expression\SubqueryExpr;
 use RuntimeException;
+use function sprintf;
 
 /** Plans assignments and ownership guards for one directed foreign key. */
 final readonly class ForeignKeyPlanner
@@ -29,13 +31,19 @@ final readonly class ForeignKeyPlanner
 	/** @var array<string, string> Child field to parent field. */
 	public array $fields;
 
+	private bool $onOwner;
+
 	public function __construct(
 		private RelationInterface $relation,
 		private Planning $planning,
-		private bool $onOwner = false,
 	) {
-		$keys = RelationTarget::requireFixed($relation)->getKeyPairing();
-		$this->fields = ($onOwner ? $keys : $keys->reverse())->getMap();
+		$path = $relation->getRelationPath();
+		$link = count($path->steps) === 1 ? $path->fixedStep() : null;
+		if ($link === null) {
+			throw new RuntimeException(sprintf("Relation '%s' does not define a direct foreign key.", $relation->getName()));
+		}
+		$this->onOwner = $link->referenceSide === ReferenceSide::SOURCE;
+		$this->fields = ($this->onOwner ? $link->keys : $link->keys->reverse())->getMap();
 	}
 
 	/** @return array<string, scalar|null|ValueRef> */

@@ -72,7 +72,7 @@ final class QueryArchitectureTest extends TestCase
 			'releaseRows', 'clearInput', 'releaseSelections', 'setRepresentationSchema',
 			'getRepresentationSchema', 'setFetchMapping', 'getFetchMapping', 'place',
 			'ingest', 'mergeProjection', 'readProjection', 'setExtras',
-			'getDeferredProjection', 'getMembers', 'getCoverage', 'getSliceCoverage',
+			'getDeferredProjection', 'getMembers', 'getCoverage', 'getSliceCoverage', 'observeSlices',
 			'hasOwnInput', 'hasSuppliedRows', 'getChildren', 'getChild',
 			'findRecordsByKey', 'getStore', 'getParent', 'isJoinedAttachment',
 		];

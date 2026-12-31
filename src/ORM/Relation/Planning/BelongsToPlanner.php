@@ -26,7 +26,7 @@ final readonly class BelongsToPlanner implements RelationPlannerInterface
 			throw new RuntimeException('BelongsToPlanner requires BelongsToRelation.');
 		}
 
-		$fk = new ForeignKeyPlanner($relation, $planning, onOwner: true);
+		$fk = new ForeignKeyPlanner($relation, $planning);
 
 		if ($mutation->action === 'replace') {
 			if ($mutation->targets === []) {
