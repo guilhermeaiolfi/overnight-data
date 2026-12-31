@@ -40,6 +40,7 @@ use ON\Database\Query\SelectBuilder;
 use RuntimeException;
 use function spl_object_id;
 use function sprintf;
+use Throwable;
 use function usort;
 
 /**
@@ -118,6 +119,7 @@ final class Attempt
 	private array $participatingCollections = [];
 
 	private bool $stalled = false;
+	private ?Throwable $stallReason = null;
 	private int $progressVersion = 0;
 
 	private array $plannedRelations = [];
@@ -416,6 +418,19 @@ final class Attempt
 	public function markStalled(bool $stalled): void
 	{
 		$this->stalled = $stalled;
+		$this->stallReason = null;
+	}
+
+	/** @internal Retain the first unresolved dependency only for this round. */
+	public function onStall(Throwable $reason): void
+	{
+		$this->stallReason ??= $reason;
+	}
+
+	/** @internal */
+	public function getStallReason(): ?Throwable
+	{
+		return $this->stallReason;
 	}
 
 	/** Return the primary Command for $record in this attempt, if any. */

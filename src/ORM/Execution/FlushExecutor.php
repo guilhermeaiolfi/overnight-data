@@ -15,7 +15,6 @@ use LogicException;
 use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Database\StorageValues;
 use ON\Data\Mapper\ConversionGateway;
-use ON\Data\ORM\Behavior\FieldGenerators;
 use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\BeforeCommit;
 use ON\Data\ORM\Hook\CommandHook;
@@ -50,7 +49,6 @@ final class FlushExecutor
 
 	private bool $indeterminate = false;
 	private readonly StorageValues $storage;
-	private readonly ConversionGateway $gateway;
 
 	public function __construct(
 		private readonly Database $database,
@@ -58,7 +56,7 @@ final class FlushExecutor
 		?ConversionGateway $gateway = null,
 		private readonly ?BehaviorResolver $behaviors = null,
 	) {
-		$this->storage = new StorageValues($this->gateway = $gateway ?? ConversionGateway::createDefault());
+		$this->storage = new StorageValues($gateway ?? ConversionGateway::createDefault());
 	}
 
 	public function isIndeterminate(): bool
@@ -131,9 +129,9 @@ final class FlushExecutor
 
 							continue;
 						}
-						$fields = $this->enrich($command, $attempt, $hooks);
+						$this->enrich($command, $attempt, $hooks);
 						$stage = 'execution';
-						$outcome = $executor->execute($command, $hooks, $fields);
+						$outcome = $executor->execute($command, $hooks);
 
 						if ($hooks !== null) {
 							$handlers = $hooks->handlersFor(ExecutionHook::After, $command->getCollection()->getName());
@@ -284,17 +282,16 @@ final class FlushExecutor
 		return true;
 	}
 
-	private function enrich(Command $cmd, Attempt $attempt, ?HookRegistry $hooks): FieldGenerators
+	private function enrich(Command $cmd, Attempt $attempt, ?HookRegistry $hooks): void
 	{
 		if ($cmd->isFrozen()) {
 			throw new LogicException('A planned command cannot be frozen before enrichment.');
 		}
-		$fields = new FieldGenerators($cmd, $this->gateway);
 		$cmd->captureAuthorizedValues();
 		$dependencies = $cmd->getDependencies();
 		$handlers = $hooks?->handlersFor(CommandHook::Enrich, $cmd->getCollection()->getName()) ?? [];
 		Enrichment::dispatch(
-			[...$handlers, ...$fields->handlers()],
+			$handlers,
 			$cmd,
 			$attempt,
 			static fn (): string => self::commandFingerprint($cmd),
@@ -302,10 +299,7 @@ final class FlushExecutor
 		if ($dependencies !== $cmd->getDependencies()) {
 			throw new LogicException('Declare ordering dependencies during planning, before command enrichment.');
 		}
-		$fields->assertComplete();
 		$cmd->freeze();
-
-		return $fields;
 	}
 
 	private static function commandFingerprint(Command $cmd): string

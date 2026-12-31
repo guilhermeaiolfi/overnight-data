@@ -17,7 +17,6 @@ use function min;
 use ON\Data\Database\StorageValues;
 use ON\Data\Database\WriteReadback;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Key;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -32,7 +31,6 @@ use ON\Database\Query\Condition\ComparisonCondition;
 use ON\Database\Query\Condition\ComparisonOperator;
 use ON\Database\Query\Condition\ConditionInterface;
 use ON\Database\Query\Condition\ConditionList;
-use ON\Database\Query\Condition\InCondition;
 use ON\Database\Query\Expr;
 use ON\Database\Query\Expression\ColumnExpr;
 use ON\Database\Query\Expression\LiteralExpr;
@@ -49,49 +47,31 @@ final readonly class BulkReadback
 	) {
 	}
 
-	/** @return array<array-key, Record> */
+	/** @return list<Record> */
 	public function getCandidates(CollectionInterface $collection, ConditionList $conditions): array
 	{
-		return $this->collectCandidates($collection, $this->extractCorrelationSlice($collection, $conditions));
+		return $this->recordStore->query($this->extractCorrelationSlice($collection, $conditions) ?? $collection)->getAll();
 	}
 
 	/**
 	 * @param list<string> $updatedFields
 	 * @param list<Record> $matched
 	 * @param list<Record> $unidentifiable
-	 * @param list<string> $confirmationKey
-	 * @param list<array<string, mixed>> $confirmedRows
 	 */
 	public function refresh(
 		CollectionInterface $collection,
 		array $updatedFields,
 		array $matched,
 		array $unidentifiable,
-		array $confirmationKey,
-		array $confirmedRows,
 		WriteReadback $readback,
 	): void {
 		$this->invalidateUpdatedIndexes($collection, $updatedFields);
 
-		if ($matched === [] && $unidentifiable === []) {
-			return;
-		}
-
-		// The pre-write match finds candidates. Triggers can skip or modify their writes.
-		[$groups, $unstable] = $this->groupTrackedByKey($collection, $matched, $updatedFields, $confirmationKey);
-		$confirmedByKey = [];
-		foreach ($confirmationKey === [] ? [] : $confirmedRows as $row) {
-			$tuple = KeyTuple::extract($confirmationKey, $row);
-			if ($tuple !== null) {
-				$confirmedByKey[KeyTuple::encode($tuple)] = true;
-			}
-		}
-		$publicationFields = array_fill_keys($updatedFields, true);
+		// Triggers can skip or change a write. Re-read by a key the update leaves intact.
+		[$groups, $unstable] = $this->groupTrackedByKey($collection, $matched, $updatedFields);
+		$fields = array_fill_keys($updatedFields, true);
 		foreach ($groups as $group) {
-			$items = $confirmationKey === []
-				? $group['items']
-				: array_values(array_filter($group['items'], static fn (array $item): bool => isset($confirmedByKey[$item['encoded']])));
-			$rows = $this->selectTrackedRows($collection, $group['cols'], $items, fields: $updatedFields, readback: $readback);
+			$rows = $this->selectTrackedRows($collection, $group['fields'], $group['items'], fields: $updatedFields, readback: $readback);
 			foreach ($group['items'] as $item) {
 				$row = $rows[$item['encoded']] ?? null;
 				if ($row === null) {
@@ -99,7 +79,7 @@ final readonly class BulkReadback
 
 					continue;
 				}
-				$this->attempt->ingest($item['record'], array_intersect_key($row, $publicationFields));
+				$this->attempt->ingest($item['record'], array_intersect_key($row, $fields));
 			}
 		}
 		foreach ([...$unidentifiable, ...$unstable] as $record) {
@@ -111,7 +91,7 @@ final readonly class BulkReadback
 	 * A preselected record missing from RETURNING may have been changed by a trigger.
 	 * Without a preselection the locked rows themselves define the entire match set.
 	 *
-	 * @param array<array-key, Record> $candidates
+	 * @param list<Record> $candidates
 	 * @param list<string> $key
 	 * @param list<string> $updatedFields
 	 * @param list<array<string, mixed>> $rows
@@ -124,7 +104,7 @@ final readonly class BulkReadback
 		array $rows,
 		bool $preselected,
 	): void {
-		$removal = $command->logicalOperation === ChangeOperation::Delete;
+		$removal = $command->kind === ChangeOperation::Delete || $command->logicalOperation === ChangeOperation::Delete;
 		if (! $removal) {
 			$this->invalidateUpdatedIndexes($command->getCollection(), $updatedFields);
 		}
@@ -134,7 +114,7 @@ final readonly class BulkReadback
 
 		$byKey = [];
 		foreach ($candidates as $record) {
-			$tuple = KeyTuple::extract($key, $record->getFields());
+			$tuple = $record->getScalarTuple($key);
 			if ($tuple === null) {
 				$this->recordStore->remove($record);
 
@@ -146,7 +126,7 @@ final readonly class BulkReadback
 		foreach ($rows as $row) {
 			$tuple = KeyTuple::extract($key, $row);
 			if ($tuple === null) {
-				throw new RuntimeException("Incomplete UPDATE readback key on '{$command->getCollection()->getName()}'.");
+				throw new RuntimeException("Incomplete bulk readback key on '{$command->getCollection()->getName()}'.");
 			}
 			$encoded = KeyTuple::encode($tuple);
 			foreach ($byKey[$encoded] ?? [] as $record) {
@@ -192,11 +172,8 @@ final readonly class BulkReadback
 		}
 	}
 
-	/**
-	 * @param array<array-key, Record> $tracked
-	 * @param list<array<string, mixed>> $deleted
-	 */
-	public function delete(Command $command, ConditionList $conditions, array $tracked = [], array $deleted = []): void
+	/** @param list<array<string, mixed>> $deleted */
+	public function delete(Command $command, ConditionList $conditions, array $deleted): void
 	{
 		$collection = $command->getCollection();
 		$slice = $this->extractCorrelationSlice($collection, $conditions);
@@ -205,37 +182,23 @@ final readonly class BulkReadback
 		} else {
 			$this->recordStore->invalidateCollection($collection);
 		}
-		if ($tracked !== []) {
-			$key = $collection->getPrimaryKey();
-			$removed = [];
-			foreach ($deleted as $row) {
-				$tuple = KeyTuple::extract($key, $row) ?? throw new LogicException('Missing deleted identity.');
-				$removed[KeyTuple::encode($tuple)] = true;
-			}
-			[$groups, $unknown] = $this->groupTrackedByKey($collection, $tracked, requiredKey: $key);
-			$matches = [];
-			foreach ($groups as $group) {
-				foreach ($group['items'] as $item) {
-					if (isset($removed[$item['encoded']])) {
-						$matches[] = $item['record'];
-					}
-				}
-			}
-			$this->remove($matches, $unknown);
+		$tracked = $this->recordStore->query($slice ?? $collection)->getAll();
+		if ($collection->hasPrimaryKey() && isset($deleted[0]) && KeyTuple::extract($collection->getPrimaryKey(), $deleted[0]) !== null) {
+			$this->applyRows($command, $tracked, $collection->getPrimaryKey(), [], $deleted, preselected: false);
 
 			return;
 		}
-		$this->reconfirmTracked($collection, $this->collectCandidates($collection, $slice));
+		$this->reconfirmTracked($collection, $tracked);
 	}
 
 	/**
-	 * @param list<string> $updatedColumns
+	 * @param list<string> $updatedFields
 	 * @return list<string>
 	 */
-	public function getStableUpdateKey(CollectionInterface $collection, array $updatedColumns): array
+	public function getStableUpdateKey(CollectionInterface $collection, array $updatedFields): array
 	{
 		foreach ($collection->getUniqueKeys() as $key) {
-			if (array_intersect($key, $updatedColumns) === []) {
+			if (array_intersect($key, $updatedFields) === []) {
 				return $key;
 			}
 		}
@@ -270,7 +233,7 @@ final readonly class BulkReadback
 			if ($field === null) {
 				return null;
 			}
-			$val = $this->storage->decode($col, [$column => $cond->right->value])[$field];
+			$val = $this->storage->decodeValue($col->getFields()->get($field), $cond->right->value);
 			if (! is_scalar($val)) {
 				return null;
 			}
@@ -282,24 +245,9 @@ final readonly class BulkReadback
 	}
 
 	/**
-	 * @return array<array-key, Record>
-	 */
-	private function collectCandidates(CollectionInterface $col, ?RecordSlice $slice): array
-	{
-		$storedRecords = $this->recordStore->query($slice ?? $col);
-		$candidates = [];
-		foreach ($storedRecords as $record) {
-			$candidates[$record->getIdentity()] = $record;
-		}
-
-		return $candidates;
-	}
-
-	/**
-	 * Determine BEFORE a collective UPDATE (in the same transaction) which tracked Records
-	 * satisfy the command's WHERE clause by querying only tracked keys in chunks.
+	 * Match tracked keys before the UPDATE can change fields used by its predicate.
 	 *
-	 * @param array<array-key, Record> $candidates
+	 * @param list<Record> $candidates
 	 * @return array{0: list<Record>, 1: list<Record>} [matchedRecords, unidentifiableRecords]
 	 */
 	public function matchTracked(
@@ -311,7 +259,7 @@ final readonly class BulkReadback
 		[$groups, $unidentifiable] = $this->groupTrackedByKey($col, $candidates);
 		$matched = [];
 		foreach ($groups as $group) {
-			$matchedKeys = $this->selectTrackedRows($col, $group['cols'], $group['items'], $whereConditions, readback: $readback);
+			$matchedKeys = $this->selectTrackedRows($col, $group['fields'], $group['items'], $whereConditions, readback: $readback);
 			foreach ($group['items'] as $item) {
 				if (isset($matchedKeys[$item['encoded']])) {
 					$matched[] = $item['record'];
@@ -324,7 +272,7 @@ final readonly class BulkReadback
 	}
 
 	/**
-	 * @param array<array-key, Record> $candidates
+	 * @param list<Record> $candidates
 	 */
 	private function reconfirmTracked(
 		CollectionInterface $col,
@@ -336,7 +284,7 @@ final readonly class BulkReadback
 
 		[$groups, $unidentifiable] = $this->groupTrackedByKey($col, $candidates);
 		foreach ($groups as $group) {
-			$survivingKeys = $this->selectTrackedRows($col, $group['cols'], $group['items']);
+			$survivingKeys = $this->selectTrackedRows($col, $group['fields'], $group['items']);
 			foreach ($group['items'] as $item) {
 				if (! isset($survivingKeys[$item['encoded']])) {
 					$this->recordStore->remove($item['record'], rememberDeletion: true);
@@ -351,31 +299,28 @@ final readonly class BulkReadback
 	}
 
 	/**
-	 * @param array<array-key, Record> $candidates
+	 * @param list<Record> $candidates
 	 * @param list<string> $updatedFields
-	 * @param list<string> $requiredKey
-	 * @return array{array<string, array{cols: list<string>, items: list<array{record: Record, tuple: list<scalar>, encoded: string}>}>, list<Record>}
+	 * @return array{array<string, array{fields: list<string>, items: list<array{record: Record, tuple: list<scalar>, encoded: string}>}>, list<Record>}
 	 */
 	private function groupTrackedByKey(
 		CollectionInterface $col,
 		array $candidates,
 		array $updatedFields = [],
-		array $requiredKey = [],
 	): array {
 		$groups = [];
 		$unidentifiable = [];
-		$uniqueKeys = $requiredKey === [] ? $col->getUniqueKeys() : [$requiredKey];
+		$uniqueKeys = $col->getUniqueKeys();
 
 		foreach ($candidates as $rec) {
-			$fields = $rec->getFields();
-			foreach ($uniqueKeys as $keyCols) {
-				if (array_intersect($keyCols, $updatedFields) !== []) {
+			foreach ($uniqueKeys as $keyFields) {
+				if (array_intersect($keyFields, $updatedFields) !== []) {
 					continue;
 				}
-				$tuple = KeyTuple::extract($keyCols, $fields);
+				$tuple = $rec->getScalarTuple($keyFields);
 				if ($tuple !== null) {
-					$spec = KeyTuple::encodeSpec($keyCols);
-					$groups[$spec] ??= ['cols' => $keyCols, 'items' => []];
+					$spec = KeyTuple::encodeSpec($keyFields);
+					$groups[$spec] ??= ['fields' => $keyFields, 'items' => []];
 					$groups[$spec]['items'][] = [
 						'record' => $rec,
 						'tuple' => $tuple,
@@ -393,29 +338,29 @@ final readonly class BulkReadback
 	}
 
 	/**
-	 * @param list<string> $keyCols
+	 * @param list<string> $keyFields
 	 * @param list<array{record: Record, tuple: list<scalar>, encoded: string}> $items
 	 * @param list<string> $fields
 	 * @return array<string, array<string, mixed>>
 	 */
 	private function selectTrackedRows(
 		CollectionInterface $collection,
-		array $keyCols,
+		array $keyFields,
 		array $items,
 		?ConditionList $whereConditions = null,
 		array $fields = [],
 		WriteReadback $readback = WriteReadback::Standard,
 	): array {
-		$colCount = count($keyCols);
+		$colCount = count($keyFields);
 		$chunkSize = $colCount === 1 ? 200 : max(1, min(100, intdiv(400, $colCount)));
 		$selectedRows = [];
 
+		$keyColumns = $collection->getFields()->getColumnNames($keyFields);
+		$columns = $collection->getFields()->getColumnNames([...$keyFields, ...$fields]);
 		foreach (array_chunk($items, $chunkSize) as $chunk) {
-			$select = $this->database->table($collection->getTable())->select(...$this->storage->columns($collection, [...$keyCols, ...$fields]));
-			$storedKeys = array_map(fn (array $item): array => [
-				'tuple' => array_values($this->storage->encode($collection, array_combine($keyCols, $item['tuple']))),
-			], $chunk);
-			$select->where(self::buildKeyChunkCondition($this->storage->columns($collection, $keyCols), $storedKeys));
+			$select = $this->database->table($collection->getTable())->select(...$columns);
+			$keys = array_map(fn (array $item): array => $this->storage->encode($collection, array_combine($keyFields, $item['tuple'])), $chunk);
+			$select->where(self::keyCondition($keyColumns, $keys));
 			foreach ($whereConditions?->getItems() ?? [] as $item) {
 				$select->conditions()->addItem($item);
 			}
@@ -423,7 +368,7 @@ final readonly class BulkReadback
 			$rows = $readback->fetch($select);
 			foreach ($rows as $row) {
 				$decoded = $this->storage->decode($collection, $row);
-				$tuple = KeyTuple::extract($keyCols, $decoded);
+				$tuple = KeyTuple::extract($keyFields, $decoded);
 				if ($tuple !== null) {
 					$selectedRows[KeyTuple::encode($tuple)] = $decoded;
 				}
@@ -434,31 +379,24 @@ final readonly class BulkReadback
 	}
 
 	/**
-	 * @param list<string> $keyCols
-	 * @param list<array{tuple: list<mixed>}> $chunk
+	 * @param list<string> $columns
+	 * @param list<array<string, mixed>> $keys
 	 */
-	private static function buildKeyChunkCondition(array $keyCols, array $chunk): ConditionInterface
+	private static function keyCondition(array $columns, array $keys): ConditionInterface
 	{
-		if (count($keyCols) === 1) {
-			return new InCondition(
-				Expr::column($keyCols[0]),
-				array_map(static fn (array $item) => Expr::literal($item['tuple'][0]), $chunk),
-			);
+		if (count($columns) === 1) {
+			return Expr::column($columns[0])->in(array_column($keys, $columns[0]));
 		}
 
-		$orBranches = [];
-		foreach ($chunk as $item) {
-			$andParts = [];
-			foreach ($keyCols as $i => $c) {
-				$andParts[] = new ComparisonCondition(
-					Expr::column($c),
-					ComparisonOperator::EQ,
-					Expr::literal($item['tuple'][$i]),
-				);
+		$matches = [];
+		foreach ($keys as $key) {
+			$parts = [];
+			foreach ($key as $column => $value) {
+				$parts[] = Expr::column($column)->eq($value);
 			}
-			$orBranches[] = Expr::and(...$andParts);
+			$matches[] = Expr::and(...$parts);
 		}
 
-		return count($orBranches) === 1 ? $orBranches[0] : Expr::or(...$orBranches);
+		return count($matches) === 1 ? $matches[0] : Expr::or(...$matches);
 	}
 }

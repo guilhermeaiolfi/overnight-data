@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Database;
 
-use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Mapper\ConversionGateway;
@@ -19,12 +18,6 @@ final readonly class StorageValues
 	{
 	}
 
-	public static function column(CollectionInterface $collection, string $fieldName): string
-	{
-		return $collection->getField($fieldName)?->getColumn()
-			?? throw new InvalidArgumentException("Unknown field '{$collection->getName()}.{$fieldName}'.");
-	}
-
 	/**
 	 * @param array<string, mixed> $values
 	 * @return array<string, mixed>
@@ -33,7 +26,8 @@ final readonly class StorageValues
 	{
 		$columns = [];
 		foreach ($values as $name => $value) {
-			$columns[self::column($collection, $name)] = $this->encodeValue($collection->getFields()->get($name), $value);
+			$field = $collection->getFields()->get($name);
+			$columns[$field->getColumn()] = $this->encodeValue($field, $value);
 		}
 
 		return $columns;
@@ -62,9 +56,11 @@ final readonly class StorageValues
 	public function decode(CollectionInterface $collection, array $values): array
 	{
 		$fields = [];
-		foreach ($collection->mapRowFromColumns($values) as $name => $value) {
-			$field = $collection->getFields()->get($name);
-			$fields[$name] = $this->decodeValue($field, $value);
+		foreach ($values as $column => $value) {
+			$name = $collection->getFieldNameByColumn((string) $column);
+			if ($name !== null) {
+				$fields[$name] = $this->decodeValue($collection->getFields()->get($name), $value);
+			}
 		}
 
 		return $fields;
@@ -85,17 +81,5 @@ final readonly class StorageValues
 	public function decodeRows(CollectionInterface $collection, array $rows): array
 	{
 		return array_map(fn (array $row): array => $this->decode($collection, $row), $rows);
-	}
-
-	/**
-	 * @param list<string> $fields
-	 * @return list<string>
-	 */
-	public function columns(CollectionInterface $collection, array $fields): array
-	{
-		return array_values(array_unique(array_map(
-			static fn (string $field): string => $field === '*' ? '*' : self::column($collection, $field),
-			$fields,
-		)));
 	}
 }

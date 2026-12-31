@@ -148,11 +148,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 			if ($group !== null) {
 				$value = $values[$group] ?? null;
 				if ($value === null) {
-					if (! $scope->isStalled()) {
-						return $generate;
-					}
-
-					throw new InvalidArgumentException("Slug grouping field '$group' must be populated before slug generation.");
+					return $scope->retry($generate, new InvalidArgumentException("Slug grouping field '$group' must be populated before slug generation."));
 				}
 				$partition[$group] = $value;
 			}

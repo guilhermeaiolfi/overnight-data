@@ -604,7 +604,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 		$keys = [];
 		foreach ($this->getUniqueKeys() as $fields) {
-			$keys[] = array_map(fn (string $name): string => $this->fields->get($name)->getColumn(), $fields);
+			$keys[] = $this->fields->getColumnNames($fields);
 		}
 
 		if ($this->isBuilt()) {
@@ -691,12 +691,7 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function getVisibleColumns(): array
 	{
-		$columns = [];
-		foreach ($this->getVisibleFields() as $fieldName) {
-			$columns[] = $this->fields->get($fieldName)->getColumn();
-		}
-
-		return $columns;
+		return $this->fields->getColumnNames($this->getVisibleFields());
 	}
 
 	public function getFieldNameByColumn(string $columnName): ?string
