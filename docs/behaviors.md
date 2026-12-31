@@ -1,6 +1,8 @@
 # Built-in behaviors
 
-The built-in behaviors in `ON\Data\Behavior` work with [sessions](orm/session.md#public-runtime). The session installs `FieldGenerators` by default. Declare other behaviors on the collection or via `Definitions::use()` before building the registry. Use the same service resolver at build time and when creating the runtime. The build can run offline. Supply a tenant resolver when running tenant-scoped operations.
+The built-in behaviors in `ON\Data\Behavior` work with [sessions](orm/session.md#public-runtime). The session installs only `FieldGenerators` by default. It registers a write hook only when the collection declares a PHP generator.
+
+Registering a service with `BuiltinBehaviors::resolver()` makes it available for use. It does not enable the behavior. Declare other behaviors on the collection or via `Definitions::use()` before building the registry. Use the same service resolver at build time and when creating the runtime. The build can run offline. Supply a tenant resolver when running tenant-scoped operations.
 
 ## What happens during a flush
 
@@ -43,6 +45,10 @@ Slug lookup includes hidden and soft-deleted rows. Reservations are local to one
 Set `failSilently` to `false` for mandatory audit writes. An insert into the audit table runs inside the flush transaction before commit and bypasses recursive behavior dispatch. A failure aborts the flush. The default is best effort after commit. A soft delete records `delete`, and explicit permissions record their case names such as `Restore` and `ForceDelete`. Audit entries contain no field history.
 
 ## Custom behaviors
+
+The ORM provides [lifecycle hooks](orm/session.md#when-hooks-run). Behaviors decide how to use them. For example, `SoftDeletes` replaces the delete command during planning and the ORM still handles authorization, execution and rollback. Built-in behaviors use the same public hooks as application code.
+
+Use `handle()` for read middleware. For writes, register hooks in `register()`. Public methods named `beforeFlush`, `planOperation`, `transform`, `beforeCommit`, `afterCommit`, `afterFlushCommit` or `afterFlushRollback` are rejected when installing write hooks. This prevents a write from proceeding when a behavior relies on an unsupported callback.
 
 Implement [WriteBehaviorInterface](../src/Behavior/WriteBehaviorInterface.php) alongside the existing behavior base class. Register collection hooks once per flush attempt. Keep attempt state in those closures. Use the supplied actor for decisions. The runtime supplied to the hook installer is trusted and shares the connection. Its internal queries skip request policies and behaviors, so apply the relevant constraints explicitly. Scope-only behaviors can continue to use their existing API.
 

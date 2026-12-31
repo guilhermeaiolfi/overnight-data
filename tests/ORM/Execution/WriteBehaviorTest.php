@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Execution;
 
+use Closure;
 use LogicException;
 use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BehaviorResolver;
@@ -54,12 +55,12 @@ final class WriteBehaviorTest extends TestCase
 		$trace->runtimes = [];
 		$services = new SimpleServiceResolver([
 			AttemptWriteBehavior::class => static fn (): AttemptWriteBehavior => new AttemptWriteBehavior($trace),
-			EmptyWriteBehavior::class => static fn () => throw new LogicException('Unused behavior was resolved.'),
+			UnsupportedWriteBehavior::class => static fn () => throw new LogicException('Unused behavior was resolved.'),
 		]);
 		$behaviors = (new BehaviorResolver($services))
 			->registerForCollection($notes, AttemptWriteBehavior::class, ['source' => 'runtime override'])
 			->registerForCollection($audits, AttemptWriteBehavior::class, ['source' => 'runtime'])
-			->registerForCollection('unused', EmptyWriteBehavior::class);
+			->registerForCollection('unused', UnsupportedWriteBehavior::class);
 		$user = (object) ['id' => 7];
 		$gateway = ConversionGateway::createDefault();
 		$session = new Session($db, execution: new Execution($services, user: $user, behaviors: $behaviors), gateway: $gateway);
@@ -107,13 +108,13 @@ final class WriteBehaviorTest extends TestCase
 	}
 
 	#[TestWith([null])]
-	#[TestWith([[EmptyWriteBehavior::class]])]
+	#[TestWith([[UnsupportedWriteBehavior::class]])]
 	public function testDisabledWriteBehaviorDoesNotRegister(?array $disabled): void
 	{
 		$db = Database::sqliteMemory();
 		$db->sql('CREATE TABLE notes (id INTEGER PRIMARY KEY)');
 		$definitions = $this->definitions();
-		$definitions->collection('notes')->use(EmptyWriteBehavior::class);
+		$definitions->collection('notes')->use(UnsupportedWriteBehavior::class);
 		$notes = $definitions->build()->getCollection('notes');
 		$services = new SimpleServiceResolver();
 		$session = new Session($db, execution: new Execution($services, disabled: $disabled));
@@ -123,20 +124,38 @@ final class WriteBehaviorTest extends TestCase
 		self::assertSame([1], array_column($db->table('notes')->select('id')->fetchAll(), 'id'));
 	}
 
-	public function testEmptyRegistrationCannotBypassLegacyGuard(): void
+	public function testReadMiddlewareCanCoexistWithWrites(): void
 	{
 		$db = Database::sqliteMemory();
 		$db->sql('CREATE TABLE notes (id INTEGER PRIMARY KEY)');
 		$definitions = $this->definitions();
-		$definitions->collection('notes')->use(EmptyWriteBehavior::class);
+		$middleware = new ReadMiddleware();
+		$services = new SimpleServiceResolver([ReadMiddleware::class => $middleware]);
+		$definitions->collection('notes')->use(ReadMiddleware::class);
+		$notes = $definitions->build($services)->getCollection('notes');
+		$session = new Session($db, services: $services);
+		$session->create(['id' => 1], $notes);
+
+		self::assertTrue($session->flush());
+		self::assertSame(0, $middleware->reads);
+		self::assertSame([['id' => 1]], $session->query($notes)->fetchAll());
+		self::assertSame(1, $middleware->reads);
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testRegisteringHooksCannotEnableAnUnsupportedWriteCallback(bool $register): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE notes (id INTEGER PRIMARY KEY)');
+		$definitions = $this->definitions();
+		$definitions->collection('notes')->use(UnsupportedWriteBehavior::class, ['register' => $register]);
 		$notes = $definitions->build()->getCollection('notes');
 		$session = new Session($db);
-		$session->forCollection($notes)->on(ReportHook::BeforeCommit, static function (): void {
-		});
 		$session->create(['id' => 1], $notes);
 
 		$this->expectException(LogicException::class);
-		$this->expectExceptionMessage(EmptyWriteBehavior::class . '::transform');
+		$this->expectExceptionMessage(UnsupportedWriteBehavior::class . '::transform');
 		$session->flush();
 	}
 
@@ -176,17 +195,28 @@ final class AttemptWriteBehavior extends Behavior implements WriteBehaviorInterf
 			$trace->events[] = ['rollback', $name];
 		});
 	}
+}
 
-	public function transform(): void
+final class ReadMiddleware extends Behavior
+{
+	public int $reads = 0;
+
+	public function handle(OperationContext $context, Closure $next, array $options): mixed
 	{
-		throw new LogicException('V2 must dispatch the registered hooks.');
+		$this->reads++;
+
+		return $next();
 	}
 }
 
-final class EmptyWriteBehavior extends Behavior implements WriteBehaviorInterface
+final class UnsupportedWriteBehavior extends Behavior implements WriteBehaviorInterface
 {
 	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
+		if ($options['register'] ?? false) {
+			$hooks->on(ReportHook::BeforeCommit, static function (): void {
+			});
+		}
 	}
 
 	public function transform(): void
