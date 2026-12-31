@@ -535,7 +535,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	/**
 	 * Ingest a confirmed database row into RecordStore and, when $dto is provided, track its projection
 	 * with the shared RepresentationSchema.
-	 * While flush writes are awaiting publication, accepts only values already confirmed on the Record.
+	 * Managed loads are closed after batch capture until SQL commit.
 	 *
 	 * @param array<string, mixed> $row
 	 */

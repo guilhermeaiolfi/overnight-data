@@ -37,6 +37,7 @@ use ON\Data\ORM\Write\FieldRef;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\ValueRef;
 use ON\Database\Database;
@@ -62,8 +63,6 @@ use function strtolower;
 final class CommandExecutor
 {
 	private readonly BulkReadback $bulk;
-	/** @var array<array-key, array<string, true>> */
-	private array $fields = [];
 
 	public function __construct(
 		private readonly Database $database,
@@ -72,21 +71,27 @@ final class CommandExecutor
 		private readonly ?SessionAccess $access,
 		private readonly StorageValues $storage,
 	) {
-		$this->bulk = new BulkReadback($database, $this, $storage, $store);
+		$this->bulk = new BulkReadback($database, $attempt, $storage, $store);
 	}
 
-	/** @return array<array-key, array<string, true>> */
-	public function getChangedFields(): array
+	/** A preceding write may have moved or removed a link that was loaded during planning. */
+	public function isSatisfied(Command $command): bool
 	{
-		return $this->fields;
-	}
+		$fields = $command->getEndpoints();
+		if ($fields === [] || $this->attempt->getReferencedFields($command) !== []) {
+			return false;
+		}
 
-	/** @param array<string, mixed> $values */
-	public function ingest(Record $record, array $values): void
-	{
-		$record = $this->attempt->getResult($record);
-		$current = $this->store->ingest($record->collection, $values, $record);
-		$this->fields[$current->getIdentity()] = array_fill_keys(array_keys($values), true) + ($this->fields[$current->getIdentity()] ?? []);
+		$values = $this->resolveValues(array_intersect_key($command->values->getAll(), array_flip($fields)));
+		$this->assertAgreements($command->getCollection(), $values, $command->getAgreements());
+
+		$link = $this->store->query(RecordSlice::fromMap($command->getCollection(), $values))->getOne();
+		if ($link === null || ! $this->store->isConfirmed($link)) {
+			return false;
+		}
+		$this->access?->authorizeRecovery(new Record($link->collection, $link->getKey(), $values));
+
+		return true;
 	}
 
 	public function execute(
@@ -291,10 +296,11 @@ final class CommandExecutor
 				$this->assertAgreements($col, $resolved, $cmd->getAgreements());
 			}
 			$insert = $outcome->insertResult;
-			if ($outcome->wasInserted() && $this->store->findUnique($col, $resolved) !== null) {
+			$existing = $outcome->wasInserted() ? $this->store->findUnique($col, $resolved) : null;
+			if ($existing !== null && ($endpoints === [] || $this->store->isConfirmed($existing))) {
 				throw new RuntimeException("Identity collision on '{$col->getName()}': inserted key already exists in RecordStore for another Record.");
 			}
-			$this->ingest($insert, $resolved);
+			$this->attempt->ingest($insert, $resolved);
 		}
 		$this->attempt->recordOutcome($outcome);
 
@@ -442,7 +448,7 @@ final class CommandExecutor
 				$this->bulk->remove($candidates, $unidentifiable);
 			}
 		} elseif ($record !== null) {
-			$this->ingest($record, array_replace($resolvedValues, $returnedRows[0] ?? []));
+			$this->attempt->ingest($record, array_replace($resolvedValues, $returnedRows[0] ?? []));
 		} else {
 			$this->bulk->refresh(
 				$col,
@@ -518,7 +524,7 @@ final class CommandExecutor
 			if ($cmd->logicalOperation === ChangeOperation::Delete) {
 				$this->store->remove($this->attempt->getResult($record), rememberDeletion: true);
 			} else {
-				$this->ingest($record, $finalValues);
+				$this->attempt->ingest($record, $finalValues);
 			}
 		}
 

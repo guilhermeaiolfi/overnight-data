@@ -33,7 +33,7 @@ final class FieldGenerators
 	/** @var array<string, PhpFieldGeneratorInterface> */
 	private array $generators = [];
 
-	/** @var array<string, array<string, bool>> true means an execution-time reference */
+	/** @var array<string, list<string>> Missing generator inputs by field. */
 	private array $blocked = [];
 
 	/** @var array<string, string> Database-generated fields. */
@@ -139,7 +139,7 @@ final class FieldGenerators
 					$current[$logical] = $resolved;
 				} else {
 					unset($current[$logical]);
-					$references[$logical] = $scope->isCreating($value->record);
+					$references[] = $logical;
 				}
 			}
 		}
@@ -152,10 +152,8 @@ final class FieldGenerators
 				}
 				$waitingOnThisWrite = isset($this->databaseFields[$dependency])
 					&& ($this->when === When::UPDATE || ! isset($changes[$dependency]));
-				if ($waitingOnThisWrite || isset($this->pending[$dependency])) {
-					$blocked[$dependency] = false;
-				} elseif (! array_key_exists($dependency, $current)) {
-					$blocked[$dependency] = $references[$dependency] ?? false;
+				if ($waitingOnThisWrite || isset($this->pending[$dependency]) || ! array_key_exists($dependency, $current)) {
+					$blocked[] = $dependency;
 				}
 			}
 		}
@@ -186,7 +184,7 @@ final class FieldGenerators
 
 	private function unresolved(string $name): RuntimeException
 	{
-		$dependencies = implode(', ', array_keys($this->blocked[$name]));
+		$dependencies = implode(', ', $this->blocked[$name]);
 
 		return new RuntimeException("Unresolved field generator dependencies for '{$this->collection->getName()}.{$name}': {$dependencies}.");
 	}

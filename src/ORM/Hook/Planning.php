@@ -58,17 +58,6 @@ final class Planning
 		return $this->records ?? $attempt->getStore() ?? new RecordStore();
 	}
 
-	public function hasWrites(CollectionInterface $collection): bool
-	{
-		foreach ($this->active()->getPending() as $command) {
-			if ($command->getCollection() === $collection) {
-				return true;
-			}
-		}
-
-		return false;
-	}
-
 	public function isCreating(Record $record): bool
 	{
 		return $this->active()->hasPendingCreate($record);

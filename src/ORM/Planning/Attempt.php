@@ -56,6 +56,8 @@ use function usort;
 final class Attempt
 {
 	private ?RecordStore $transaction = null;
+	/** @var array<array-key, array<string, true>> */
+	private array $changedFields = [];
 
 	/** @var list<ChangeSet> */
 	private array $scheduled = [];
@@ -653,6 +655,24 @@ final class Attempt
 	public function getStore(): ?RecordStore
 	{
 		return $this->transaction ?? $this->recordStore;
+	}
+
+	/** @return array<array-key, array<string, true>> */
+	public function getChangedFields(): array
+	{
+		return $this->changedFields;
+	}
+
+	/** @param array<string, mixed> $values */
+	public function ingest(Record $record, array $values): void
+	{
+		$store = $this->transaction ?? throw new LogicException('Write results require an active transaction.');
+		$record = $this->getResult($record);
+		$current = $store->ingest($record->collection, $values, $record);
+		$id = $current->getIdentity();
+		foreach ($values as $field => $_) {
+			$this->changedFields[$id][$field] = true;
+		}
 	}
 
 	public function readReference(ValueRef $reference): int|float|string|bool|null

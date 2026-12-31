@@ -19,6 +19,8 @@ use ON\Data\ORM\Relation\Planning\ManyToManyPlanner;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
+use PDO;
+use PDOStatement;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -126,6 +128,65 @@ final class PivotLinkTest extends TestCase
 		self::assertSame(32, $pivot->getField('people')->getMaxLength());
 		self::assertSame(['tenant', 'other'], $forward->getTargetRelation()->getInnerKeys());
 		self::assertSame(['tenant', 'people'], $reverse->getTargetRelation()->getInnerKeys());
+	}
+
+	#[TestWith(['cold'])]
+	#[TestWith(['identified'])]
+	#[TestWith(['loaded'])]
+	#[TestWith(['delete'])]
+	#[TestWith(['bulk delete'])]
+	public function testReplacementUsesMembershipAtExecution(string $prior): void
+	{
+		$pdo = new class ('sqlite::memory:') extends PDO {
+			public array $statements = [];
+
+			public function prepare(string $query, array $options = []): PDOStatement|false
+			{
+				$this->statements[] = $query;
+
+				return parent::prepare($query, $options);
+			}
+		};
+		$db = Database::fromPdo($pdo);
+		$db->sql('CREATE TABLE people (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE links (person INTEGER, other INTEGER, note TEXT, PRIMARY KEY(person, other))');
+		$db->sql('INSERT INTO people VALUES (1), (2)');
+		$db->sql("INSERT INTO links VALUES (1, 2, 'keep')");
+		$definitions = new Definitions();
+		$people = $definitions->collection('people')->primaryKey('id');
+		$people->field('id', 'int');
+		$people->manyToMany('friends', 'people')->innerKey('id')->outerKey('id')
+			->through('links')->innerKey('person')->outerKey('other');
+		$links = $definitions->collection('links')->primaryKey('person', 'other');
+		$links->field('person', 'int');
+		$links->field('other', 'int');
+		$links->field('note', 'string')->nullable(true);
+		$registry = $definitions->build();
+		$session = new Session($db, $registry);
+		$links = $registry->getCollection('links');
+		$owner = $session->identify($registry->getCollection('people'), 1);
+		$pair = ['person' => 1, 'other' => 2];
+		if ($prior === 'identified') {
+			$db->sql('DELETE FROM links');
+			$session->identify($links, $pair);
+		} elseif ($prior !== 'cold') {
+			$existing = $session->load($links, $pair);
+			if ($prior === 'delete') {
+				$session->delete($existing);
+			} elseif ($prior === 'bulk delete') {
+				$bulk = $session->bulk($links);
+				$bulk->where($bulk->field('person')->eq(1))->delete();
+			}
+		}
+		$session->relation($owner, 'friends')->replace([2]);
+		$pdo->statements = [];
+		self::assertTrue($session->flush());
+		if ($prior === 'cold' || $prior === 'loaded') {
+			self::assertSame([], preg_grep('/^SELECT/i', $pdo->statements));
+			self::assertCount($prior === 'cold' ? 1 : 0, preg_grep('/^INSERT/i', $pdo->statements));
+		}
+		self::assertSame($pair, $session->recordStore->find($links->getKey($pair))->getFields());
+		self::assertSame([$pair + ['note' => in_array($prior, ['cold', 'loaded'], true) ? 'keep' : null]], $db->fetchAll('SELECT * FROM links'));
 	}
 
 	public function testProjectionLoadsOnlyTheMappedEndpointAndWritesItsFields(): void

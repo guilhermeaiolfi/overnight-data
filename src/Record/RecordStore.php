@@ -267,7 +267,16 @@ final class RecordStore implements RecordIndexInterface
 		}
 		$this->assertUnlocked('Cannot register a new identity while RecordStore is locked.');
 
-		return $this->ingest($key->getCollection(), $key->getValues());
+		$record = $this->ingest($key->getCollection(), $key->getValues());
+		$this->state->unconfirmed[$record->getIdentity()] = true;
+
+		return $record;
+	}
+
+	/** Registering an identity alone does not establish that a row exists. */
+	public function isConfirmed(Record $record): bool
+	{
+		return $this->contains($record) && ! isset($this->state->unconfirmed[$record->getIdentity()]);
 	}
 
 	/**
@@ -316,6 +325,9 @@ final class RecordStore implements RecordIndexInterface
 		if ($key !== null && $this->find($key) !== $record) {
 			$this->index($record);
 		}
+		if ($this->state->unconfirmed !== []) {
+			unset($this->state->unconfirmed[$record->getIdentity()]);
+		}
 
 		return $record;
 	}
@@ -351,7 +363,7 @@ final class RecordStore implements RecordIndexInterface
 		}
 
 		$this->deindex($current, $row);
-		unset($this->state->records[$collectionId][$row]);
+		unset($this->state->records[$collectionId][$row], $this->state->unconfirmed[$current->getIdentity()]);
 	}
 
 	public function followPath(Record $owner, array $links): array

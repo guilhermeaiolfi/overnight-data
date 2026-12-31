@@ -123,9 +123,13 @@ final class FlushExecutor
 						}
 					}
 
-					$stage = 'execution';
 					foreach ($ordered as $command) {
 						$stage = 'planning';
+						if ($executor->isSatisfied($command)) {
+							$command->freeze();
+
+							continue;
+						}
 						$fields = $this->enrich($command, $attempt, $hooks);
 						$stage = 'execution';
 						$outcome = $executor->execute($command, $hooks, $fields);
@@ -164,7 +168,7 @@ final class FlushExecutor
 
 				$stage = 'commit';
 
-				return $executor->getChangedFields();
+				return $attempt->getChangedFields();
 			};
 
 			$transaction = fn (?RecordStore $working): array => $this->database->transaction(static fn () => $execute($working));
@@ -286,6 +290,7 @@ final class FlushExecutor
 		}
 		$fields = new FieldGenerators($cmd, $this->gateway);
 		$cmd->captureAuthorizedValues();
+		$dependencies = $cmd->getDependencies();
 		$handlers = $hooks?->handlersFor(CommandHook::Enrich, $cmd->getCollection()->getName()) ?? [];
 		Enrichment::dispatch(
 			[...$handlers, ...$fields->handlers()],
@@ -293,6 +298,9 @@ final class FlushExecutor
 			$attempt,
 			static fn (): string => self::commandFingerprint($cmd),
 		);
+		if ($dependencies !== $cmd->getDependencies()) {
+			throw new LogicException('Declare ordering dependencies during planning, before command enrichment.');
+		}
 		$fields->assertComplete();
 		$cmd->freeze();
 

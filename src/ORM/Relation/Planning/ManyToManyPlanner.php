@@ -64,6 +64,10 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 
 		// Unique endpoints identify a link even when the through row cannot enter the store.
 		$endpoints = $values;
+		if ($replacement) {
+			// Bind both sides at execution, after any preceding endpoint updates.
+			$endpoints = array_map($owner->ref(...), $ownerKey) + array_map($target->ref(...), $targetKey);
+		}
 
 		$rawDefaults = $relation->getMetadata('orm.default_pivot_values', []);
 		/** @var array<string, mixed> $defaults */
@@ -156,7 +160,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			throw new RuntimeException("M2M relation '{$relation->getName()}' has no non-shared target key columns.");
 		}
 
-		$ownerRefs = $mutation->owner->references($ownerKey);
+		$ownerRefs = array_map($mutation->owner->ref(...), $ownerKey);
 		$coverage = RelationCoverage::Full;
 		$toLink = [];
 		foreach ($mutation->targets as $target) {
@@ -164,12 +168,10 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			$unique ??= $this->identifiesMembership($through, $join);
 			$fields = array_keys($join);
 			$values = KeyTuple::extract($fields, $join);
-			if ((! $unique || ! $planning->hasWrites($through)) && $values !== null && ! $planning->getRecords()->query(new RecordSlice($through, $fields, $values))->isEmpty()) {
+			if (! $unique && $values !== null && ! $planning->getRecords()->query(new RecordSlice($through, $fields, $values))->isEmpty()) {
 				// Retain every existing item and its attributes, including unseen siblings.
-				if (! $unique) {
-					$knownCoverage ??= $planning->getRecords()->query($through)->where($ownerRefs)->getCoverage();
-					$coverage = $knownCoverage === RelationCoverage::Full ? RelationCoverage::Full : RelationCoverage::Partial;
-				}
+				$knownCoverage ??= $planning->getRecords()->query($through)->where($mutation->owner->references($ownerKey))->getCoverage();
+				$coverage = $knownCoverage === RelationCoverage::Full ? RelationCoverage::Full : RelationCoverage::Partial;
 
 				continue;
 			}
@@ -196,7 +198,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			$orBranches = [];
 			foreach ($mutation->targets as $t) {
 				$andParts = [];
-				foreach ($t->references($nonSharedTarget) as $pCol => $v) {
+				foreach (array_map($t->ref(...), $nonSharedTarget) as $pCol => $v) {
 					$andParts[] = $del->field($pCol)->eq($v);
 				}
 				$orBranches[] = count($andParts) === 1 ? $andParts[0] : Expr::and(...$andParts);

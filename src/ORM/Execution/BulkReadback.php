@@ -17,6 +17,7 @@ use function min;
 use ON\Data\Database\WriteReadback;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
+use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Query\Condition\ConditionTag;
@@ -40,10 +41,10 @@ use RuntimeException;
 final readonly class BulkReadback
 {
 	public function __construct(
-		private readonly Database $database,
-		private readonly CommandExecutor $executor,
-		private readonly StorageValues $storage,
-		private readonly RecordStore $recordStore,
+		private Database $database,
+		private Attempt $attempt,
+		private StorageValues $storage,
+		private RecordStore $recordStore,
 	) {
 	}
 
@@ -97,7 +98,7 @@ final readonly class BulkReadback
 
 					continue;
 				}
-				$this->executor->ingest($item['record'], array_intersect_key($row, $publicationFields));
+				$this->attempt->ingest($item['record'], array_intersect_key($row, $publicationFields));
 			}
 		}
 		foreach ([...$unidentifiable, ...$unstable] as $record) {
@@ -151,7 +152,7 @@ final readonly class BulkReadback
 				if ($removal) {
 					$this->recordStore->remove($record, rememberDeletion: true);
 				} else {
-					$this->executor->ingest($record, array_intersect_key($row, $fields));
+					$this->attempt->ingest($record, array_intersect_key($row, $fields));
 				}
 			}
 			unset($byKey[$encoded]);
