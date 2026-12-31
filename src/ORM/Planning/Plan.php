@@ -74,6 +74,7 @@ final class Plan
 
 		$previous = $old?->getRecord()?->getIdentity();
 		if ($old !== null) {
+			$command->observes(...$old->getObservedItems());
 			foreach ($this->getMutations($old) as $mutation) {
 				$this->bind($command, $mutation);
 			}

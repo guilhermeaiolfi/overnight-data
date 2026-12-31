@@ -10,6 +10,7 @@ use LogicException;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
@@ -34,7 +35,7 @@ trait HookScope
 		(new self($attempt))->invoke($handlers, $item, $fingerprint);
 	}
 
-	private function invoke(array $handlers, ChangeSet|Command|Outcome|array $item, ?Closure $fingerprint = null): void
+	private function invoke(array $handlers, ChangeSet|Command|Outcome|RelationMutation|array $item, ?Closure $fingerprint = null): void
 	{
 		try {
 			HookDispatcher::dispatch($handlers, [$item, $this], $this->active(), $fingerprint);

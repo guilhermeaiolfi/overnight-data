@@ -21,8 +21,8 @@ use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
+use ON\Data\ORM\Hook\RelationObservation;
 use ON\Data\ORM\Persistence\SessionAccess;
-use ON\Data\ORM\Relation\KnownInverses;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -52,7 +52,7 @@ use function usort;
  * - Cooperative hook control at the current point: isStalled() and reportProgress().
  * - Local planning: primaryCommandFor() inspects the primary command and addCommand() registers new ones.
  * - Scheduling additional work in ExecutionHook::After: schedule(ChangeSet) (freezes on schedule).
- * - Provisional state and inverse observations derived while executing the attempt.
+ * - Provisional state and relation observations derived while executing the attempt.
  */
 final class Attempt
 {
@@ -165,6 +165,8 @@ final class Attempt
 	/** @internal Obtain a reference by key without publishing it into the session. */
 	public function reference(Key $key): Record
 	{
+		$this->bindCollection?->__invoke($key->getCollection());
+
 		return ($this->references ??= new RecordStore())->identify($key);
 	}
 
@@ -496,34 +498,7 @@ final class Attempt
 		$this->planningServices = $services ?? $this->planningServices;
 		$services = $this->planningServices;
 		$roundStart = count($this->plan->getCommands());
-		foreach ($changeSets as $change) {
-			$this->admitChange($change);
-			$change->freeze();
-		}
-		foreach ($changeSets as $change) {
-			$this->participate($change->getCollection());
-			$cmd = null;
-			if ($change->operation !== null) {
-				$cmd = Command::fromChangeSet($change);
-				$this->nestedCreations?->claim($cmd);
-				$this->access?->authorizeIntent($cmd, $this);
-				$this->addCommand($cmd);
-			}
-			if ($hooks !== null) {
-				$handlers = $hooks->handlersFor(PlanHook::Plan, $change->getCollection()->getName());
-				$record = $change->getRecord();
-				$primary = $record === null ? null : $this->primaryCommandFor($record);
-				if ($primary !== null && $cmd !== null && $primary->source->getSubmissionPhase() !== $change->getSubmissionPhase()) {
-					$this->planningPrimary = $cmd;
-				}
-
-				try {
-					Planning::dispatch($handlers, $change, $this);
-				} finally {
-					$this->planningPrimary = null;
-				}
-			}
-		}
+		$this->planChanges($changeSets, $hooks);
 
 		$recordStore = $this->getStore() ?? new RecordStore();
 
@@ -572,17 +547,53 @@ final class Attempt
 			$this->planRelation($relation, $mutation, $recordStore, $services);
 		}
 
-		$roundEnd = count($this->plan->getCommands());
-		$replacementCount = count($this->replacedStrategies);
 		$round = array_slice($this->plan->getCommands(), $roundStart);
-		KnownInverses::observe($changeSets, $round, $recordStore, $this, $hooks);
-
-		// Inverse hooks may append or replace commands.
-		if (count($this->plan->getCommands()) !== $roundEnd || count($this->replacedStrategies) !== $replacementCount) {
-			return array_slice($this->plan->getCommands(), $roundStart);
+		if ($hooks === null || $this->plannedRelations === []) {
+			return $round;
 		}
 
-		return $round;
+		$observations = RelationObservation::collect($changeSets, $round, $this, $hooks);
+		if ($observations === []) {
+			return $round;
+		}
+
+		// Observations notify planning hooks but never re-enter relation planning.
+		$this->planChanges($observations, $hooks);
+
+		return array_slice($this->plan->getCommands(), $roundStart);
+	}
+
+	/** @param list<ChangeSet> $changeSets */
+	private function planChanges(array $changeSets, ?HookRegistry $hooks): void
+	{
+		foreach ($changeSets as $change) {
+			$this->admitChange($change);
+			$change->freeze();
+		}
+		foreach ($changeSets as $change) {
+			$this->participate($change->getCollection());
+			$cmd = null;
+			if ($change->operation !== null) {
+				$cmd = Command::fromChangeSet($change);
+				$this->nestedCreations?->claim($cmd);
+				$this->access?->authorizeIntent($cmd, $this);
+				$this->addCommand($cmd);
+			}
+			if ($hooks !== null) {
+				$handlers = $hooks->handlersFor(PlanHook::Plan, $change->getCollection()->getName());
+				$record = $change->getRecord();
+				$primary = $record === null ? null : $this->primaryCommandFor($record);
+				if ($primary !== null && $cmd !== null && $primary->source->getSubmissionPhase() !== $change->getSubmissionPhase()) {
+					$this->planningPrimary = $cmd;
+				}
+
+				try {
+					Planning::dispatch($handlers, $change, $this);
+				} finally {
+					$this->planningPrimary = null;
+				}
+			}
+		}
 	}
 
 	private function planRelation(

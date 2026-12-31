@@ -1,6 +1,6 @@
 # Built-in behaviors
 
-The built-in behaviors in `ON\Data\Behavior` work with [sessions](orm/session.md#public-runtime). The session installs only `FieldGenerators` by default. It registers a write hook only when the collection declares a PHP generator.
+The built-in behaviors in `ON\Data\Behavior` work with [sessions](orm/session.md#public-runtime). Sessions enable `FieldGenerators` and `InverseRelations` by default.
 
 Registering a service with `BuiltinBehaviors::resolver()` makes it available for use. It does not enable the behavior. Declare other behaviors on the collection or via `Definitions::use()` before building the registry. Use the same service resolver at build time and when creating the runtime. The build can run offline. Supply a tenant resolver when running tenant-scoped operations.
 
@@ -9,6 +9,7 @@ Registering a service with `BuiltinBehaviors::resolver()` makes it available for
 | Behavior | Fields and services | Contract |
 |---|---|---|
 | `FieldGenerators` | Fields with PHP generators | Generates missing insert values and recomputes configured fields on update. |
+| `InverseRelations` | Matching key-based relations | Reports known changes on the other side to planning hooks without loading rows. |
 | `Timestamps` | `created_at`, `updated_at`, `Clock` | Enrichment sets both on insert and only the update stamp on subsequent updates. |
 | `Blameable` | `created_by`, `updated_by`, `ActorId` | Same rules for the actor. Guest IDs are nullable. The default field type is `int`. |
 | `SoftDeletes` | `deleted_at` or configured `field`, `Clock` | Planning turns an ordinary delete into a timestamp update. The logical action remains delete. |
@@ -23,6 +24,14 @@ Creation stamps are server-owned. Updates that submit them are denied. Soft dele
 Declare a PHP generator with `$field->generator(MyGenerator::class)`. An explicit non-null insert value wins. A generator that needs another field can implement [DependentFieldGeneratorInterface](../src/ORM/Behavior/DependentFieldGeneratorInterface.php) and return its logical name in `dependencies()`. For example, a label can depend on a slug produced by another behavior. If no hook can supply a required input, the flush fails before executing that command.
 
 Trusted maintenance code can disable PHP generation with `$runtime->withoutBehaviors(FieldGenerators::class)`. Database defaults, identity values and trigger-generated fields still use the collection metadata for readback.
+
+## Inverse relation observations
+
+Moving a user from company 5 to company 6 through `$session->relation($user, 'company')->set(6)` changes one foreign key. When both collections declare matching relations, `InverseRelations` also reports an unlink on company 5's `users` relation and a link on company 6's. A `PlanHook::Plan` handler on companies receives a frozen `ChangeSet` with `Origin::Inferred` for each affected company.
+
+Both relations must describe the same foreign key through a single unrestricted step with a loader that implements `MatchesByKeyInterface`. The behavior can identify a previous owner from a known record or a complete primary key. For a collective replacement it reports removals only for known members. It issues no queries.
+
+Trusted code can disable this behavior with `$runtime->withoutBehaviors(InverseRelations::class)`. Calling `withoutBehaviors()` disables it along with all other behaviors. Relation writes, authorization and reconciliation still run. Application hooks can use [the same observation API](orm/session.md#observing-planned-relations) independently.
 
 ## Scopes and permissions
 

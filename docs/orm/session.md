@@ -126,6 +126,7 @@ Collections can declare a schema-qualified table such as `crm.posts`. With the `
 A session checks that the connection is idle before invoking the first flush hook. The initial plan runs outside the transaction. All command enrichment runs inside the transaction, including the first round. An enrichment failure therefore triggers rollback. A later round scheduled by an `After` hook plans and enriches inside that same transaction and can see earlier writes.
 
 - The entire batch of change sets is frozen before the first planning hook. Add or replace commands during `Plan`. Use `primaryCommandFor()` to inspect the current command. Ordering with `after()` only references commands in the plan or completed in an earlier round.
+- After relation planning, `RelationHook::Planned` can [report related links](#observing-planned-relations) before command ordering. This also runs for scheduled rounds.
 - Declare dependencies during planning. Once ordered, each command runs its enrichers, including the default [field generation behavior](../behaviors.md#field-generation), immediately before execution. They can use earlier command results when setting values, conditions and requested return fields. The executor freezes it after enrichment. Freezing it during planning is rejected.
 - Schedule additional changes through `AfterExecution::schedule()`. The session checks the registry of commands, change sources and relation targets, including scheduled work. A failure in a later round rolls back earlier writes.
 
@@ -134,6 +135,32 @@ For flat projections, `$intent->create('company')` can link a direct relation. A
 An enrichment hook can return a closure to continue in the next round. For a required input, return `$scope->retry($continuation, new RuntimeException('Missing input'))`. The dispatcher raises the error only if every pending hook fails to make progress through the final round. This lets another behavior supply the value later in the same round.
 
 A self-reference can use a PHP-generated field from the same update. If the database generates that field during the update, the session rejects the inferred assignment before SQL. The value becomes known only after execution, and issuing a second update could run the generator again.
+
+### Observing planned relations
+
+Register `RelationHook::Planned` on the collection that owns the submitted relation. A handler receives a `RelationMutation` and a `RelationObservation` scope once for each command that contributes to that mutation. A replacement can produce both a collective removal and individual writes. `$scope->getRecord()` returns the command target or `null` for a collective command.
+
+For example, an application can report the company side of an explicit `company` link using the same hook as the [built-in behavior](../behaviors.md#inverse-relation-observations).
+
+```php
+use ON\Data\ORM\Hook\RelationHook;
+use ON\Data\ORM\Hook\RelationObservation;
+use ON\Data\ORM\Relation\Planning\RelationMutation;
+use ON\Data\ORM\Write\RelationLink;
+
+$session->forCollection('users')->on(RelationHook::Planned, static function (
+	RelationMutation $mutation,
+	RelationObservation $scope,
+): void {
+	if ($scope->getRelation()->getName() === 'company' && $mutation->action === 'link') {
+		$scope->observe($mutation->targets[0], new RelationLink('users', 'link', $mutation->owner));
+	}
+});
+```
+
+Use `$scope->getRecords()` to inspect the current record index and `$scope->reference($key)` to share an unloaded reference within the attempt. The scope expires when the hook finishes.
+
+The session skips links already expressed by submitted changes, groups the remaining links by owner and calls `PlanHook::Plan` once per inferred change set. Each contributing command exposes its observations through `getObservedItems()`. Observations describe planned effects. They grant no write permission, trigger no further relation planning and provide no evidence that SQL affected a row.
 
 ## Existing links and generated fields
 
@@ -293,7 +320,7 @@ A transfer requires permission to update the child. Removing an exclusive child 
 Use the [relation metadata keys](../definition-extension-guide.md#relation-loaders-and-planners) to override a handler. Query and ORM share the registry owned by the relation's collection.
 
 - `Session::query()` and `Session::loadRelation()` use the same `ON\Data\Query\Relation\Loader\LoaderInterface` and session service resolver. A standalone query without a resolver constructs loaders without arguments. The [session tests](../../tests/ORM/Relation/SessionRelationMetadataTest.php) cover custom factories, explicit loads, copies and related queries.
-- `Session::navigate()` and reconciliation use the same read-only record index. A loader implementing `MatchesByKeyInterface` permits navigation through `RelationPath::navigationPath()` without constructing a service. A single unrestricted link also permits inverse inference. For a custom rule, implement `ON\Data\Record\RecordNavigatorInterface` on the loader. The session resolves it through the same services and passes a `RecordIndexInterface`. Navigation must use confirmed records only and must issue no SQL. A custom navigator alone grants no inverse inference. Without either guarantee navigation returns unknown coverage.
+- `Session::navigate()` and reconciliation use the same read-only record index. A loader implementing `MatchesByKeyInterface` permits navigation through `RelationPath::navigationPath()` without constructing a service. A single unrestricted link also permits [inverse observations](../behaviors.md#inverse-relation-observations). For a custom rule, implement `ON\Data\Record\RecordNavigatorInterface` on the loader. The session resolves it through the same services and passes a `RecordIndexInterface`. Navigation must use confirmed records only and must issue no SQL. A custom navigator alone grants no inverse inference. Without either guarantee navigation returns unknown coverage.
 - Implement `ON\Data\ORM\Relation\Planning\RelationPlannerInterface::plan($relation, $mutation, $planning)`. The `Planning` scope expires when the planner returns. Use `getRecords()` for read-only navigation, `addCommand()` for a new command, and `assign()` to merge inferred assignments with a primary command. The scope associates these commands with the mutation automatically.
 - Use `$planning->upsert($collection, $values)` to reuse a pending or existing row by a complete declared unique key. It returns a command or `null` when no write is needed. Two references to the same pending target and field match before key generation. A missing or null key component alone cannot establish identity.
 

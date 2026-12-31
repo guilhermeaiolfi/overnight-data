@@ -14,6 +14,7 @@ use function is_array;
 use function is_object;
 use LogicException;
 use ON\Data\Behavior\FieldGenerators;
+use ON\Data\Behavior\InverseRelations;
 use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\DataRuntime;
@@ -865,7 +866,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 					->withoutBehaviors();
 			},
 			$this->execution->user,
-			defaults: [FieldGenerators::class => []],
+			defaults: [FieldGenerators::class => [], InverseRelations::class => []],
 		);
 		$hooks = $this->hooks->forAttempt(function (string $name, CollectionHooks $hooks) use ($install): void {
 			$collection = $this->registry?->resolveCollection($name);
