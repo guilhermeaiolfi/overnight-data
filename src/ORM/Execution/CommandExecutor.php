@@ -46,6 +46,7 @@ use ON\Database\Query\Condition\ConditionItem;
 use ON\Database\Query\Condition\ConditionList;
 use ON\Database\Query\Condition\LogicalCondition;
 use ON\Database\Query\Condition\NotCondition;
+use ON\Database\Query\Expr;
 use ON\Database\Query\Expression\ColumnExpr;
 use ON\Database\Query\Expression\LiteralExpr;
 use ON\Database\Query\Expression\ValueExpressionInterface;
@@ -206,7 +207,7 @@ final class CommandExecutor
 		$ignore = $match !== [];
 		$fetched = null;
 		if ($match !== [] && ! $this->database->dialect()->supportsOnConflictDoNothing()) {
-			$fetched = $this->publication->findExistingByUniqueKey($col, $storedValues, $match);
+			$fetched = $this->recover($col, $storedValues, $match);
 			$ignore = false;
 		}
 		$dbCmd = $resolved === [] && ! $ignore
@@ -223,7 +224,7 @@ final class CommandExecutor
 		$affected = $writeResult?->affectedRows ?? 0;
 		$returnedRow = $writeResult?->firstRow() ?? [];
 		if ($affected === 0 && $match !== []) {
-			$fetched ??= $this->publication->findExistingByUniqueKey($col, $storedValues, $match)
+			$fetched ??= $this->recover($col, $storedValues, $match)
 				?? throw new RuntimeException("No matching row for ignored INSERT on '{$col->getName()}'.");
 			$returnedRow = $fetched;
 		} elseif ($missingPk !== null && ! isset($returnedRow[$missingPk]) && $writeResult?->generatedId !== null) {
@@ -277,11 +278,60 @@ final class CommandExecutor
 			if ($col->hasPrimaryKey() && $outcome->getKey() === null) {
 				throw new RuntimeException("INSERT on '{$col->getName()}' did not produce a complete primary key.");
 			}
+			if ($outcome->wasRecovered()) {
+				$access?->authorizeRecovery($outcome->insertResult);
+			}
 			$this->publication->stageInsert($outcome);
 		}
 		$this->attempt->recordOutcome($outcome);
 
 		return $outcome;
+	}
+
+	/**
+	 * @param array<string, mixed> $resolved
+	 * @param list<string> $required Additional columns that must agree with the unique match.
+	 * @return array<string, mixed>|null
+	 */
+	private function recover(CollectionInterface $col, array $resolved, array $required): ?array
+	{
+		$keys = [];
+		foreach ($col->getUniqueKeyColumns() as $key) {
+			$tuple = [];
+			foreach ($key as $column) {
+				if (! isset($resolved[$column])) {
+					continue 2;
+				}
+				$tuple[] = Expr::column($column)->eq($resolved[$column]);
+			}
+			$keys[] = Expr::and(...$tuple);
+		}
+		if ($keys === []) {
+			return null;
+		}
+
+		// A primary key and a secondary key can conflict with two different rows.
+		$query = $this->database->table($col->getTable())->select('*')->where(Expr::or(...$keys))->limit(2);
+		$rows = $query->fetchAll();
+		if (count($rows) > 1) {
+			throw new RuntimeException("Ambiguous INSERT conflict on '{$col->getName()}'.");
+		}
+		if ($rows === []) {
+			return null;
+		}
+		$verify = false;
+		foreach ($required as $column) {
+			if (! isset($resolved[$column])) {
+				return null;
+			}
+			if ($rows[0][$column] !== $resolved[$column]) {
+				$verify = true;
+				// Let the database decide equality for driver types and collations.
+				$query->where(Expr::column($column)->eq($resolved[$column]));
+			}
+		}
+
+		return $verify ? $query->fetchOne() : $rows[0];
 	}
 
 	/** @param ?array<string, mixed> $updateIdentity */
@@ -301,7 +351,7 @@ final class CommandExecutor
 		$this->assertAgreements($col, $resolvedValues, $cmd->getAgreements());
 
 		$record = $cmd->getRecord();
-		$identity = $updateIdentity ?? $record?->getKey()?->getValues() ?? [];
+		$identity = $updateIdentity ?? ($record === null ? [] : $this->attempt->getResult($record)->getKey()?->getValues() ?? []);
 		foreach ($identity as $pkCol => $pkVal) {
 			if (array_key_exists($pkCol, $resolvedValues) && $resolvedValues[$pkCol] !== $pkVal) {
 				throw new LogicException(sprintf(
@@ -557,7 +607,7 @@ final class CommandExecutor
 		if ($columns !== [] && count($rows) !== $affected) {
 			throw new LogicException('DELETE did not return every affected row.');
 		}
-		$this->access?->authorizeDeletedKeys($cmd, $rows);
+		$this->access?->authorizeDeletedKeys($cmd, $rows, $this->attempt);
 		$project = static function (array $fields) use ($cmd, $affected, $rows): Outcome {
 			$mask = array_fill_keys($fields, true);
 			$visible = isset($mask['*']) ? $rows : ($fields === [] ? [] : array_map(

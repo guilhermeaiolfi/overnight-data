@@ -325,9 +325,15 @@ final class Command
 				throw new InvalidArgumentException("Unknown recovery field '{$name}'.");
 			}
 		}
-		$this->recoveryFields = array_values($fields);
+		foreach ($this->getCollection()->getUniqueKeys() as $key) {
+			if (array_diff($key, $fields) === []) {
+				$this->recoveryFields = array_values($fields);
 
-		return $this;
+				return $this;
+			}
+		}
+
+		throw new InvalidArgumentException('INSERT recovery must include a complete declared unique key.');
 	}
 
 	/** @return list<string> */

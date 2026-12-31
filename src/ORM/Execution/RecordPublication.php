@@ -391,52 +391,6 @@ final class RecordPublication
 		throw new LogicException("UPDATE readback on '{$collection->getName()}' requires a stable unique key.");
 	}
 
-	/**
-	 * @param array<string, mixed> $resolved
-	 * @param list<string> $required Additional columns that must agree with the unique match.
-	 * @return array<string, mixed>|null
-	 */
-	public function findExistingByUniqueKey(CollectionInterface $col, array $resolved, array $required = []): ?array
-	{
-		$keys = [];
-		foreach ($col->getUniqueKeyColumns() as $key) {
-			$tuple = [];
-			foreach ($key as $column) {
-				if (! isset($resolved[$column])) {
-					continue 2;
-				}
-				$tuple[] = Expr::column($column)->eq($resolved[$column]);
-			}
-			$keys[] = Expr::and(...$tuple);
-		}
-		if ($keys === []) {
-			return null;
-		}
-
-		// A primary key and a secondary key can conflict with two different rows.
-		$query = $this->database->table($col->getTable())->select('*')->where(Expr::or(...$keys))->limit(2);
-		$rows = $query->fetchAll();
-		if (count($rows) > 1) {
-			throw new RuntimeException("Ambiguous INSERT conflict on '{$col->getName()}'.");
-		}
-		if ($rows === []) {
-			return null;
-		}
-		$verify = false;
-		foreach ($required as $column) {
-			if (! isset($resolved[$column])) {
-				return null;
-			}
-			if ($rows[0][$column] !== $resolved[$column]) {
-				$verify = true;
-				// Let the database decide equality for driver types and collations.
-				$query->where(Expr::column($column)->eq($resolved[$column]));
-			}
-		}
-
-		return $verify ? $query->fetchOne() : $rows[0];
-	}
-
 	public function resolve(ValueRef $reference): int|float|string|bool|null|ValueRef
 	{
 		$record = $this->attempt->getResult($reference->record);

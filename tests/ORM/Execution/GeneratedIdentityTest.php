@@ -4,14 +4,17 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Execution;
 
+use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
+use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
+use ON\Data\Policy\AbstractPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
@@ -416,6 +419,34 @@ final class GeneratedIdentityTest extends TestCase
 		}
 	}
 
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testCreatePermissionAloneCannotRecoverAnExistingRow(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT UNIQUE)');
+		$db->sql("INSERT INTO notes VALUES (42, 'draft')");
+		$definitions = new Definitions();
+		$notes = $definitions->collection('notes')->primaryKey('id')->policy(CreateOnlyNotes::class);
+		$notes->field('id', 'int');
+		$notes->field('title', 'string');
+		$notes->index('title', unique: true);
+		$registry = $definitions->build();
+		$notes = $registry->getCollection('notes');
+		$session = DataRuntime::fromDatabase($db)->forUser(7)->session($registry);
+		$session->on(CommandHook::Enrich, static fn (Command $command) => $command->recoverOn('title'));
+		$session->create(['title' => 'new'], $notes);
+		self::assertTrue($session->flush());
+		$intent = $session->create(['title' => 'draft'], $notes);
+
+		try {
+			$session->flush();
+			self::fail('Recovery must require access to the existing row.');
+		} catch (AccessDeniedException) {
+			self::assertNull($intent->getKey());
+			self::assertNull($session->recordStore->find($notes->getKey(42)));
+		}
+	}
+
 	private function connection(DatabaseFamily $family): ConnectionInterface&MockObject
 	{
 		$connection = $this->createMock(ConnectionInterface::class);
@@ -465,5 +496,13 @@ final class GeneratedIdentityTest extends TestCase
 		$scopeContext = $scope === null ? null : ScopeContext::fromSet(ScopeSet::empty()->with($notes, $scope));
 
 		return [new Session($database, $registry, scopeContext: $scopeContext), $notes];
+	}
+}
+
+final class CreateOnlyNotes extends AbstractPolicy
+{
+	public function create(OperationContext $context): bool
+	{
+		return true;
 	}
 }

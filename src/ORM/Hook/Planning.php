@@ -53,7 +53,9 @@ final class Planning
 
 	public function getRecords(): RecordIndexInterface
 	{
-		return $this->records ??= $this->active()->recordStore ?? new RecordStore();
+		$attempt = $this->active();
+
+		return $this->records ?? $attempt->recordStore ?? new RecordStore();
 	}
 
 	public function isCreating(Record $record): bool
@@ -70,19 +72,29 @@ final class Planning
 	/** @param array<string, mixed> $values */
 	public function upsert(CollectionInterface $collection, array $values, array $agreements = []): ?Command
 	{
-		$command = $this->active()->upsertInsertCommand($collection, $values, $agreements);
-		if ($command !== null && $this->intent !== null) {
-			$command->realizes($this->intent);
-		}
+		$command = $this->active()->upsert($collection, $values, $agreements);
 
-		return $command;
+		return $this->bind($command);
 	}
 
 	/** @internal */
 	public function canMerge(Command $command): bool
 	{
-		return ! $this->intent instanceof RelationReplace || $this->intent->submissionPhase === null
-			|| $this->active()->canMergeReplacementIntoCreate($command);
+		$this->active();
+		if (! $this->intent instanceof RelationReplace || $this->intent->submissionPhase === null) {
+			return true;
+		}
+		// A later replacement needs its own link after the intervening writes.
+		if ($command->kind !== ChangeOperation::Create) {
+			return false;
+		}
+		foreach ($command->getRealizedItems() as $item) {
+			if ($item instanceof RelationReplace && $item->submissionPhase !== null) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/** @param array<string, mixed> $values */
@@ -97,27 +109,20 @@ final class Planning
 			}
 			$command->values->set($field, $value, Origin::Inferred);
 		}
-		if ($this->intent !== null) {
-			$command->realizes($this->intent);
-		}
+		$this->bind($command);
 	}
 
 	public function getUnlink(Record $owner, string $name, Record $target): ?Command
 	{
 		$command = $this->active()->unlinkCommandFor($owner, $name, $target);
-		if ($command !== null && $this->intent !== null) {
-			$command->realizes($this->intent);
-		}
 
-		return $command;
+		return $this->bind($command);
 	}
 
 	public function unlink(Command $command, Record $owner, string $name, Record $target): void
 	{
 		$this->active()->addUnlinkCommand($command, $owner, $name, $target);
-		if ($this->intent !== null) {
-			$command->realizes($this->intent);
-		}
+		$this->bind($command);
 	}
 
 	/** @internal @param array<string, mixed> $fields */
@@ -134,9 +139,12 @@ final class Planning
 	public function addCommand(Command $command): void
 	{
 		$this->active()->addCommand($command);
-		if ($this->intent !== null) {
-			$command->realizes($this->intent);
-		}
+		$this->bind($command);
+	}
+
+	private function bind(?Command $command): ?Command
+	{
+		return $this->intent === null ? $command : $command?->realizes($this->intent);
 	}
 
 	public function replacePrimaryCommand(ChangeSet $source, Command $replacement): void

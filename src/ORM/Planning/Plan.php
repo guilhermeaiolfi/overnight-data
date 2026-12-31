@@ -10,6 +10,7 @@ use function ksort;
 use LogicException;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Write\ChangeOperation;
+use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
@@ -30,39 +31,50 @@ final class Plan
 	private array $primary = [];
 	private int $cursor = 0;
 
-	public function add(Command $command, ?int $replace = null): void
+	/** Register a command, returning the displaced strategy when replacing a primary write. */
+	public function add(Command $command, ?ChangeSet $replace = null): ?Command
 	{
+		$position = count($this->commands);
+		$old = null;
 		if ($replace !== null) {
-			$old = $this->commands[$replace];
-			if ($old->isFrozen()) {
-				throw new LogicException('Cannot replace an already frozen Command.');
+			foreach ($this->commands as $index => $candidate) {
+				if ($candidate->source === $replace && $candidate->target === $replace->target) {
+					$position = $index;
+					$old = $candidate;
+
+					break;
+				}
 			}
-			$id = $old->getRecord()?->getIdentity();
-			if ($id !== null) {
-				if (($this->producers[$id] ?? null) === $old) {
-					unset($this->producers[$id]);
-				}
-				if (($this->primary[$id] ?? null) === $old) {
-					unset($this->primary[$id]);
-				}
+		}
+		if ($old?->isFrozen()) {
+			throw new LogicException('Cannot replace an already frozen Command.');
+		}
+		$id = $command->getRecord()?->getIdentity();
+		if ($id !== null && $command->kind === ChangeOperation::Create
+			&& isset($this->producers[$id]) && $this->producers[$id] !== $old) {
+			throw new LogicException('A pending insert must have a single producing command.');
+		}
+
+		$previous = $old?->getRecord()?->getIdentity();
+		if ($previous !== null) {
+			if (($this->producers[$previous] ?? null) === $old) {
+				unset($this->producers[$previous]);
+			}
+			if (($this->primary[$previous] ?? null) === $old) {
+				unset($this->primary[$previous]);
+			}
+		}
+		$this->commands[$position] = $command;
+		if ($id !== null) {
+			if ($command->kind === ChangeOperation::Create) {
+				$this->producers[$id] = $command;
+			}
+			if ($replace !== null || ! isset($this->primary[$id]) || $this->primary[$id]->isFrozen()) {
+				$this->primary[$id] = $command;
 			}
 		}
 
-		$this->commands[$replace ?? count($this->commands)] = $command;
-		$record = $command->getRecord();
-		if ($record === null) {
-			return;
-		}
-		$id = $record->getIdentity();
-		if ($command->kind === ChangeOperation::Create) {
-			if (isset($this->producers[$id])) {
-				throw new LogicException('A pending insert must have a single producing command.');
-			}
-			$this->producers[$id] = $command;
-		}
-		if ($replace !== null || ! isset($this->primary[$id]) || $this->primary[$id]->isFrozen()) {
-			$this->primary[$id] = $command;
-		}
+		return $old;
 	}
 
 	public function getPrimary(Record $record): ?Command

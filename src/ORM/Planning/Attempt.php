@@ -196,45 +196,17 @@ final class Attempt
 	}
 
 	/**
-	 * Schedule an INSERT for a Record (or reuse a managed/pending Record when a declared unique key matches,
-	 * including via ValueRef::equals()). Never merges when no declared unique key matches.
+	 * Reuse a matching write or row by a complete declared unique key.
+	 * A match with no changes needs no command.
 	 *
 	 * @param array<string, mixed> $values
 	 * @param list<array{0: string, 1: mixed}> $agreements
 	 */
-	public function upsertInsert(
-		CollectionInterface $collection,
-		array $values,
-		array $agreements = [],
-	): Record {
-		return $this->planUpsertInsert($collection, $values, $agreements)[0];
-	}
-
-	/**
-	 * Same resolution as upsertInsert(), returning the mutable Command created or coalesced by this call,
-	 * or null when an existing record requires no write.
-	 *
-	 * @param array<string, mixed> $values
-	 * @param list<array{0: string, 1: mixed}> $agreements
-	 */
-	public function upsertInsertCommand(
+	public function upsert(
 		CollectionInterface $collection,
 		array $values,
 		array $agreements = [],
 	): ?Command {
-		return $this->planUpsertInsert($collection, $values, $agreements)[1];
-	}
-
-	/**
-	 * @param array<string, mixed> $values
-	 * @param list<array{0: string, 1: mixed}> $agreements
-	 * @return array{0: Record, 1: ?Command}
-	 */
-	private function planUpsertInsert(
-		CollectionInterface $collection,
-		array $values,
-		array $agreements,
-	): array {
 		$this->bindCollection?->__invoke($collection);
 		$uniqueKeys = $collection->getUniqueKeys();
 		foreach ($uniqueKeys as $uk) {
@@ -255,20 +227,17 @@ final class Attempt
 				}
 				$this->addCommand($cmd);
 
-				return [$existing, $cmd];
+				return $cmd;
 			}
 
-			return [$existing, null];
+			return null;
 		}
 
 		$pending = $this->findMatchingPendingCreate($collection, $uniqueKeys, $values);
 		if ($pending !== null) {
 			$this->coalescePendingCreate($collection, $pending, $values, $agreements);
 
-			/** @var Record $pendingRecord */
-			$pendingRecord = $pending->getRecord();
-
-			return [$pendingRecord, $pending];
+			return $pending;
 		}
 
 		$record = new Record($collection);
@@ -279,7 +248,7 @@ final class Attempt
 		}
 		$this->addCommand($cmd);
 
-		return [$record, $cmd];
+		return $cmd;
 	}
 
 	/**
@@ -345,7 +314,7 @@ final class Attempt
 			$command = $outcome->command;
 			$record = $outcome->insertResult;
 			if ($record === null
-				|| $command->getCollection() !== $collection || $this->isProvisionallyDeleted($record)) {
+				|| $command->getCollection() !== $collection || $this->isDeleted($record)) {
 				continue;
 			}
 			$values = [];
@@ -403,20 +372,10 @@ final class Attempt
 			$replacement->inheritAuthorizedValuesFrom($source);
 		}
 
-		$replace = null;
-		foreach ($this->plan->getCommands() as $idx => $existing) {
-			if ($existing->source === $source && $existing->target === $source->target) {
-				if ($existing->isFrozen()) {
-					throw new LogicException('Cannot replace an already frozen Command.');
-				}
-				$this->nestedCreations?->transfer($existing, $replacement);
-				$replace = $idx;
-
-				break;
-			}
+		$previous = $this->plan->add($replacement, $source);
+		if ($previous !== null) {
+			$this->nestedCreations?->transfer($previous, $replacement);
 		}
-
-		$this->plan->add($replacement, $replace);
 		if ($this->planningPrimary?->source === $source) {
 			$this->planningPrimary = $replacement;
 		}
@@ -462,21 +421,6 @@ final class Attempt
 		}
 
 		return $this->plan->getPrimary($record);
-	}
-
-	/** @internal A later replacement must write its own link after intervening mutations. */
-	public function canMergeReplacementIntoCreate(Command $command): bool
-	{
-		if ($command->kind !== ChangeOperation::Create) {
-			return false;
-		}
-		foreach ($command->getRealizedItems() as $item) {
-			if ($item instanceof RelationReplace && $item->submissionPhase !== null) {
-				return false;
-			}
-		}
-
-		return true;
 	}
 
 	/** Add an independent or derived command to the attempt (without replacing the primary command). */
@@ -745,7 +689,7 @@ final class Attempt
 	}
 
 	/** Report whether a physical delete command has already applied to this Record in the attempt. */
-	public function isProvisionallyDeleted(Record $record): bool
+	private function isDeleted(Record $record): bool
 	{
 		foreach (array_reverse($this->outcomes) as $outcome) {
 			$target = $outcome->command->getRecord();
