@@ -61,7 +61,7 @@ final class ReplacementEdits
 
 	public function resolve(SyncObservationSnapshot $observations): RelationReplace
 	{
-		$change = new RelationReplace($this->relation->getName(), array_values($this->targets), submissionPhase: $this->phase);
+		$change = new RelationReplace($this->owner, $this->relation->getName(), array_values($this->targets), submissionPhase: $this->phase);
 		$observations->recordReplacement($this->owner, $change->relation, $change->targets);
 
 		return $change;

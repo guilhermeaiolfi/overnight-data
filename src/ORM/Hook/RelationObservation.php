@@ -12,6 +12,10 @@ use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
+use ON\Data\ORM\Write\RelationReplace;
+use ON\Data\ORM\Write\RelationUnlink;
+use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordStore;
@@ -24,7 +28,7 @@ final class RelationObservation
 	private RelationInterface $relation;
 	private ?Record $record;
 
-	/** @var list<array{Record, RelationLink}> */
+	/** @var list<RelationLink|RelationUnlink> */
 	private array $links = [];
 
 	public function getRelation(): RelationInterface
@@ -50,83 +54,115 @@ final class RelationObservation
 	/** Get a reference shared within this attempt without loading or publishing a row. */
 	public function reference(Key $key): Record
 	{
-		return $this->active()->reference($key);
+		$attempt = $this->active();
+
+		return $attempt->getStore()?->find($key) ?? $attempt->reference($key);
 	}
 
-	public function observe(Record $owner, RelationLink $link): void
+	public function observe(RelationMutationInterface $link): void
 	{
 		$this->active();
-		$path = $owner->collection->getRelation($link->relation)?->getRelationPath()
+		if (! $link instanceof RelationLink && ! $link instanceof RelationUnlink) {
+			throw new InvalidArgumentException('Only individual links and unlinks can be observed.');
+		}
+
+		$path = $link->owner->collection->getRelation($link->relation)?->getRelationPath()
 			?? throw new InvalidArgumentException("Unknown observed relation '{$link->relation}'.");
-		if ($path->destination !== $link->target->collection) {
+		$occurrence = $link instanceof RelationUnlink ? $link->occurrence : null;
+		if ($occurrence !== null) {
+			$steps = array_filter($path->resultLinks(), static fn ($step) => $step->getParent() === $occurrence->collection);
+			if ($steps === []) {
+				throw new InvalidArgumentException("Invalid occurrence for '{$link->relation}'.");
+			}
+		}
+		$destination = $path->destination;
+		if ($destination === null) {
+			$last = array_key_last($path->steps);
+			$source = $last === 0 ? $link->owner : $occurrence;
+			if ($source === null || $source->collection !== $path->steps[$last]->getParent()) {
+				throw new InvalidArgumentException("Missing source for dynamic relation '{$link->relation}'.");
+			}
+			$destination = $path->resolveStep($last, $this->getCurrent($source)->getFields())->target;
+		}
+		if ($destination !== $link->target->collection) {
 			throw new InvalidArgumentException("Observation target does not belong to relation '{$link->relation}'.");
 		}
-		if ($link->occurrence !== null && ($link->action !== 'unlink' || ! in_array($link->occurrence->collection, $path->membershipCollections(), true))) {
-			throw new InvalidArgumentException("Invalid membership observation for '{$link->relation}'.");
-		}
-		$this->links[] = [$owner, $link];
+		$this->links[] = $link;
 	}
 
 	/**
-	 * @internal Group a round's observations by owner while retaining every contributing command.
+	 * @internal Group observations by owner while retaining every contributing command.
 	 * @param list<ChangeSet> $changes
 	 * @param list<Command> $commands
 	 * @return list<ChangeSet>
 	 */
 	public static function collect(array $changes, array $commands, Attempt $attempt, HookRegistry $hooks): array
 	{
-		$explicit = [];
-		$replacements = [];
-		foreach ($changes as $change) {
-			$id = $change->getRecord()?->getIdentity();
-			if ($id === null) {
-				continue;
-			}
-			foreach ($change->getRelations() as $delta) {
-				if ($delta instanceof RelationLink) {
-					$explicit[$id][$delta->getIdentity()] = true;
-				} else {
-					$replacements[$id][$delta->relation][] = $delta;
-				}
-			}
-		}
-
 		$observations = [];
 		$links = [];
-		foreach ($commands as $command) {
-			foreach ($attempt->plan->getMutations($command) as $mutation) {
-				$collection = $mutation->owner->collection;
-				if ($mutation->source === null) {
-					continue;
-				}
-				$handlers = $hooks->handlersFor(RelationHook::Planned, $collection->getName());
-				if ($handlers === []) {
-					continue;
-				}
-				$scope = new self($attempt);
-				$scope->relation = $collection->getRelation($mutation->source->relation);
-				$scope->record = $command->getRecord();
-				$scope->invoke($handlers, $mutation);
-				foreach ($scope->links as [$owner, $link]) {
-					$id = $owner->getIdentity();
-					$key = $link->getIdentity();
-					if (isset($explicit[$id][$key])) {
-						continue;
-					}
-					foreach ($replacements[$id][$link->relation] ?? [] as $replacement) {
-						if ($link->target->isIn($replacement->targets) === ($link->action === 'link')) {
-							continue 2;
-						}
-					}
-					$change = $observations[$id] ??= ChangeSet::relational($owner, Origin::Inferred);
-					$item = $links[$id][$key] ??= $link->action === 'link'
-						? $change->link($link->relation, $link->target)
-						: $change->unlink($link->relation, $link->target, occurrence: $link->occurrence);
-					$command->observes($change, $item);
+		foreach (self::reports($commands, $attempt, $hooks) as [$command, $link]) {
+			$explicit ??= self::submitted($changes);
+			$id = $link->owner->getIdentity();
+			$key = KeyTuple::encode([$link->relation, $link instanceof RelationLink, $link->target->getIdentity()]);
+			$occurrence = $link instanceof RelationUnlink ? $link->occurrence?->getIdentity() : null;
+			$submitted = $explicit[$id][$key] ?? [];
+			if ($submitted && ($occurrence === null || isset($submitted['']) || isset($submitted[$occurrence]))) {
+				continue;
+			}
+			foreach ($explicit[$id]['replacements'][$link->relation] ?? [] as $replacement) {
+				if ($link->target->isIn($replacement->targets) === ($link instanceof RelationLink)) {
+					continue 2;
 				}
 			}
+			$change = $observations[$id] ??= ChangeSet::relational($link->owner, Origin::Inferred);
+			$item = $links[$id][$key][$occurrence ?? ''] ??= $link instanceof RelationLink
+				? $change->link($link->relation, $link->target)
+				: $change->unlink($link->relation, $link->target, occurrence: $link->occurrence);
+			$command->observes($change, $item);
 		}
 
 		return array_values($observations);
+	}
+
+	private static function submitted(array $changes): array
+	{
+		$explicit = [];
+		foreach ($changes as $change) {
+			foreach ($change->getRelations() as $delta) {
+				$id = $delta->getOwner()->getIdentity();
+				if ($delta instanceof RelationReplace) {
+					$explicit[$id]['replacements'][$delta->relation][] = $delta;
+				} else {
+					$key = KeyTuple::encode([$delta->relation, $delta instanceof RelationLink, $delta->target->getIdentity()]);
+					$occurrence = $delta instanceof RelationUnlink ? $delta->occurrence?->getIdentity() : null;
+					$explicit[$id][$key][$occurrence ?? ''] = true;
+				}
+			}
+		}
+
+		return $explicit;
+	}
+
+	/** @return iterable<array{Command, RelationLink|RelationUnlink}> */
+	private static function reports(array $commands, Attempt $attempt, HookRegistry $hooks): iterable
+	{
+		$handlers = [];
+		foreach ($commands as $command) {
+			foreach ($attempt->plan->getPlannedMutations($command) as $mutation) {
+				$collection = $mutation->getOwner()->collection;
+				$name = $collection->getName();
+				$list = $handlers[$name] ??= $hooks->handlersFor(RelationHook::Planned, $name);
+				if ($list === []) {
+					continue;
+				}
+				$scope = new self($attempt);
+				$scope->relation = $collection->getRelation($mutation->getRelation());
+				$scope->record = $command->getRecord();
+				$scope->invoke($list, $mutation);
+				foreach ($scope->links as $link) {
+					yield [$command, $link];
+				}
+			}
+		}
 	}
 }

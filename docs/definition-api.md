@@ -142,10 +142,12 @@ Authoring-only state on `Definitions` subclasses can also use `set()`, `get()`, 
 Each node exports sparse plain-data arrays (`class`, plus non-empty `values`, `children`, `plugins`, and `fields`/`relations` on `Collection`) with zero PHP references:
 
 - `Definitions::toArray()` / `Definitions::fromArray(array $data)` use envelope `'kind' => 'definitions'`, `'version' => 2`.
-- `Registry::toArray()` / `Registry::fromArray(array $data)` use envelope `'kind' => 'registry'`, `'version' => 3`.
+- `Registry::toArray()` / `Registry::fromArray(array $data)` use envelope `'kind' => 'registry'`, `'version' => 4`. Rebuild version 3 caches from definitions to include the incoming foreign key index.
 - Plain-data validation (`PlainData::sanitize()`) runs at assignment (`set()`, `metadata()`, `extend($class, $value)`) and on export, rejecting closures, objects, resources, and cyclic array references while detaching any PHP references.
 - `Registry::fromArray()` checks column mappings on restore. Standard definitions stay lazy. Custom definitions can be loaded during validation. Each restored object has stable identity within its registry.
 - Unknown top-level keys pass through round-trips untouched.
+
+Use `$registry->getReferencingForeignKeys('authors')` to find the constraints that reference `authors`, including those declared only on another collection. Each `ForeignKeySpec` uses logical field names. Inverse declarations describe one constraint. Setting `foreignKey(false)` on either side suppresses it. Schema generation and ORM readback use the same index, which can be read without loading the related collections.
 
 ## Plugins and UI widgets
 

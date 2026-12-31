@@ -12,9 +12,11 @@ use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\RelationHook;
 use ON\Data\ORM\Hook\RelationObservation;
-use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\RelationNavigator;
 use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
+use ON\Data\ORM\Write\RelationReplace;
+use ON\Data\ORM\Write\RelationUnlink;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
@@ -24,30 +26,48 @@ final class InverseRelations extends Behavior implements WriteBehaviorInterface
 {
 	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
-		$hooks->on(RelationHook::Planned, $this->observe(...));
-	}
-
-	private function observe(RelationMutation $mutation, RelationObservation $scope): void
-	{
-		$edge = self::edge($scope->getRelation());
-		if ($edge === null) {
+		$edges = [];
+		foreach ($collection->getRelations() as $relation) {
+			$edge = self::edge($relation);
+			if ($edge !== null) {
+				$edges[$relation->getName()] = $edge;
+			}
+		}
+		if ($edges === []) {
 			return;
 		}
 
-		$owner = $mutation->owner;
+		// Resolve inverse names once for each relation actually written in this attempt.
+		$matches = [];
+		$hooks->on(RelationHook::Planned, static function (RelationMutationInterface $mutation, RelationObservation $scope) use ($edges, &$matches): void {
+			$name = $mutation->getRelation();
+			if (isset($edges[$name])) {
+				self::observe($mutation, $scope, $edges[$name], $matches);
+			}
+		});
+	}
+
+	private static function observe(
+		RelationMutationInterface $mutation,
+		RelationObservation $scope,
+		RelationSchema $edge,
+		array &$matches,
+	): void {
+		$owner = $scope->getCurrent($mutation->getOwner());
 		$onOwner = $edge->referenceSide === ReferenceSide::SOURCE;
 		$fk = ($onOwner ? $edge->keys : $edge->keys->reverse())->getMap();
 		$parents = $onOwner ? $edge->target : $edge->source;
 		$children = $onOwner ? $edge->source : $edge->target;
-		$onParent = self::matching($parents, $children, ReferenceSide::TARGET, $fk);
+		$relation = $mutation->getRelation();
+		$onParent = $matches[$relation]['parent'] ??= self::matching($parents, $children, ReferenceSide::TARGET, $fk);
 
 		if ($onOwner) {
 			if ($onParent === []) {
 				return;
 			}
-			$target = $mutation->targets[0] ?? null;
+			$target = $mutation instanceof RelationReplace ? null : $scope->getCurrent($mutation->getTargets()[0]);
 			$old = self::previousOwner($owner, $parents, $fk, $target, $scope);
-			if ($mutation->action === 'unlink') {
+			if ($mutation instanceof RelationUnlink) {
 				if ($old !== null && $old->getIdentity() !== $target->getIdentity()) {
 					return;
 				}
@@ -58,10 +78,10 @@ final class InverseRelations extends Behavior implements WriteBehaviorInterface
 			if ($old?->getIdentity() !== $target?->getIdentity()) {
 				foreach ($onParent as $name) {
 					if ($old !== null) {
-						$scope->observe($old, new RelationLink($name, 'unlink', $owner));
+						$scope->observe(new RelationUnlink($old, $name, $owner));
 					}
 					if ($target !== null) {
-						$scope->observe($target, new RelationLink($name, 'link', $owner));
+						$scope->observe(new RelationLink($target, $name, $owner));
 					}
 				}
 			}
@@ -69,16 +89,15 @@ final class InverseRelations extends Behavior implements WriteBehaviorInterface
 			return;
 		}
 
-		$onChild = self::matching($children, $parents, ReferenceSide::SOURCE, $fk);
-		$child = $scope->getRecord();
-		if ($child === null) {
+		$onChild = $matches[$relation]['child'] ??= self::matching($children, $parents, ReferenceSide::SOURCE, $fk);
+		if ($mutation instanceof RelationReplace) {
 			// Collective removals can identify only members already known to the session.
 			$tuple = $owner->getScalarTuple(array_values($fk));
-			if ($mutation->action === 'replace' && $tuple !== null && $onChild !== []) {
+			if ($tuple !== null && $onChild !== []) {
 				foreach ($scope->getRecords()->query(new RecordSlice($children, array_keys($fk), $tuple)) as $member) {
 					if (! $member->isIn($mutation->targets)) {
 						foreach ($onChild as $name) {
-							$scope->observe($member, new RelationLink($name, 'unlink', $owner));
+							$scope->observe(new RelationUnlink($member, $name, $owner));
 						}
 					}
 				}
@@ -87,11 +106,12 @@ final class InverseRelations extends Behavior implements WriteBehaviorInterface
 			return;
 		}
 
+		$child = $scope->getCurrent($mutation->getTargets()[0]);
 		$old = self::previousOwner($child, $parents, $fk, $owner, $scope);
-		if ($mutation->action === 'unlink') {
+		if ($mutation instanceof RelationUnlink) {
 			if ($old === null || $owner->getIdentity() === $old->getIdentity()) {
 				foreach ($onChild as $name) {
-					$scope->observe($child, new RelationLink($name, 'unlink', $owner));
+					$scope->observe(new RelationUnlink($child, $name, $owner));
 				}
 			}
 
@@ -100,11 +120,11 @@ final class InverseRelations extends Behavior implements WriteBehaviorInterface
 
 		if ($owner->getIdentity() !== $old?->getIdentity()) {
 			foreach ($onChild as $name) {
-				$scope->observe($child, new RelationLink($name, 'link', $owner));
+				$scope->observe(new RelationLink($child, $name, $owner));
 			}
 			if ($old !== null) {
 				foreach ($onParent as $name) {
-					$scope->observe($old, new RelationLink($name, 'unlink', $child));
+					$scope->observe(new RelationUnlink($old, $name, $child));
 				}
 			}
 		}

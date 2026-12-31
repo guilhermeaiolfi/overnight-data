@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Result;
 
+use Closure;
 use ON\Data\Record\Record;
 use ON\Data\Record\RelationCoverage;
 
@@ -85,6 +86,29 @@ final readonly class RelationBinding
 	public function getValue(): Record|array|null
 	{
 		return $this->many ? $this->members : ($this->members[0] ?? null);
+	}
+
+	/**
+	 * @internal Rebind retained records to their canonical versions in the store.
+	 * @param Closure(Record): Record $resolve
+	 */
+	public function rebind(Closure $resolve): self
+	{
+		$members = array_map($resolve, $this->members);
+		$context = $this->context;
+		if (isset($context['occurrences'])) {
+			$occurrences = [];
+			foreach ($context['occurrences'] as [$occurrence, $target]) {
+				$current = $resolve($occurrence);
+				$occurrences[$current->getIdentity()] = [$current, $resolve($target)];
+			}
+			$context['occurrences'] = $occurrences;
+		}
+		if ($members === $this->members && $context === $this->context) {
+			return $this;
+		}
+
+		return new self($this->many, $members, $this->coverage, $context, $this->children, $this->steps);
 	}
 
 	public function equals(self $other): bool

@@ -481,7 +481,7 @@ final class WriteIntent
 				$sync->applyScalar($newRelRec, ChangeOperation::Create, $col, $val);
 			}
 			if ($this->record !== null) {
-				$sync->queueRelation($this->record, new RelationLink($segments[0], 'link', $newRelRec, Origin::User));
+				$sync->queueRelation(new RelationLink($this->record, $segments[0], $newRelRec, Origin::User));
 			}
 		}
 	}

@@ -23,13 +23,14 @@ use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Hook\RelationObservation;
 use ON\Data\ORM\Persistence\SessionAccess;
-use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
 use ON\Data\ORM\Write\RelationReplace;
+use ON\Data\ORM\Write\RelationUnlink;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
@@ -42,6 +43,7 @@ use function spl_object_id;
 use function sprintf;
 use Throwable;
 use function usort;
+use WeakMap;
 
 /**
  * Disposable state for a single flush() attempt. Everything here is discarded on rollback
@@ -74,17 +76,27 @@ final class Attempt
 	/** @var array<int, Outcome> In execution order, keyed by command object identity. */
 	private array $outcomes = [];
 
-	/** @var array<int, array{Record, string, Record}> Links removed per command. */
+	/** @var array<int, RelationUnlink> Individual removals indexed for reuse and reconciliation. */
 	private array $unlinkCommands = [];
 
 	/** @var array<array-key, array<string, array<array-key, Command>>> */
 	private array $unlinksByEndpoint = [];
 
-	public function addUnlinkCommand(Command $command, Record $owner, string $name, Record $target): void
+	public function addUnlinkCommand(Command $command, RelationUnlink $unlink): void
 	{
 		$this->addCommand($command);
-		$this->unlinkCommands[spl_object_id($command)] = [$owner, $name, $target];
-		$this->unlinksByEndpoint[$owner->getIdentity()][$name][$target->getIdentity()] = $command;
+		$this->indexUnlink($command, $unlink);
+	}
+
+	private function indexUnlink(Command $command, RelationUnlink $unlink): void
+	{
+		$this->unlinkCommands[spl_object_id($command)] = $unlink;
+		$this->unlinksByEndpoint[$unlink->owner->getIdentity()][$unlink->relation][$unlink->target->getIdentity()] = $command;
+	}
+
+	public function getUnlink(Command $command): ?RelationUnlink
+	{
+		return $this->unlinkCommands[spl_object_id($command)] ?? null;
 	}
 
 	public function unlinkCommandFor(Record $owner, string $name, Record $target): ?Command
@@ -99,10 +111,11 @@ final class Attempt
 	{
 		$removed = [];
 		foreach ($this->outcomes as $outcome) {
-			$link = $this->unlinkCommands[spl_object_id($outcome->command)] ?? null;
+			$link = $this->getUnlink($outcome->command);
 			if ($link !== null && $outcome->applied()) {
-				[$owner, $name, $target] = $link;
-				$removed[$this->getResult($owner)->getIdentity()][$name][$this->getResult($target)->getIdentity()] = true;
+				$owner = $this->getResult($link->owner);
+				$target = $this->getResult($link->target);
+				$removed[$owner->getIdentity()][$link->relation][$target->getIdentity()] = true;
 			}
 		}
 
@@ -118,6 +131,30 @@ final class Attempt
 	private bool $stalled = false;
 	private ?Throwable $stallReason = null;
 	private int $progressVersion = 0;
+
+	/** @var WeakMap<object, array<string, mixed>>|null */
+	private ?WeakMap $metadata = null;
+
+	/** @internal Shared by hooks within this attempt, including scheduled rounds. */
+	public function metadata(object $subject, string $key, mixed $value): void
+	{
+		$this->metadata ??= new WeakMap();
+		$data = $this->metadata[$subject] ?? [];
+		if (array_key_exists($key, $data) && $data[$key] === $value) {
+			return;
+		}
+		$data[$key] = $value;
+		$this->metadata[$subject] = $data;
+		$this->reportProgress();
+	}
+
+	/** @internal */
+	public function getMetadata(object $subject, string $key, mixed $default = null): mixed
+	{
+		$data = $this->metadata[$subject] ?? [];
+
+		return array_key_exists($key, $data) ? $data[$key] : $default;
+	}
 
 	private array $plannedRelations = [];
 
@@ -352,6 +389,13 @@ final class Attempt
 		$previous = $this->plan->add($replacement, $source);
 		if ($previous !== null) {
 			$this->nestedCreations?->transfer($previous, $replacement);
+			if ($previous !== $replacement && ($unlink = $this->getUnlink($previous)) !== null) {
+				unset($this->unlinkCommands[spl_object_id($previous)]);
+				$this->indexUnlink($replacement, $unlink);
+			}
+			if (isset($this->metadata[$previous])) {
+				$this->metadata[$replacement] = ($this->metadata[$replacement] ?? []) + $this->metadata[$previous];
+			}
 		}
 		if ($this->planningPrimary?->source === $source) {
 			$this->planningPrimary = $replacement;
@@ -435,8 +479,10 @@ final class Attempt
 
 		($this->bindCollection)($change->getCollection());
 		foreach ($change->getRelations() as $relation) {
-			$targets = $relation instanceof RelationReplace ? $relation->targets : [$relation->target];
-			foreach ($targets as $target) {
+			if ($relation instanceof RelationUnlink && $relation->occurrence !== null) {
+				($this->bindCollection)($relation->occurrence->collection);
+			}
+			foreach ($relation->getTargets() as $target) {
 				($this->bindCollection)($target->collection);
 			}
 		}
@@ -503,36 +549,19 @@ final class Attempt
 		$recordStore = $this->getStore() ?? new RecordStore();
 
 		$replacements = [];
-		foreach (['unlink', 'link', 'replace'] as $phase) {
+		foreach ([RelationUnlink::class, RelationLink::class, RelationReplace::class] as $type) {
 			foreach ($changeSets as $change) {
-				$owner = $change->getRecord();
-				if ($owner === null) {
-					continue;
-				}
-				$owner = $recordStore->getCurrent($owner);
-				foreach ($change->getRelations() as $delta) {
-					$matches = match ($phase) {
-						'unlink' => $delta instanceof RelationLink && $delta->action === 'unlink',
-						'link' => $delta instanceof RelationLink && $delta->action === 'link',
-						'replace' => $delta instanceof RelationReplace,
-					};
-					if (! $matches) {
+				foreach ($change->getRelations() as $mutation) {
+					if (! $mutation instanceof $type) {
 						continue;
 					}
+					$collection = $mutation->getOwner()->collection;
+					$name = $mutation->getRelation();
+					$rel = $collection->getRelation($name)
+						?? throw new RuntimeException("Unknown relation '{$collection->getName()}.{$name}'.");
 
-					if (! $owner->collection->hasRelation($delta->relation)) {
-						throw new RuntimeException("Unknown relation '{$owner->collection->getName()}.{$delta->relation}'.");
-					}
-					$rel = $owner->collection->getRelation($delta->relation);
-
-					$mutation = match (true) {
-						$delta instanceof RelationReplace => RelationMutation::replace($owner, array_map($recordStore->getCurrent(...), $delta->targets), $delta),
-						$delta->action === 'link' => RelationMutation::link($owner, $recordStore->getCurrent($delta->target), source: $delta),
-						default => RelationMutation::unlink($owner, $delta->target, $delta),
-					};
-
-					if ($delta instanceof RelationReplace && $delta->submissionPhase !== null) {
-						$replacements[] = [$rel, $mutation, $delta->submissionPhase];
+					if ($mutation instanceof RelationReplace && $mutation->submissionPhase !== null) {
+						$replacements[] = [$rel, $mutation, $mutation->submissionPhase];
 					} else {
 						$this->plannedRelations[] = [$rel, $mutation];
 						$this->planRelation($rel, $mutation, $recordStore, $services);
@@ -598,7 +627,7 @@ final class Attempt
 
 	private function planRelation(
 		RelationInterface $relation,
-		RelationMutation $mutation,
+		RelationMutationInterface $mutation,
 		RecordStore $recordStore,
 		?ServiceResolverInterface $services,
 	): void {

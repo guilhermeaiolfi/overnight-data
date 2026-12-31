@@ -20,9 +20,13 @@ use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Behavior\DependentFieldGeneratorInterface;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\CommandHook;
+use ON\Data\ORM\Hook\RelationHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
+use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
+use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Policy\AbstractPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Scope\Scope;
@@ -361,6 +365,27 @@ final class WriteConversionTest extends TestCase
 		} catch (AccessDeniedException) {
 			self::assertSame([['note' => 'hidden']], $database->fetchAll('SELECT note FROM article_tags'));
 		}
+	}
+
+	public function testManyToManyReplacementReportsTheIndividualLinkTargets(): void
+	{
+		[$database, $registry, $gateway] = $this->pivotDatabase();
+		$database->sql("INSERT INTO articles VALUES ('db:a1')");
+		$database->sql("INSERT INTO tags VALUES ('db:t1'), ('db:t2')");
+		$session = new Session($database, $registry, gateway: $gateway);
+		$article = $session->identify($registry->getCollection('articles'), 'a1');
+		$session->relation($article, 'tags')->replace(['t1', 't2']);
+		$operations = [];
+		$session->forCollection('articles')->on(RelationHook::Planned, static function (RelationMutationInterface $mutation) use (&$operations): void {
+			$operations[] = [$mutation::class, array_map(static fn ($target) => $target->getKey()->getValue(), $mutation->getTargets())];
+		});
+
+		self::assertTrue($session->flush());
+		self::assertSame([
+			[RelationReplace::class, ['db:t1', 'db:t2']],
+			[RelationLink::class, ['db:t1']],
+			[RelationLink::class, ['db:t2']],
+		], $operations);
 	}
 
 	public function testManyToManyReplacementKeepsTheExistingPivotWithAConvertedTargetKey(): void

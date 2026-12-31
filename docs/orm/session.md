@@ -126,7 +126,6 @@ Collections can declare a schema-qualified table such as `crm.posts`. With the `
 A session checks that the connection is idle before invoking the first flush hook. The initial plan runs outside the transaction. All command enrichment runs inside the transaction, including the first round. An enrichment failure therefore triggers rollback. A later round scheduled by an `After` hook plans and enriches inside that same transaction and can see earlier writes.
 
 - The entire batch of change sets is frozen before the first planning hook. Add or replace commands during `Plan`. Use `primaryCommandFor()` to inspect the current command. Ordering with `after()` only references commands in the plan or completed in an earlier round.
-- After relation planning, `RelationHook::Planned` can [report related links](#observing-planned-relations) before command ordering. This also runs for scheduled rounds.
 - Declare dependencies during planning. Once ordered, each command runs its enrichers, including the default [field generation behavior](../behaviors.md#field-generation), immediately before execution. They can use earlier command results when setting values, conditions and requested return fields. The executor freezes it after enrichment. Freezing it during planning is rejected.
 - Schedule additional changes through `AfterExecution::schedule()`. The session checks the registry of commands, change sources and relation targets, including scheduled work. A failure in a later round rolls back earlier writes.
 
@@ -138,29 +137,50 @@ A self-reference can use a PHP-generated field from the same update. If the data
 
 ### Observing planned relations
 
-Register `RelationHook::Planned` on the collection that owns the submitted relation. A handler receives a `RelationMutation` and a `RelationObservation` scope once for each command that contributes to that mutation. A replacement can produce both a collective removal and individual writes. `$scope->getRecord()` returns the command target or `null` for a collective command.
+Register `RelationHook::Planned` on the collection that owns the relation. It runs after relation planning and before ordering in each round. The first argument implements `RelationMutationInterface` and exposes `getOwner()`, `getRelation()` (the name), `getTargets()` and `getOrigin()`. The second argument is a `RelationObservation` scope. It provides the relation definition, read-only record index and current records. Use `reference($key)` to reuse a known record or obtain an attempt-local reference without loading a row.
 
-For example, an application can report the company side of an explicit `company` link using the same hook as the [built-in behavior](../behaviors.md#inverse-relation-observations).
+For example, setting a user's profile can produce a `RelationUnlink` for the previous profile and a `RelationLink` for its replacement. A many-to-many replacement can produce a `RelationReplace` for collective removal followed by a `RelationLink` for each target that needs a planned write. A link identifies the related item even if the command writes a pivot row. A `RelationUnlink` can carry an `occurrence` identifying the particular pivot record when an item occurs more than once.
 
 ```php
 use ON\Data\ORM\Hook\RelationHook;
 use ON\Data\ORM\Hook\RelationObservation;
-use ON\Data\ORM\Relation\Planning\RelationMutation;
-use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
+use ON\Data\ORM\Write\RelationUnlink;
 
 $session->forCollection('users')->on(RelationHook::Planned, static function (
-	RelationMutation $mutation,
+	RelationMutationInterface $mutation,
 	RelationObservation $scope,
 ): void {
-	if ($scope->getRelation()->getName() === 'company' && $mutation->action === 'link') {
-		$scope->observe($mutation->targets[0], new RelationLink('users', 'link', $mutation->owner));
+	if ($mutation instanceof RelationUnlink && $mutation->getRelation() === 'profile') {
+		$scope->metadata($mutation, 'audit.reason', 'profile removed');
 	}
 });
 ```
 
-Use `$scope->getRecords()` to inspect the current record index and `$scope->reference($key)` to share an unloaded reference within the attempt. The scope expires when the hook finishes.
+The hook runs once for each local mutation associated with a command. Use `$scope->observe(new RelationUnlink($profile, 'account', $user))` or the corresponding `RelationLink` to notify other planning hooks. The session groups observations by owner, skips duplicate and explicitly submitted links, and sends frozen `Origin::Inferred` change sets to `PlanHook::Plan`. Observations do not issue writes, authorize commands or start another round of relation planning. Check the outcome to find out whether a write applied.
 
-The session skips links already expressed by submitted changes, groups the remaining links by owner and calls `PlanHook::Plan` once per inferred change set. Each contributing command exposes its observations through `getObservedItems()`. Observations describe planned effects. They grant no write permission, trigger no further relation planning and provide no evidence that SQL affected a row.
+### Sharing metadata between hooks
+
+Hooks with a scope can share values during one flush attempt, including scheduled rounds. Use `metadata($subject, $key, $value)` and `getMetadata($subject, $key, $default)` with a change set, relation mutation, command or outcome. Keys are literal strings. Use a package-specific prefix. A stored `null` is distinct from a missing key.
+
+```php
+use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Hook\AfterExecution;
+use ON\Data\ORM\Hook\ExecutionHook;
+
+$session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $scope) use ($audit): void {
+	if ($outcome->applied()) {
+		foreach ($scope->getMutations($outcome->command) as $mutation) {
+			$reason = $scope->getMetadata($mutation, 'audit.reason');
+			if ($reason !== null) {
+				$audit->record($reason);
+			}
+		}
+	}
+});
+```
+
+Metadata follows object identity. A replacement command inherits the previous command's entries, with its own entries taking precedence. Retries start with empty metadata. Scopes expire when the hook and its continuations finish. Shared values can be changed by other hooks, so keep authorization checks and trusted state private. The `After` hook still runs inside the transaction. Use a transactional audit sink or defer external work until commit.
 
 ## Existing links and generated fields
 
@@ -210,6 +230,8 @@ After a confirmed rollback the captured intents are editable again by `RolledBac
 ## Relationship coverage and field conversion
 
 Schema generation consumes the foreign keys described by each relation, independently of the configured persistence planner. A HasMany can describe a physical foreign key even when no ORM can write through that relation. A FirstOfMany is a derived view and contributes no constraint of its own. A custom derived subclass of HasMany that introduces no physical relationship should return an empty list from `getForeignKeySpecs()`. See the [schema tests](../../tests/Database/Schema/RegistrySchemaBuilderTest.php).
+
+Declare the database's update action with `->onUpdate('cascade')`, `->onUpdate('set null')` or `->onUpdate('set default')`. After a keyed or bulk update, the session follows these constraints through unloaded tables and checks tracked dependents in batches before execution hooks or later commands run. It refreshes only previously observed fields. A moved primary key invalidates the old observation and any complete slices that depended on it. Reload the relation to discover the row under its new key. The session cannot infer undeclared constraints. See the [cascade tests](../../tests/ORM/Execution/UpdateCascadeTest.php).
 
 A complete, unrestricted read establishes full membership, including an empty result. Loading individual children or a filtered page only establishes those observations. A successful link confirms that pair. Neither a recovered insert nor a replacement request proves that all children are known.
 
@@ -321,7 +343,7 @@ Use the [relation metadata keys](../definition-extension-guide.md#relation-loade
 
 - `Session::query()` and `Session::loadRelation()` use the same `ON\Data\Query\Relation\Loader\LoaderInterface` and session service resolver. A standalone query without a resolver constructs loaders without arguments. The [session tests](../../tests/ORM/Relation/SessionRelationMetadataTest.php) cover custom factories, explicit loads, copies and related queries.
 - `Session::navigate()` and reconciliation use the same read-only record index. A loader implementing `MatchesByKeyInterface` permits navigation through `RelationPath::navigationPath()` without constructing a service. A single unrestricted link also permits [inverse observations](../behaviors.md#inverse-relation-observations). For a custom rule, implement `ON\Data\Record\RecordNavigatorInterface` on the loader. The session resolves it through the same services and passes a `RecordIndexInterface`. Navigation must use confirmed records only and must issue no SQL. A custom navigator alone grants no inverse inference. Without either guarantee navigation returns unknown coverage.
-- Implement `ON\Data\ORM\Relation\Planning\RelationPlannerInterface::plan($relation, $mutation, $planning)`. The `Planning` scope expires when the planner returns. Use `getRecords()` for read-only navigation, `addCommand()` for a new command, and `assign()` to merge inferred assignments with a primary command. The scope associates these commands with the mutation automatically.
+- Implement `ON\Data\ORM\Relation\Planning\RelationPlannerInterface::plan($relation, $mutation, $planning)`. The `Planning` scope expires when the planner returns. Use `getRecords()` for read-only navigation, `addCommand()` for a new command, and `assign()` to merge inferred assignments with a primary command. The scope associates these commands with the submitted `RelationMutationInterface` automatically. Use `$planning->getCurrent($record)` for the current attempt's version of an endpoint. In a replacement, wrap each individual target write in `$planning->link($target, $callback)`. The callback receives the individual `RelationLink`. Use `unlink()` for individual removals. [Observers](#observing-planned-relations) receive these local operations while authorization and ordering retain the original submission.
 - Use `$planning->upsert($collection, $values)` to reuse a pending or existing row by a complete declared unique key. It returns a command or `null` when no write is needed. Two references to the same pending target and field match before key generation. A missing or null key component alone cannot establish identity.
 
 ## Atomic record operations
@@ -330,11 +352,9 @@ Use the [relation metadata keys](../definition-extension-guide.md#relation-loade
 
 `RecordStore::atomic($operation)` returns the callback result. If the callback throws, the store restores membership, key and secondary indexes, coverage and the previous versions in the store. Versions retained by a caller keep the values they observed, even if the operation rolled back. An inner failure can be caught and retried. A successful inner operation remains subject to outer rollback.
 
-A writable query fetches and maps its objects before the session merges their records, relation membership and attachments. Failure during mapping or tracking leaves the batch unpublished. A successful independent read inside a DTO constructor keeps its own results if the outer mapping fails.
+A writable query fetches and maps its objects before the session merges their records, relation membership and attachments. Each managed read — writable queries, graph adoption, explicit relation loads and manual loads — validates and prepares all observations first, publishes records and key slices atomically through `RecordStore` (`atomic()` for multi-record batches, direct `ingest()` / `identify()` for single rows), and then attaches the validated DTO observations. Failure during mapping, preparation or unique-key validation leaves existing rows, indexes, coverage and attachments untouched. A successful independent read inside a DTO constructor keeps its own results if the outer mapping fails.
 
-Use `Session::read($operation)` to explicitly group managed reads. The callback receives an isolated `RecordStore`. If the operation fails, the session discards all reads in that group. `RecordStore::atomic()` covers only store changes. Direct DTO edits and database writes remain the caller's responsibility. Finish the group before flushing.
-
-The store shares arrays until the first change to each collection's rows or indexes. A single `load()` or flat `adopt()` prepares the row and the attachment directly. Graph reads use an atomic scope. Run `composer bench:store` with PDO SQLite to measure first-write allocations, 10,000 sequential loads and a writable fetch into a populated session.
+`RecordStore::atomic($operation)` covers store-only rollback for direct store callers. Flush execution uses an isolated store transaction until SQL commit. Run `composer bench:store` with PDO SQLite to measure first-write allocations, 10,000 sequential loads/adoptions/fetches and a writable fetch into a populated session.
 
 ## Selection baselines
 

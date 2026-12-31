@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Execution;
 
 use function array_chunk;
+use function array_diff;
 use function array_fill_keys;
 use function array_intersect;
 use function array_intersect_key;
@@ -16,6 +17,7 @@ use function max;
 use function min;
 use ON\Data\Database\StorageValues;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Relation\ForeignKeyAction;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -159,6 +161,76 @@ final readonly class BulkReadback
 		}
 	}
 
+	/**
+	 * The old referenced tuple may be absent from a partial owner or compare
+	 * differently under SQL collation. Check tracked dependents by their own keys.
+	 *
+	 * @param list<string> $updatedFields
+	 */
+	public function refreshCascades(CollectionInterface $collection, array $updatedFields): void
+	{
+		$registry = $collection->getRegistry();
+		$affected = $this->getCascadingFields($collection, $updatedFields);
+		if ($affected === []) {
+			return;
+		}
+		foreach ($this->recordStore->getCollections() as $dependent) {
+			$fields = $affected[$dependent->getName()] ?? [];
+			if ($fields === [] || $dependent->getRegistry() !== $registry) {
+				continue;
+			}
+			$this->invalidateUpdatedIndexes($dependent, $fields);
+			$tracked = [];
+			foreach ($this->recordStore->query($dependent) as $record) {
+				if (! $this->recordStore->isConfirmed($record)) {
+					continue;
+				}
+				foreach ($fields as $field) {
+					if (isset($record->getFields()[$field])) {
+						$tracked[] = $record;
+
+						break;
+					}
+				}
+			}
+			$this->reconfirmTracked($dependent, $tracked, ChangeOperation::Update, $fields);
+		}
+	}
+
+	/**
+	 * @param list<string> $updatedFields
+	 * @return array<string, list<string>>
+	 */
+	private function getCascadingFields(CollectionInterface $collection, array $updatedFields): array
+	{
+		$registry = $collection->getRegistry();
+		$pending = [[$collection->getName(), $updatedFields]];
+		$affected = [];
+		while ($pending !== []) {
+			[$source, $fields] = array_pop($pending);
+			foreach ($registry->getReferencingForeignKeys($source) as $spec) {
+				$changed = array_intersect($spec->referencedFields, $fields);
+				if ($changed === []) {
+					continue;
+				}
+
+				$target = $spec->owningCollection;
+				$changes = match ($spec->onUpdate) {
+					ForeignKeyAction::CASCADE => array_intersect_key($spec->owningFields, $changed),
+					ForeignKeyAction::SET_NULL, ForeignKeyAction::SET_DEFAULT => $spec->owningFields,
+					default => [],
+				};
+				$new = array_diff($changes, $affected[$target] ?? []);
+				if ($new !== []) {
+					$affected[$target] = [...($affected[$target] ?? []), ...$new];
+					$pending[] = [$target, $new];
+				}
+			}
+		}
+
+		return $affected;
+	}
+
 	/** @param list<Record> $matched
 	 * @param list<Record> $unidentifiable
 	 */
@@ -188,7 +260,7 @@ final readonly class BulkReadback
 
 			return;
 		}
-		$this->reconfirmTracked($collection, $tracked);
+		$this->reconfirmTracked($collection, $tracked, ChangeOperation::Delete);
 	}
 
 	/**
@@ -273,24 +345,44 @@ final readonly class BulkReadback
 
 	/**
 	 * @param list<Record> $candidates
+	 * @param list<string> $fields
 	 */
 	private function reconfirmTracked(
 		CollectionInterface $col,
 		array $candidates,
+		ChangeOperation $operation,
+		array $fields = [],
 	): void {
 		if ($candidates === []) {
 			return;
 		}
 
+		// A cascade can move the primary key itself. Verify the old identities
+		// and retire missing ones without guessing the new keys.
 		[$groups, $unidentifiable] = $this->groupTrackedByKey($col, $candidates);
 		foreach ($groups as $group) {
-			$survivingKeys = $this->selectTrackedRows($col, $group['fields'], $group['items']);
+			$extra = array_values(array_diff($fields, $group['fields']));
+			// Our cascades are visible to a plain read. Locking every candidate
+			// would also lock unrelated owners' rows until commit.
+			$rows = $this->selectTrackedRows($col, $group['fields'], $group['items'], fields: $extra);
 			foreach ($group['items'] as $item) {
-				if (! isset($survivingKeys[$item['encoded']])) {
-					$this->recordStore->remove($item['record'], rememberDeletion: true);
+				$record = $item['record'];
+				$row = $rows[$item['encoded']] ?? null;
+				if ($row === null) {
+					$this->recordStore->remove($record, rememberDeletion: $operation === ChangeOperation::Delete);
+
+					continue;
+				}
+				$changes = [];
+				foreach ($extra as $field) {
+					if ($record->has($field) && $record->get($field) !== $row[$field]) {
+						$changes[$field] = $row[$field];
+					}
+				}
+				if ($changes !== []) {
+					$this->attempt->ingest($record, $changes);
 				}
 			}
-			unset($survivingKeys);
 		}
 
 		foreach ($unidentifiable as $rec) {

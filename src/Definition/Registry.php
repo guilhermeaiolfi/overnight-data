@@ -14,6 +14,7 @@ use ON\Data\Definition\Internal\DefinitionEnvelope;
 use ON\Data\Definition\Internal\DefinitionFactory;
 use ON\Data\Definition\Internal\MetadataPath;
 use ON\Data\Definition\Internal\PlainData;
+use ON\Data\Definition\Relation\ForeignKeySpec;
 
 /**
  * Sealed runtime registry of validated schema definitions.
@@ -21,13 +22,14 @@ use ON\Data\Definition\Internal\PlainData;
  * Obtain an instance from {@see Definitions::build()} (cold build) or
  * {@see Registry::fromArray()} (warm restore from canonical exported cache data).
  *
+ * @phpstan-import-type Constraint from ForeignKeySpec
  * @phpstan-consistent-constructor
  */
 class Registry implements CollectionLookupInterface
 {
 	public const string FORMAT_KIND = 'registry';
 
-	public const int FORMAT_VERSION = 3;
+	public const int FORMAT_VERSION = 4;
 
 	/** @var array<string, array<string, mixed>> */
 	private array $rawCollections;
@@ -41,15 +43,20 @@ class Registry implements CollectionLookupInterface
 	/** @var array<string, mixed> */
 	private array $passthrough;
 
+	/** @var array<string, list<ForeignKeySpec>> */
+	private array $referencingForeignKeys = [];
+
 	/**
 	 * @param array<string, array<string, mixed>> $collections
 	 * @param array<string, mixed> $metadata
 	 * @param array<string, mixed> $passthrough
+	 * @param array<string, list<Constraint>> $foreignKeys
 	 */
 	final protected function __construct(
 		array $collections = [],
 		array $metadata = [],
 		array $passthrough = [],
+		private readonly array $foreignKeys = [],
 	) {
 		$this->rawCollections = $collections;
 		$this->collections = $collections === []
@@ -83,7 +90,10 @@ class Registry implements CollectionLookupInterface
 			? PlainData::sanitizeArray($parsed['metadata'], 'registry[metadata]')
 			: [];
 
-		$registry = new static($parsed['collections'], $metadata, $parsed['passthrough']);
+		/** @var array<string, list<Constraint>> $foreignKeys */
+		$foreignKeys = PlainData::sanitizeArray($parsed['passthrough']['foreignKeys'] ?? [], 'registry[foreignKeys]');
+		unset($parsed['passthrough']['foreignKeys']);
+		$registry = new static($parsed['collections'], $metadata, $parsed['passthrough'], $foreignKeys);
 		foreach ($parsed['collections'] as $name => $payload) {
 			$fields = $payload['fields'] ?? [];
 			if (! is_array($fields) || count($fields) < 2) {
@@ -145,6 +155,10 @@ class Registry implements CollectionLookupInterface
 			'collections' => $collections,
 		];
 
+		if ($this->foreignKeys !== []) {
+			$result['foreignKeys'] = $this->foreignKeys;
+		}
+
 		if ($this->metadata !== []) {
 			$result['metadata'] = PlainData::sanitizeArray($this->metadata, 'registry[metadata]');
 		}
@@ -195,6 +209,29 @@ class Registry implements CollectionLookupInterface
 	public function getCollections(): array
 	{
 		return array_filter($this->allCollections(), static fn (CollectionInterface $collection) => ! $collection->isGenerated());
+	}
+
+	/**
+	 * Effective incoming constraints, including generated collections.
+	 * Lookup by name keeps intermediate collections lazy on a cache hit.
+	 *
+	 * @return list<ForeignKeySpec>
+	 */
+	public function getReferencingForeignKeys(string $collection): array
+	{
+		if (! isset($this->foreignKeys[$collection])) {
+			return [];
+		}
+		if (isset($this->referencingForeignKeys[$collection])) {
+			return $this->referencingForeignKeys[$collection];
+		}
+
+		$specs = [];
+		foreach ($this->foreignKeys[$collection] as $constraint) {
+			$specs[] = ForeignKeySpec::resolve($collection, $constraint);
+		}
+
+		return $this->referencingForeignKeys[$collection] = $specs;
 	}
 
 	/**

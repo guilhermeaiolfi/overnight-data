@@ -10,8 +10,8 @@ use LogicException;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
-use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\ORM\Write\RelationMutationInterface;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
 
@@ -35,7 +35,7 @@ trait HookScope
 		(new self($attempt))->invoke($handlers, $item, $fingerprint);
 	}
 
-	private function invoke(array $handlers, ChangeSet|Command|Outcome|RelationMutation|array $item, ?Closure $fingerprint = null): void
+	private function invoke(array $handlers, ChangeSet|Command|Outcome|RelationMutationInterface|array $item, ?Closure $fingerprint = null): void
 	{
 		try {
 			HookDispatcher::dispatch($handlers, [$item, $this], $this->active(), $fingerprint);
@@ -65,6 +65,23 @@ trait HookScope
 	public function resolve(ValueRef $reference): int|float|string|bool|null|ValueRef
 	{
 		return $this->active()->resolve($reference);
+	}
+
+	/** Share a value with later hooks in this flush attempt. */
+	public function metadata(ChangeSet|RelationMutationInterface|Command|Outcome $subject, string $key, mixed $value): void
+	{
+		$this->active()->metadata($subject, $key, $value);
+	}
+
+	public function getMetadata(ChangeSet|RelationMutationInterface|Command|Outcome $subject, string $key, mixed $default = null): mixed
+	{
+		return $this->active()->getMetadata($subject, $key, $default);
+	}
+
+	/** @return list<RelationMutationInterface> Local operations that contributed to the command. */
+	public function getMutations(Command $command): array
+	{
+		return array_values($this->active()->plan->getPlannedMutations($command));
 	}
 
 	public function getNow(): DateTimeImmutable

@@ -18,7 +18,7 @@ use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\Origin;
-use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
@@ -67,7 +67,7 @@ final class Command
 	/** @var list<Command> Commands that must execute before this one (deduplicated by identity). */
 	private array $after = [];
 
-	/** @var array<int, ChangeSet|RelationLink> */
+	/** @var array<int, ChangeSet|RelationMutationInterface> */
 	private array $observes = [];
 
 	/** @var list<string> Logical endpoints of a requested membership. */
@@ -286,7 +286,7 @@ final class Command
 	}
 
 	/** @internal Observations are notifications only and never authorize a mutation. */
-	public function observes(ChangeSet|RelationLink ...$items): void
+	public function observes(ChangeSet|RelationMutationInterface ...$items): void
 	{
 		$this->assertMutable();
 		foreach ($items as $item) {
@@ -294,7 +294,7 @@ final class Command
 		}
 	}
 
-	/** @return list<ChangeSet|RelationLink> */
+	/** @return list<ChangeSet|RelationMutationInterface> */
 	public function getObservedItems(): array
 	{
 		return array_values($this->observes);
