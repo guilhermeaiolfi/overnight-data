@@ -9,12 +9,12 @@ use ON\Data\Database\Exception\QueryExecutionException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Database\StorageValues;
-use ON\Data\Database\WriteReadback;
 use ON\Data\Definition\Field\FieldInterface;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Query\Exception\RecursiveScopeException;
 use ON\Data\Query\SelectQuery;
 use ON\Database\Database;
+use ON\Database\Query\Write\WriteReadback;
 use Throwable;
 
 /** Executes the physical statement and converts its declared result columns. */

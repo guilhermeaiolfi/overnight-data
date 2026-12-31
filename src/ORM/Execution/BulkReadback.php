@@ -15,7 +15,6 @@ use LogicException;
 use function max;
 use function min;
 use ON\Data\Database\StorageValues;
-use ON\Data\Database\WriteReadback;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
@@ -34,6 +33,7 @@ use ON\Database\Query\Condition\ConditionList;
 use ON\Database\Query\Expr;
 use ON\Database\Query\Expression\ColumnExpr;
 use ON\Database\Query\Expression\LiteralExpr;
+use ON\Database\Query\Write\WriteReadback;
 use RuntimeException;
 
 /** @internal Restrict bulk readback to the rows tracked in the transaction store. */

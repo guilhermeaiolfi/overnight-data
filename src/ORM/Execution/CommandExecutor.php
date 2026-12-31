@@ -15,7 +15,6 @@ use function in_array;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Database\StorageValues;
-use ON\Data\Database\WriteReadback;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Key;
@@ -54,6 +53,7 @@ use ON\Database\Query\Expression\ValueExpressionInterface;
 use ON\Database\Query\ExprRewriter;
 use ON\Database\Query\Write\PersistenceCommand;
 use ON\Database\Query\Write\WriteIdentity;
+use ON\Database\Query\Write\WriteReadback;
 use ON\Database\Schema\SchemaNaming;
 use RuntimeException;
 use function sprintf;
@@ -353,7 +353,7 @@ final class CommandExecutor
 			$returning = array_values(array_unique([...$returning, ...$col->getPrimaryKey()]));
 		}
 		$candidates = $record === null ? $this->bulk->getCandidates($col, $dbConditions) : [];
-		$readback = WriteReadback::forBulkUpdate($this->database);
+		$readback = $this->database->dialect()->getWriteReadback();
 		$readbackKey = $returning !== [] || $generated !== [] ? $this->bulk->getStableUpdateKey($col, $updatedFields) : [];
 		$lockAllMatches = $readback === WriteReadback::Locked && $readbackKey !== [];
 		if ($generated !== []) {
