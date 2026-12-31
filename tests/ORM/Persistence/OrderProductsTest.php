@@ -560,19 +560,34 @@ final class OrderProductsTest extends TestCase
 		self::assertCount(2, $db->fetchAll('SELECT slot FROM order_items WHERE order_id=1'));
 	}
 
-	public function testReplacingFromAPageCannotConfirmUnobservedItems(): void
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testReplacingFromAPageCannotConfirmUnobservedItems(bool $observed): void
 	{
 		[$orders, $session, $db] = $this->fixture();
 		$orders->products->select('name')->offset(1)->limit(1);
 		$page = $orders->to(stdClass::class)->writable($session)->fetchOne(1);
 		$owner = $session->representations->getRecord($page);
 		$relation = $owner->collection->getRelation('products');
-		$session->relation($page, 'products')->replace([10]);
-		$page->products = [];
+		if ($observed) {
+			$session->relation($page, 'products')->replace([10]);
+			$page->products = [];
+		} else {
+			$session->ignore($page);
+			$session->relation($owner, 'products')->replace([10]);
+		}
 		self::assertTrue($session->flush());
-		self::assertSame([['slot' => 1]], $db->fetchAll('SELECT slot FROM order_items WHERE order_id=1'));
-		self::assertSame(RelationCoverage::Partial, $session->navigate($relation, $owner)['coverage']);
-		self::assertSame([], $page->products);
+		$nav = $session->navigate($relation, $owner);
+		if ($observed) {
+			self::assertSame([['slot' => 1]], $db->fetchAll('SELECT slot FROM order_items WHERE order_id=1'));
+			self::assertSame(RelationCoverage::Full, $nav['coverage']);
+			self::assertSame([10], array_map(static fn ($record) => $record->get('id'), $nav['members']));
+			self::assertSame(RelationCoverage::Partial, $session->representations->getRepresentation($page)->getRelation('products')->getCoverage());
+			self::assertSame([], $page->products);
+		} else {
+			self::assertSame([['slot' => 1], ['slot' => 2]], $db->fetchAll('SELECT slot FROM order_items WHERE order_id=1 ORDER BY slot'));
+			self::assertSame(RelationCoverage::Partial, $nav['coverage']);
+		}
 	}
 
 	public function testReplacementRestoresARepeatedItemRemovedBeforeSubmission(): void

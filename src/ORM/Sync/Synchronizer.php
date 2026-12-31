@@ -49,6 +49,7 @@ use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Query\Result\RecordRepresentation;
+use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
@@ -797,7 +798,7 @@ final class Synchronizer
 					continue;
 				}
 
-				$this->activeObservations?->recordRelation($ownerDto, $relProp, $props[$relProp]);
+				$this->activeObservations?->recordRelation($ownerDto, $relProp, $props[$relProp], $ownerRecord, $relName);
 
 				$relDef = $ownerCol->hasRelation($relName) ? $ownerCol->getRelation($relName) : null;
 				$isWritable = $relDef === null || RelationMetadataResolver::hasPlanner($relDef);
@@ -836,8 +837,8 @@ final class Synchronizer
 					}
 				}
 
-				$path = $relDef->getRelationPath();
-				$onOwner = count($path->steps) === 1 && $path->fixedStep()?->referenceSide === ReferenceSide::SOURCE;
+				$path = $relDef?->getRelationPath();
+				$onOwner = $path !== null && count($path->steps) === 1 && $path->fixedStep()?->referenceSide === ReferenceSide::SOURCE;
 				if ($meta['coverage'] !== RelationCoverage::Unknown
 					&& (! $meta['singular'] || ! $onOwner || $currentMembers === [])
 				) {
@@ -1000,30 +1001,27 @@ final class Synchronizer
 		?RepresentationSchema $childSchema,
 		RepresentationTracker $representations,
 	): void {
-		$this->activeObservations?->recordRelation($ownerDto, $property, $value);
+		$this->activeObservations?->recordRelation($ownerDto, $property, $value, $ownerRecord, $relation->getName());
 		$replacement = $this->replacements[$ownerRecord->getIdentity()][$relation->getName()] ?? null;
 		if ($replacement !== null) {
 			$this->applyLocalEdits($replacement, $ownerDto, $property, $value, $childSchema, $representations, []);
-			$this->activeObservations?->recordNewRelation(new DiscoveredRelation($ownerDto, $property, $relation->getName(), false, []));
-
-			return;
-		}
-		$members = $this->extractMemberRecords($value, $singular, $relation, $childSchema, true, $representations);
-		if ($members === []) {
-			return;
-		}
-
-		$relationName = $relation->getName();
-		foreach ($members as $member) {
-			$this->queueRelation($ownerRecord, new RelationLink($relationName, 'link', $member, Origin::Inferred));
+			$members = [];
+		} else {
+			$members = $this->extractMemberRecords($value, $singular, $relation, $childSchema, true, $representations);
+			if ($members === []) {
+				return;
+			}
+			foreach ($members as $member) {
+				$this->queueRelation($ownerRecord, new RelationLink($relation->getName(), 'link', $member, Origin::Inferred));
+			}
 		}
 
-		$this->activeObservations?->recordNewRelation(new DiscoveredRelation(
-			$ownerDto,
-			$property,
-			$relationName,
-			$singular,
+		// A newly supplied list only observes these members, never the entire collection.
+		$this->activeObservations?->recordBinding($ownerDto, $property, new RelationBinding(
+			! $singular,
 			array_values($members),
+			RelationCoverage::Partial,
+			['relationName' => $relation->getName(), 'filtered' => ! $singular, 'orderSpec' => null],
 		));
 	}
 

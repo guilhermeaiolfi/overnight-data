@@ -6,7 +6,9 @@ namespace Tests\ON\Data\ORM\Relation;
 
 use InvalidArgumentException;
 use ON\Data\Definition\Definitions;
+use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -37,6 +39,37 @@ final class ReplacementOrderTest extends TestCase
 		self::assertSame($expected, array_column($owner->items, 'id'));
 		$session->flush();
 		self::assertSame($expected, $this->stored($session));
+	}
+
+	public function testVerifiedReplacementSeesALaterBulkMoveAndPreservesLateEdits(): void
+	{
+		[$session, $owner, $items] = $this->fixture();
+		$query = $session->query($session->getRegistry()->getCollection('owners'));
+		$query->select('id');
+		$query->items->select('id', 'label');
+		$other = $query->to(stdClass::class)->writable($session)->fetchOne(1);
+		$before = $session->representations->getRepresentation($owner);
+		$session->relation($owner, 'items')->clear();
+		$bulk = $session->bulk($session->getRegistry()->getCollection('items'));
+		$bulk->where($bulk->field('id')->eq(12))->update(['ownerId' => 1]);
+		$session->on(ReportHook::BeforeReconciliation, static function () use ($owner, $items): void {
+			$owner->items = [$items[13]];
+		});
+
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame($before, $session->representations->getRepresentation($owner));
+		self::assertSame([10, 11], array_column($owner->items, 'id'));
+		self::assertTrue($session->flush());
+		self::assertSame([12], array_column($other->items, 'id'));
+		self::assertSame([$items[13]], $owner->items);
+		self::assertSame(RelationCoverage::Partial, $session->representations->getRepresentation($owner)->getRelation('items')->getCoverage());
+		self::assertSame([12], $this->stored($session));
+		self::assertTrue($session->flush());
+		self::assertSame([12, 13], $this->stored($session));
+		$db = $session->getDatabase();
+		$writes = $db->fetchOne('SELECT total_changes() AS writes');
+		self::assertTrue($session->flush());
+		self::assertSame($writes, $db->fetchOne('SELECT total_changes() AS writes'));
 	}
 
 	public function testLastReplacementObservesItsOwnLocalMembership(): void

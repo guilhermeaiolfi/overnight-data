@@ -64,7 +64,6 @@ use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Record\Record;
-use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ExpressionNode;
@@ -926,7 +925,7 @@ final class SelectQuery implements QuerySourceInterface
 
 	/**
 	 * @internal Read scoped membership without projecting DTOs.
-	 * @return array<int|string, array{members: list<Record>, coverage: RelationCoverage}>
+	 * @return array<int|string, RelationBinding>
 	 */
 	public function fetchMembership(string $name): array
 	{

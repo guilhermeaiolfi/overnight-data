@@ -9,6 +9,7 @@ use function in_array;
 use function ksort;
 use LogicException;
 use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\RelationReplace;
@@ -32,6 +33,20 @@ final class Plan
 	/** @var array<int, array<string, true>> Fields consumed from INSERT results in this round. */
 	private array $referencedFields = [];
 	private int $cursor = 0;
+
+	/** @var array<int, array<int, RelationMutation>> Relation inputs to each command, including coalesced writes. */
+	private array $mutations = [];
+
+	public function bind(Command $command, RelationMutation $mutation): void
+	{
+		$this->mutations[spl_object_id($command)][spl_object_id($mutation)] = $mutation;
+	}
+
+	/** @return array<int, RelationMutation> */
+	public function getMutations(Command $command): array
+	{
+		return $this->mutations[spl_object_id($command)] ?? [];
+	}
 
 	/** Register a command, returning the displaced strategy when replacing a primary write. */
 	public function add(Command $command, ?ChangeSet $replace = null): ?Command
@@ -58,6 +73,12 @@ final class Plan
 		}
 
 		$previous = $old?->getRecord()?->getIdentity();
+		if ($old !== null) {
+			foreach ($this->getMutations($old) as $mutation) {
+				$this->bind($command, $mutation);
+			}
+			unset($this->mutations[spl_object_id($old)]);
+		}
 		if ($previous !== null) {
 			if (($this->producers[$previous] ?? null) === $old) {
 				unset($this->producers[$previous]);
@@ -142,7 +163,7 @@ final class Plan
 			$deps[spl_object_id($cmd)] = $cmdDeps;
 		}
 
-		[$groups, $priorGroups] = self::submissionPrerequisites($commands);
+		[$groups, $priorGroups] = $this->submissionPrerequisites($commands);
 		$completedGroups = [];
 		$ordered = [];
 		$state = []; // 1 = visiting, 2 = visited
@@ -189,7 +210,7 @@ final class Plan
 	 * @param list<Command> $commands
 	 * @return array{list<list<Command>>, array<int, int>}
 	 */
-	private static function submissionPrerequisites(array $commands): array
+	private function submissionPrerequisites(array $commands): array
 	{
 		$collections = [];
 		$collective = [];
@@ -199,7 +220,8 @@ final class Plan
 			if ($phase !== null && $command->source->isCollective()) {
 				$collective[$collection] = true;
 			}
-			foreach ($command->getRealizedItems() as $item) {
+			foreach ($this->getMutations($command) as $mutation) {
+				$item = $mutation->source;
 				if ($item instanceof RelationReplace && $item->submissionPhase !== null) {
 					$collective[$collection] = true;
 					$phase = $item->submissionPhase;

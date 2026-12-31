@@ -37,8 +37,6 @@ use ON\Data\ORM\Hook\HookDispatcher;
 use ON\Data\ORM\Hook\HookPointInterface;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\HooksInterface;
-use ON\Data\ORM\Hook\PlanHook;
-use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Hook\TransactionQueryExecutor;
 use ON\Data\ORM\Planning\Attempt;
@@ -48,7 +46,6 @@ use ON\Data\ORM\Reconciliation\Reconciler;
 use ON\Data\ORM\Reconciliation\ReconciliationReport;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Relation\RelationNavigator;
-use ON\Data\ORM\Relation\RelationReadback;
 use ON\Data\ORM\Representation\RepresentationAttacher;
 use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Support\FieldValues;
@@ -64,12 +61,10 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationHandle;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\WriteIntent;
-use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
-use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
@@ -279,7 +274,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$this->read(function () use ($bindings, $records, $relationBindings): void {
 			$this->ingestRecords($records);
 			foreach ($relationBindings as [$relation, $binding, $owner]) {
-				$this->reconcileRelationBinding($relation, $binding, $owner);
+				RelationNavigator::reconcileBinding($relation, $binding, $this->attacher->recordStore, $owner, $this->bindCollection(...));
 			}
 			$this->attacher->attachQuery($bindings);
 		});
@@ -295,39 +290,6 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			}
 			$collection = $this->bindCollection($record->collection);
 			$store->ingest($collection, $record->getFields(), $record);
-		}
-	}
-
-	private function reconcileRelationBinding(RelationInterface $relation, RelationBinding $binding, ?Record $owner = null): void
-	{
-		$steps = $binding->getSteps();
-		if ($steps === [] && $owner !== null) {
-			$steps = [[
-				'step' => 0,
-				'owner' => $owner,
-				'members' => $binding->getMembers(),
-				'coverage' => $binding->getCoverage(),
-			]];
-		}
-		$store = $this->attacher->recordStore;
-		foreach ($steps as ['step' => $step, 'owner' => $stepOwner, 'members' => $members, 'coverage' => $coverage]) {
-			if ($coverage === RelationCoverage::Unknown) {
-				continue;
-			}
-			$link = RelationNavigator::sliceLink($relation, $step);
-			if ($link === null) {
-				continue;
-			}
-			$tuple = $store->getCurrent($stepOwner)->getScalarTuple($link->keys->getLeftFields());
-			if ($tuple === null) {
-				continue;
-			}
-			$this->bindCollection($link->target);
-			$store->reconcileRead(
-				new RecordSlice($link->target, $link->keys->getRightFields(), $tuple),
-				$coverage,
-				$members,
-			);
 		}
 	}
 
@@ -676,7 +638,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		return $this->read(function (RecordStore $store) use ($relation, $result, $ownerDto, $dtoCoverage, $filtered, $orderSpec): array {
 			$binding = $result['binding'];
 			$this->ingestRecords($result['records']);
-			$this->reconcileRelationBinding($relation, $binding);
+			RelationNavigator::reconcileBinding($relation, $binding, $store, bindCollection: $this->bindCollection(...));
 			$loaded = array_map($store->getCurrent(...), $binding->getMembers());
 
 			if ($ownerDto !== null) {
@@ -912,10 +874,6 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			return $collection === null ? [] : $install($collection, $hooks);
 		});
 
-		$readback = new RelationReadback();
-		$hooks->on(PlanHook::Plan, fn (ChangeSet $change) => $readback->observe($change, $this->representations));
-		$hooks->on(ReportHook::BeforeCommit, fn () => $readback->fetch($this));
-
 		$stage = 'execution';
 		/** @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}> $batch */
 		$batch = [];
@@ -996,11 +954,11 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$forceRollback,
 			$hooks,
 			$this->services,
-			onReconcile: function (PublishedRecordChanges $publication) use ($evidence, $readback): void {
+			observations: $evidence,
+			onReconcile: function (PublishedRecordChanges $publication) use ($evidence): void {
 				$evidence->acceptEquivalent($this->representations);
 				$this->lastReconciliation = $this->reconciler->reconcile(
 					$this->representations,
-					$readback,
 					$publication,
 					$evidence,
 				);

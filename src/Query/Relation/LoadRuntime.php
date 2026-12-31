@@ -28,7 +28,6 @@ use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Record\Record;
-use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
@@ -222,7 +221,7 @@ final class LoadRuntime
 		}
 	}
 
-	/** @return array<int|string, array{members: list<Record>, coverage: RelationCoverage}> */
+	/** @return array<int|string, RelationBinding> */
 	public function fetchMembership(string $name): array
 	{
 		try {
@@ -237,7 +236,12 @@ final class LoadRuntime
 				foreach ($branch->getMembers($owner) as $item) {
 					$members[] = is_array($item) ? $item['target'] : $item;
 				}
-				$result[$owner->getIdentity()] = ['members' => $members, 'coverage' => $level->getCoverage($owner)];
+				$result[$owner->getIdentity()] = new RelationBinding(
+					$branch->returnsMany(),
+					$members,
+					$level->getCoverage($owner),
+					steps: $level->getStepObservations($owner),
+				);
 			}
 
 			return $result;

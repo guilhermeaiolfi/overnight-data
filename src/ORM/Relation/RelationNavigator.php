@@ -4,19 +4,24 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Relation;
 
+use Closure;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Query\Relation\Loader\LoaderResolver;
 use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
+use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordNavigatorInterface;
+use ON\Data\Record\RecordSlice;
+use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Support\ServiceResolverInterface;
 use RuntimeException;
 
-/** Navigates relation membership in a RecordIndexInterface and resolves navigable key-slice links. */
+/** Navigates relation membership in a RecordIndexInterface and reconciles navigable key-slice links. */
 final class RelationNavigator
 {
 	/** @return array{members: list<Record>, coverage: RelationCoverage} */
@@ -42,6 +47,49 @@ final class RelationNavigator
 		return $recordStore->followPath($owner, self::keyNavigationPath($relation));
 	}
 
+	/**
+	 * Reconcile observed per-step relation slices into a RecordStore.
+	 *
+	 * @param ?Closure(CollectionInterface): CollectionInterface $bindCollection
+	 */
+	public static function reconcileBinding(
+		RelationInterface $relation,
+		RelationBinding $binding,
+		RecordStore $store,
+		?Record $owner = null,
+		?Closure $bindCollection = null,
+	): void {
+		$steps = $binding->getSteps();
+		if ($steps === [] && $owner !== null) {
+			$steps = [[
+				'step' => 0,
+				'owner' => $owner,
+				'members' => $binding->getMembers(),
+				'coverage' => $binding->getCoverage(),
+			]];
+		}
+		foreach ($steps as ['step' => $step, 'owner' => $stepOwner, 'members' => $members, 'coverage' => $coverage]) {
+			if ($coverage === RelationCoverage::Unknown) {
+				continue;
+			}
+			$link = self::sliceLink($relation, $step);
+			if ($link === null) {
+				continue;
+			}
+			$left = $link->keys->getLeftFields();
+			$tuple = $store->getCurrent($stepOwner)->getScalarTuple($left) ?? $stepOwner->getScalarTuple($left);
+			if ($tuple === null) {
+				continue;
+			}
+			$bindCollection?->__invoke($link->target);
+			$store->reconcileRead(
+				new RecordSlice($link->target, $link->keys->getRightFields(), $tuple),
+				$coverage,
+				$members,
+			);
+		}
+	}
+
 	/** Structural target-side link for one step when its loader guarantees key-based membership. */
 	public static function sliceLink(RelationInterface $relation, int $step): ?RelationSchema
 	{
@@ -61,7 +109,7 @@ final class RelationNavigator
 	 *
 	 * @return list<RelationSchema>
 	 */
-	private static function keyNavigationPath(RelationInterface $relation): array
+	public static function keyNavigationPath(RelationInterface $relation): array
 	{
 		$path = $relation->getRelationPath();
 		$nav = $path->navigationPath();

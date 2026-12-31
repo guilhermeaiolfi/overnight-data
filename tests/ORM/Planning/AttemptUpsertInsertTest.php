@@ -248,7 +248,7 @@ final class AttemptUpsertInsertTest extends TestCase
 		self::assertSame([$ownerId => ['children' => [$childId => true]]], $attempt->appliedUnlinks());
 	}
 
-	public function testPlannerReplacementCarriesTheRelationIntent(): void
+	public function testPlannerReplacementPreservesTheOwnerAssignment(): void
 	{
 		$definitions = new Definitions();
 		$items = $definitions->collection('items')->primaryKey('id');
@@ -271,10 +271,10 @@ final class AttemptUpsertInsertTest extends TestCase
 			}
 		};
 		Planning::relation($planner, $items->getRelation('parent'), RelationMutation::link($owner, $parent, source: $link), $store, $attempt);
-		self::assertContains($link, $attempt->primaryCommandFor($owner)->getRealizedItems());
+		self::assertSame(['parentId' => 2], $attempt->primaryCommandFor($owner)->values->getAll());
 	}
 
-	public function testManyToManyPlannerAttachesRealizesAndDependenciesToSelectedCommand(): void
+	public function testManyToManyPlannerCoalescesLinksAndOrdersDependencies(): void
 	{
 		$definitions = new Definitions();
 		$people = $definitions->collection('people')->primaryKey('id');
@@ -302,19 +302,18 @@ final class AttemptUpsertInsertTest extends TestCase
 		$tag2 = $store->ingest($tagsCol, ['id' => 2]);
 		$managedPivot = $store->ingest($pivotCol, ['person_code' => 'old', 'tag_id' => 1, 'note' => 'existing']);
 
-		// 1. Existing managed pivot: no-op must not touch an unrelated unfrozen command; payload creates Update with realizes()
+		// 1. Existing managed pivot: no-op must not touch an unrelated unfrozen command; payload creates a separate update
 		$attempt = new Attempt(new DateTimeImmutable(), $store);
 		$unrelatedPivotCmd = Command::fromChangeSet(ChangeSet::update($managedPivot)->set(['note' => 'unrelated']));
 		$attempt->addCommand($unrelatedPivotCmd);
 		Planning::relation($planner, $relation, RelationMutation::link($person, $tag1), $store, $attempt);
 		self::assertCount(1, $attempt->getCommands());
-		self::assertSame([$unrelatedPivotCmd->source], $unrelatedPivotCmd->getRealizedItems());
+		self::assertSame($unrelatedPivotCmd, $attempt->getCommands()[0]);
 
 		Planning::relation($planner, $relation, RelationMutation::link($person, $tag1, ['note' => 'patched']), $store, $attempt);
 		self::assertCount(2, $attempt->getCommands());
 		$pivotUpdate = $attempt->getCommands()[1];
 		self::assertSame(ChangeOperation::Update, $pivotUpdate->kind);
-		self::assertCount(2, $pivotUpdate->getRealizedItems());
 		self::assertSame(['note' => 'patched'], $pivotUpdate->values->getAll());
 
 		// 2. Mutable join key update + duplicate link coalesces into the single pending Create and attaches after($ownerUpdate)
@@ -327,7 +326,6 @@ final class AttemptUpsertInsertTest extends TestCase
 		self::assertSame(ChangeOperation::Create, $pivotCreate->kind);
 		self::assertSame(['note' => 'coalesced'], array_intersect_key($pivotCreate->values->getAll(), ['note' => true]));
 		self::assertSame([$ownerUpdate], $pivotCreate->getDependencies());
-		self::assertCount(3, $pivotCreate->getRealizedItems()); // source ChangeSet + 2 RelationLinks
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]

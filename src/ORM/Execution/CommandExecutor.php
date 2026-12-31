@@ -607,7 +607,7 @@ final class CommandExecutor
 			return $expr;
 		});
 		foreach ($command->getConditions()->getItems() as $item) {
-			if ($command->getRealizedItems() !== [] && $item->hasAnyTag(ConditionTag::CORRELATION, 'relation.guard', 'relation.replace_except')) {
+			if ($item->hasAnyTag(ConditionTag::CORRELATION, 'relation.guard', 'relation.replace_except')) {
 				$condition = $this->encodeRelationCondition($collection, $item->getCondition());
 				$item = new ConditionItem($condition, $item->getTagSet(), $item->getMeta());
 			}

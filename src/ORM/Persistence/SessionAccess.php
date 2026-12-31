@@ -339,15 +339,15 @@ final readonly class SessionAccess
 		array $payloads,
 		array $values,
 	): array {
-		$realized = array_filter($cmd->getRealizedItems(), static fn ($item) => ! $item instanceof ChangeSet);
-		if ($cmd->getEndpoints() !== [] || count($creation->origins) !== count($realized)) {
+		$sources = array_column($attempt->plan->getMutations($cmd), 'source');
+		if ($cmd->getEndpoints() !== [] || count($creation->origins) !== count($sources)) {
 			$this->deny();
 		}
 		$scopes = [];
 		$keys = [];
 		foreach ($creation->origins as $origin) {
 			$link = $origin['link'];
-			if (! in_array($link, $realized, true)) {
+			if (! in_array($link, $sources, true)) {
 				$this->deny();
 			}
 			$parent = $this->nestedParentOperation($origin['owner'], $link, $attempt);
@@ -585,7 +585,8 @@ final readonly class SessionAccess
 		$owner = $command->source->getRecord();
 		$parent = null;
 		$relation = null;
-		foreach ($command->getRealizedItems() as $item) {
+		foreach ($attempt->plan->getMutations($command) as $mutation) {
+			$item = $mutation->source;
 			if ($owner !== null && $item instanceof RelationReplace) {
 				$parent = $this->operation($owner->collection, Action::Update, $this->recordIdentity($owner, $attempt), []);
 				$relation = $item->relation;
