@@ -10,7 +10,7 @@ use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SourceMap;
 
 /** A relative path waiting for its parent's destination. Never a SQL expression. */
-final class DeferredRef
+final class DeferredRef implements SelectionExpressionInterface
 {
 	/** @var array<string, self> */
 	private array $children = [];

@@ -225,10 +225,7 @@ final class SelectTranslator
 
 	private function build(SelectQuery $original, ?int $maxRows, array $outerTables, bool $derived): array
 	{
-		if ($original->getSelections()->hasValueNodes()) {
-			$original = $original->copy();
-			$original->expandStreamableSelections();
-		}
+		$original = $original->forSqlTranslation();
 		$scopeContext = $this->context->scopeContext();
 		$resolver = new ImplicitJoinResolver();
 		$query = $resolver->resolve($original, $scopeContext);
@@ -339,7 +336,7 @@ final class SelectTranslator
 		$usedLogicalNames = [];
 
 		foreach ($query->getSelections()->getAll() as $selectionItem) {
-			$selection = $selectionItem->getExpression();
+			$selection = $selectionItem->getSqlExpression();
 			if ($selection instanceof StarExpression) {
 				$source = $selection->getSource();
 				$table = $this->qualifier($source, $sourceTables);

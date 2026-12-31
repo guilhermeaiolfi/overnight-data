@@ -18,7 +18,7 @@ final readonly class RelationSelection implements SelectionInterface
 	) {
 	}
 
-	public function compile(SelectionContext $context): array
+	public function resolve(SelectionContext $context): array
 	{
 		return [$context->relation($this->relation, $this->children, $this->as)];
 	}

@@ -425,7 +425,7 @@ final class ComposableSelectionTest extends TestCase
 		// Relation inside group rejected
 		$this->assertSchemaInvalid(static fn () => new RepresentationSchema($users, [
 			new ObjectSelection('profile', new class () implements SelectionInterface {
-				public function compile(SelectionContext $context): array
+				public function resolve(SelectionContext $context): array
 				{
 					return [$context->relation('posts', ['id'])];
 				}
@@ -446,7 +446,7 @@ final class ComposableSelectionTest extends TestCase
 					) {
 					}
 
-					public function compile(SelectionContext $context): array
+					public function resolve(SelectionContext $context): array
 					{
 						return [new FieldNode('quantity', $this->items, 'quantity', writable: true, origin: $this->origin)];
 					}
@@ -457,7 +457,7 @@ final class ComposableSelectionTest extends TestCase
 		// Forged implicit field rejected
 		$this->assertSchemaInvalid(static fn () => new RepresentationSchema($users, [
 			new class () implements SelectionInterface {
-				public function compile(SelectionContext $context): array
+				public function resolve(SelectionContext $context): array
 				{
 					return [new FieldNode('id', $context->getCollection(), 'id', writable: false, public: false)];
 				}
@@ -471,7 +471,7 @@ final class ComposableSelectionTest extends TestCase
 				{
 				}
 
-				public function compile(SelectionContext $context): array
+				public function resolve(SelectionContext $context): array
 				{
 					return [new FieldNode('email', $this->foreign, 'email')];
 				}
@@ -481,17 +481,17 @@ final class ComposableSelectionTest extends TestCase
 		// Forged ExpressionNode from SelectionInterface rejected
 		$this->assertSchemaInvalid(static fn () => new RepresentationSchema($users, [
 			new class () implements SelectionInterface {
-				public function compile(SelectionContext $context): array
+				public function resolve(SelectionContext $context): array
 				{
 					return [new ExpressionNode('calc', new stdClass())];
 				}
 			},
 		]));
 
-		// Non-list return from compile() rejected
+		// Non-list return from resolve() rejected
 		$this->assertSchemaInvalid(static fn () => new RepresentationSchema($users, [
 			new class () implements SelectionInterface {
-				public function compile(SelectionContext $context): array
+				public function resolve(SelectionContext $context): array
 				{
 					return ['email' => $context->field('email')];
 				}
@@ -501,7 +501,7 @@ final class ComposableSelectionTest extends TestCase
 		// Forged writable flag on read-only ComputedNode rejected
 		$this->assertSchemaInvalid(static fn () => new RepresentationSchema($users, [
 			new class () implements SelectionInterface {
-				public function compile(SelectionContext $context): array
+				public function resolve(SelectionContext $context): array
 				{
 					return [new ComputedNode(
 						'fullName',
@@ -849,7 +849,7 @@ final readonly class FieldAlias implements SelectionInterface
 	{
 	}
 
-	public function compile(SelectionContext $context): array
+	public function resolve(SelectionContext $context): array
 	{
 		return [$context->field($this->source, as: $this->name)];
 	}
@@ -857,7 +857,7 @@ final readonly class FieldAlias implements SelectionInterface
 
 final readonly class AuditFields implements SelectionInterface
 {
-	public function compile(SelectionContext $context): array
+	public function resolve(SelectionContext $context): array
 	{
 		return [
 			$context->field('createdAt'),
@@ -872,7 +872,7 @@ final readonly class OptionalPhone implements SelectionInterface
 	{
 	}
 
-	public function compile(SelectionContext $context): array
+	public function resolve(SelectionContext $context): array
 	{
 		return $this->include ? [$context->field('phone')] : [];
 	}
@@ -880,7 +880,7 @@ final readonly class OptionalPhone implements SelectionInterface
 
 final readonly class ContactCard implements SelectionInterface
 {
-	public function compile(SelectionContext $context): array
+	public function resolve(SelectionContext $context): array
 	{
 		return [
 			$context->object('profile', [
@@ -893,7 +893,7 @@ final readonly class ContactCard implements SelectionInterface
 
 final readonly class AuthorSummary implements SelectionInterface
 {
-	public function compile(SelectionContext $context): array
+	public function resolve(SelectionContext $context): array
 	{
 		return [
 			$context->relation('author', [

@@ -6,6 +6,7 @@ namespace Tests\ON\Data\Query;
 
 use InvalidArgumentException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
+use ON\Data\Database\Query\SelectTranslator;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
@@ -14,9 +15,11 @@ use ON\Data\Policy\AbstractPolicy;
 use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Query\Exception\RelationSelectionException;
+use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Schema\Computed;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ObjectSelection;
+use ON\Data\Schema\RelationSelection;
 use ON\Data\Schema\SelectionContext;
 use ON\Data\Schema\SelectionInterface;
 use ON\Database\Database;
@@ -85,6 +88,182 @@ final class FluentSelectionTest extends TestCase
 		self::assertTrue($users->posts->hasSelectionTag('summary'));
 	}
 
+	public function testRepeatedAliasesMergeInOneRequestAndAcrossRequestsOnBothLevels(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase();
+		$users = DataRuntime::fromDatabase($db)->query($registry->getCollection('users'));
+
+		foreach ([$users, $users->posts] as $level) {
+			$level->select(
+				$level->selection($level->id->as('key'), $level->id->as('key'))->tag('first', ['a' => 1]),
+				$level->selection('id')->as('key')->tag('second', ['b' => 2]),
+			);
+			$level->select($level->selection('id')->as('key')->tag('third'));
+			$items = $level->getSelections()->getAll();
+			self::assertCount(1, $items);
+			self::assertSame(['first', 'second', 'third'], $items[0]->getTags());
+			self::assertSame(['a' => 1, 'b' => 2], $items[0]->getMeta());
+		}
+
+		$copy = $users->copy()->withoutSelectionTag('first', 'third');
+		$copy->posts->withoutSelectionTag('second');
+		$copy->posts->orderBy($copy->posts->id->asc());
+		self::assertSame(['key' => 1, 'posts' => [['key' => 10], ['key' => 11]]], $copy->fetchOne(1));
+		self::assertTrue($users->hasSelectionTag('first'));
+		self::assertTrue($users->posts->hasSelectionTag('second'));
+	}
+
+	public function testRoutedDottedAliasesMergeWithTheSameChildSelectionInEitherOrder(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase();
+		foreach ([true, false] as $childFirst) {
+			$posts = DataRuntime::fromDatabase($db)->query($registry->getCollection('posts'));
+			$author = $posts->author;
+			$local = $author->selection($author->firstName)->as('meta.name')->tag('child');
+			if ($childFirst) {
+				$author->select($local);
+			}
+			$posts->select($posts->selection($author->firstName)->as('author.meta.name')->tag('parent'));
+			if (! $childFirst) {
+				$author->select($local);
+			}
+
+			$expected = ['author' => ['meta' => ['name' => 'Ada']]];
+			self::assertSame($expected, $posts->fetchOne(10));
+			self::assertSame($expected, $posts->copy()->withoutSelectionTag('parent')->fetchOne(10));
+			$copy = $posts->copy();
+			$copy->author->withoutSelectionTag('child');
+			self::assertSame($expected, $copy->fetchOne(10));
+		}
+	}
+
+	public function testDottedAliasContinuesIntoARelationContributedOnTheChild(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase();
+		$users = DataRuntime::fromDatabase($db)->query($registry->getCollection('users'));
+		$users->select($users->posts->userId->as('posts.writer.code'));
+		$users->posts->select(new RelationSelection('author', ['firstName'], as: 'writer'));
+
+		self::assertSame(['writer' => ['firstName' => 'Ada', 'code' => 1]], $users->fetchOne(1)['posts'][0]);
+	}
+
+	public function testCopiedStarsShareFieldNodesAcrossDifferentProjections(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase();
+		$users = DataRuntime::fromDatabase($db)->query($registry->getCollection('users'));
+		$users->select($users->all(), $users->posts);
+		$copy = $users->copy();
+		$copy->select($copy->firstName->as('label'));
+
+		$extended = $copy->getRepresentationSchema();
+		$original = $users->getRepresentationSchema();
+		self::assertSame($original->getField('firstName'), $extended->getField('firstName'));
+		self::assertSame(
+			$original->getRelation('posts')->getRelatedSchema()->getField('title'),
+			$extended->getRelation('posts')->getRelatedSchema()->getField('title'),
+		);
+		self::assertNull($original->find('label'));
+		self::assertSame('firstName', $extended->getField('label')->getFieldName());
+	}
+
+	public function testStarAndExplicitFieldsKeepOrderAndIndependentTags(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase();
+		$users = DataRuntime::fromDatabase($db)->query($registry->getCollection('users'));
+		$expected = $users->fetchOne(1);
+		$users->select($users->selection($users->all())->tag('all'), $users->selection('email')->tag('contact'));
+
+		self::assertSame($expected, $users->fetchOne(1));
+		self::assertSame($expected, $users->copy()->withoutSelectionTag('contact')->fetchOne(1));
+		self::assertSame(['email' => 'ada@example.com'], $users->copy()->withoutSelectionTag('all')->fetchOne(1));
+		self::assertCount(2, $users->getSelections());
+	}
+
+	public function testStarPermissionsAreEvaluatedOnEachReadAndNeverHideExplicitDenials(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase(withPolicies: true);
+		$actor = (object) ['denyLastName' => true];
+		$runtime = DataRuntime::fromDatabase($db)->forUser($actor);
+		$users = $runtime->query($registry->getCollection('users'));
+		$explicit = $users->copy();
+		$explicit->select($explicit->selection($explicit->all())->tag('api'), 'email');
+		foreach ([$users, $explicit] as $query) {
+			$actor->denyLastName = true;
+			self::assertSame(['id', 'firstName', 'email', 'phone', 'createdAt', 'updatedAt'], array_keys($query->fetchOne(1)));
+			$actor->denyLastName = false;
+			self::assertSame('Lovelace', $query->fetchOne(1)['lastName']);
+		}
+
+		$actor->denyLastName = true;
+		$explicit->select('lastName');
+		$this->expectException(AccessDeniedException::class);
+		$explicit->fetchOne(1);
+	}
+
+	public function testApplicationSelectionCanShareOneOfItsOutputsWithAFluentExpression(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase();
+		$users = DataRuntime::fromDatabase($db)->query($registry->getCollection('users'));
+		$summary = new class () implements SelectionInterface {
+			public function resolve(SelectionContext $context): array
+			{
+				return [$context->field('id', 'key'), $context->field('email', 'contact')];
+			}
+		};
+		$users->select(
+			$users->selection($summary)->tag('summary', ['source' => 'summary']),
+			$users->selection('id')->as('key')->tag('identity', ['source' => 'explicit']),
+		);
+
+		self::assertSame(['key' => 1, 'contact' => 'ada@example.com'], $users->fetchOne(1));
+		self::assertSame(['source' => 'explicit'], $users->getSelections()->getByTag('identity')[0]->getMeta());
+		self::assertSame(['key' => 1], $users->copy()->withoutSelectionTag('summary')->fetchOne(1));
+	}
+
+	public function testAliasConflictsLeaveDefaultsAndPreviousSelectionsIntact(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase();
+		$users = DataRuntime::fromDatabase($db)->query($registry->getCollection('users'));
+
+		foreach ([$users, $users->posts] as $level) {
+			$first = $level->id->as('key');
+			$second = ($level === $users ? $users->email : $users->posts->title)->as('key');
+			$this->assertThrows(InvalidArgumentException::class, static fn () => $level->select($first, $second));
+			self::assertTrue($level->getSelections()->hasDefault());
+
+			$level->select($first);
+			$list = $level->getSelections();
+			$previous = $list->getAll();
+			$this->assertThrows(InvalidArgumentException::class, static fn () => $level->reselect($first, $second));
+			$this->assertThrows(InvalidArgumentException::class, static fn () => $list->replace(new SelectionItem($first), new SelectionItem($second)));
+			$other = clone $list;
+			$other->replace(new SelectionItem($level->id->as('extra')), new SelectionItem($second));
+			$this->assertThrows(InvalidArgumentException::class, static fn () => $list->merge($other));
+
+			self::assertSame($previous, $list->getAll());
+			self::assertSame($level->id, $list->getNamedExpression('key'));
+			self::assertFalse($list->hasNamedExpression('extra'));
+		}
+	}
+
+	public function testDirectSqlTranslationRejectsUnpreparedItemsWithAndWithoutJoinInspection(): void
+	{
+		[$db, $registry] = $this->makeBlogDatabase();
+		$runtime = DataRuntime::fromDatabase($db);
+		$translator = new SelectTranslator($db, $runtime->getGateway());
+		$users = $runtime->query($registry->getCollection('users'))->select(new FluentFullName());
+		$posts = $runtime->query($registry->getCollection('posts'))->select(new FluentAuthorSummary());
+
+		foreach ([$users, $posts] as $query) {
+			$original = $query->getSelections()->getAll();
+			$this->assertThrows(UnsupportedQueryException::class, static fn () => $translator->translate($query));
+			$query->relation($query === $users ? 'posts' : 'author');
+			$this->assertThrows(UnsupportedQueryException::class, static fn () => $translator->translate($query));
+			self::assertSame($original, $query->getSelections()->getAll());
+		}
+		self::assertSame(['fullName' => 'Ada Lovelace'], $users->fetchOne(1));
+	}
+
 	public function testTaggedComputationsUseAuthoredIdentityEvenInsideGroups(): void
 	{
 		[$db, $registry] = $this->makeBlogDatabase();
@@ -143,7 +322,7 @@ final class FluentSelectionTest extends TestCase
 
 		$this->expectException(InvalidSchemaException::class);
 		$users->select(new class () implements SelectionInterface {
-			public function compile(SelectionContext $context): array
+			public function resolve(SelectionContext $context): array
 			{
 				return [(new SelectionContext($context->getCollection()))->field('id')];
 			}
@@ -396,6 +575,7 @@ final class FluentSelectionTest extends TestCase
 
 		// Derived SQL outputs: field-only ObjectSelection expands to SQL labels; ComputedNode & relations rejected
 		$inner = $runtime->query($postsCol)->select(new ObjectSelection('details', 'id', 'title'));
+		$original = $inner->getSelections()->getAll();
 		$outer = $runtime->query($inner->as('sub'));
 		$outer->orderBy($outer->field('details.id')->asc());
 		self::assertSame([
@@ -403,6 +583,7 @@ final class FluentSelectionTest extends TestCase
 			['details' => ['id' => 11, 'title' => 'World']],
 			['details' => ['id' => 12, 'title' => 'Graph']],
 		], $outer->fetchAll());
+		self::assertSame($original, $inner->getSelections()->getAll());
 
 		$withComputed = $runtime->query($registry->getCollection('users'))->select('id', new FluentFullName());
 		$this->assertThrows(UnsupportedQueryException::class, static fn () => $withComputed->as('u'));
@@ -488,7 +669,7 @@ final readonly class FluentFullName extends Computed
 
 final readonly class FluentAuditFields implements SelectionInterface
 {
-	public function compile(SelectionContext $context): array
+	public function resolve(SelectionContext $context): array
 	{
 		return [
 			$context->field('createdAt'),
@@ -503,7 +684,7 @@ final readonly class FluentOptionalPhone implements SelectionInterface
 	{
 	}
 
-	public function compile(SelectionContext $context): array
+	public function resolve(SelectionContext $context): array
 	{
 		return $this->include ? [$context->field('phone')] : [];
 	}
@@ -511,7 +692,7 @@ final readonly class FluentOptionalPhone implements SelectionInterface
 
 final readonly class FluentAuthorSummary implements SelectionInterface
 {
-	public function compile(SelectionContext $context): array
+	public function resolve(SelectionContext $context): array
 	{
 		return [
 			$context->relation('author', [
@@ -524,7 +705,7 @@ final readonly class FluentAuthorSummary implements SelectionInterface
 
 final readonly class FluentAuthorEmail implements SelectionInterface
 {
-	public function compile(SelectionContext $context): array
+	public function resolve(SelectionContext $context): array
 	{
 		return [
 			$context->relation('author', ['email']),

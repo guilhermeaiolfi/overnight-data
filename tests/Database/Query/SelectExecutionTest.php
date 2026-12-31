@@ -132,7 +132,7 @@ final class SelectExecutionTest extends TestCase
 	{
 		$query = $this->runtime()->query($this->registry->getCollection('posts'));
 		$query->select('id', new class () implements SelectionInterface {
-			public function compile(SelectionContext $context): array
+			public function resolve(SelectionContext $context): array
 			{
 				return [$context->field('author.name'), $context->field('author.manager.name')];
 			}
@@ -340,6 +340,12 @@ final class SelectExecutionTest extends TestCase
 		$posts = $this->registry->getCollection('posts');
 		$related = $runtime->query($posts);
 		$related->select($related->author->all())->where($related->id->eq(10));
+		[, $columns] = (new SelectTranslator($this->database, $runtime->getGateway()))->translate($related);
+		self::assertSame(['id', 'name', 'managerId', 'active'], array_column($columns, 'logical'));
+		$derived = $related->as('authors');
+		self::assertSame(['id', 'name', 'managerId', 'active'], $derived->selectionNames());
+		self::assertSame(['id' => 1], $runtime->query($derived)->select($derived->id)->fetchOne());
+		self::assertSame($related->author->all(), $related->getSelections()->getAll()[0]->getExpression());
 		self::assertSame([
 			'id' => 1,
 			'name' => 'ADA',

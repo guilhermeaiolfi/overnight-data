@@ -7,39 +7,15 @@ namespace ON\Data\Query\Expression;
 use InvalidArgumentException;
 use ON\Data\Query\SourceMap;
 
-final class AliasedExpression
+final readonly class AliasedExpression implements SelectionExpressionInterface
 {
 	private string $alias;
-	private AliasKind $kind;
-
-	/** @internal A resolved output path cannot be routed again when a query is reopened. */
-	public static function resolved(ValueExpressionInterface $expression, string $path): self
-	{
-		$item = new self($expression, $path);
-		if ($item->kind === AliasKind::Path) {
-			$item->kind = AliasKind::Group;
-		}
-
-		return $item;
-	}
-
-	/** @internal */
-	public function kind(): AliasKind
-	{
-		return $this->kind;
-	}
-
-	public function isPath(): bool
-	{
-		return $this->kind !== AliasKind::Label;
-	}
 
 	public function __construct(
-		private readonly ValueExpressionInterface $expression,
+		private ValueExpressionInterface $expression,
 		string $alias,
 	) {
 		$this->alias = trim($alias);
-		$this->kind = str_contains($this->alias, '.') ? AliasKind::Path : AliasKind::Label;
 
 		if ($this->alias === '') {
 			throw new InvalidArgumentException('Query expression aliases cannot be empty.');
@@ -65,13 +41,6 @@ final class AliasedExpression
 	{
 		$expression = $this->expression->rebind($sources);
 
-		if ($expression === $this->expression) {
-			return $this;
-		}
-
-		$item = new self($expression, $this->alias);
-		$item->kind = $this->kind;
-
-		return $item;
+		return $expression === $this->expression ? $this : new self($expression, $this->alias);
 	}
 }

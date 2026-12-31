@@ -37,6 +37,7 @@ use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\DeferredRelationNode;
 use ON\Data\Schema\Exception\InvalidSchemaException;
+use ON\Data\Schema\RelationSelection;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -331,6 +332,22 @@ final class MorphToTest extends TestCase
 		self::assertSame($row, DataRuntime::fromDatabase($db)->query($copy->getFetchSchema())->fetchOne(1));
 	}
 
+	public function testTaggedDynamicSelectionSharesTheParentNodeAndResolvesEachDestinationOnRead(): void
+	{
+		[$source, , $db] = $this->fixture(3);
+		$query = DataRuntime::fromDatabase($db)->query($source->getCollection());
+		$query->select('id', $query->selection(new RelationSelection('subject', []))->tag('target'));
+		$node = $query->getSelections()->getByTag('target')[0]->getExpression();
+		self::assertInstanceOf(DeferredRelationNode::class, $node);
+
+		$copy = $query->copy();
+		self::assertSame($node, $copy->getSelections()->getByTag('target')[0]->getExpression());
+		self::assertSame(['id' => 1], $copy->withoutSelectionTag('target')->fetchOne(1));
+		self::assertSame(['id' => 1, 'subject' => ['title' => 'Post 10']], $query->fetchOne(1));
+		self::assertSame(['id' => 3, 'subject' => ['duration' => 60]], $query->fetchOne(3));
+		self::assertSame([], $query->getRelationRefs());
+	}
+
 	public function testDeferredReferenceRequiresItsOwnParent(): void
 	{
 		[$query] = $this->fixture(1);
@@ -351,6 +368,7 @@ final class MorphToTest extends TestCase
 		$br = ['author' => ['company' => ['country' => ['name' => 'BR']]]];
 		$pt = ['author' => ['company' => ['country' => ['name' => 'PT']]]];
 		self::assertSame([$br, $pt, $br, $br], array_column($query->fetchAll(), 'subject'));
+		self::assertSame($subject, $query->getRepresentationSchema()->get('subject'));
 		self::assertSame(['comments', 'posts', 'videos'], $executor->queries);
 		$reopened = DataRuntime::fromDatabase($db)->query($query->getFetchSchema());
 		self::assertSame($pt, $reopened->fetchOne(3)['subject']);

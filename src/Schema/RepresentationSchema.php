@@ -130,7 +130,7 @@ final class RepresentationSchema implements RepresentationNodeInterface
 				throw new InvalidSchemaException("Expected a logical field, relation or selection at '{$key}'.");
 			}
 			$itemContext = $as === null ? $context : new SelectionContext($this->collection, $this->origin, as: $as);
-			foreach ($itemContext->compileSelection($selection) as $node) {
+			foreach ($itemContext->resolveSelection($selection) as $node) {
 				$nodes[] = $node;
 			}
 		}
@@ -145,7 +145,7 @@ final class RepresentationSchema implements RepresentationNodeInterface
 	{
 		$this->assertMutable();
 		$context = new SelectionContext($this->collection, $this->origin, as: $path);
-		$this->insertAll($context->compileSelection($selection));
+		$this->insertAll($context->resolveSelection($selection));
 	}
 
 	public static function forPrimaryKey(CollectionInterface $collection): self

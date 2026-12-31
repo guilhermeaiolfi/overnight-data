@@ -9,10 +9,9 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\ResolvedMember;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
-use ON\Data\Query\Expression\AliasedExpression;
-use ON\Data\Query\Expression\AliasKind;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Relation\RelationRef;
+use ON\Data\Query\Selection\AliasKind;
 use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\AbstractRelationNode;
@@ -57,10 +56,7 @@ final class ProjectionAliases
 		}
 
 		if ($contributions !== [] || $routed !== []) {
-			$selections->clear();
-			foreach ($kept as $item) {
-				$selections->addItem($item);
-			}
+			$selections->replace(...$kept);
 			foreach ($contributions as $item) {
 				self::applyContribution($level, $item);
 			}
@@ -76,10 +72,7 @@ final class ProjectionAliases
 					}
 				}
 				if ($rechecked !== []) {
-					$selections->clear();
-					foreach ($remaining as $item) {
-						$selections->addItem($item);
-					}
+					$selections->replace(...$remaining);
 					array_push($routed, ...$rechecked);
 				}
 			}
@@ -123,16 +116,15 @@ final class ProjectionAliases
 				return;
 			}
 
-			$child->getSelections()->clearDefault();
 			$deferredItems = [];
 			foreach ($paths as $deferredPath) {
 				$resolved = $child->resolvePath($deferredPath);
 				if ($resolved instanceof RelationRef) {
 					throw new RelationLoaderException("Dynamic relation '{$child->getName()}' requires field paths or its default selection.");
 				}
-				$deferredItems[] = $resolved;
+				$deferredItems[] = $item->withExpression($resolved);
 			}
-			$child->getSelections()->addAll($deferredItems, $tags, $meta);
+			$child->getSelections()->apply($deferredItems, clearDefault: true);
 			$child->load();
 
 			return;
@@ -142,12 +134,8 @@ final class ProjectionAliases
 			return;
 		}
 
-		$child->getSelections()->clearDefault();
-		$childSelections = SchemaQueryBuilder::selectionItems($child, $node->getRelatedSchema()->getNodes());
-
-		if ($childSelections !== []) {
-			$child->getSelections()->addAll($childSelections, $tags, $meta);
-		}
+		$childSelections = SchemaQueryBuilder::selectionItems($child, $node->getRelatedSchema()->getNodes(), $tags, $meta);
+		$child->getSelections()->apply($childSelections, clearDefault: true);
 		$child->load();
 	}
 
@@ -159,11 +147,11 @@ final class ProjectionAliases
 
 			return $source instanceof RelationRef && $source->isUnder($level);
 		}
-		if (! $expression instanceof AliasedExpression || $expression->kind() !== AliasKind::Path) {
+		if ($item->getAliasKind() !== AliasKind::Path) {
 			return false;
 		}
 
-		return self::hasRelation($level, explode('.', $expression->getAlias(), 2)[0]);
+		return self::hasRelation($level, explode('.', $item->getSelectionKey(), 2)[0]);
 	}
 
 	private static function hasRelation(SelectQuery|RelationRef $level, string $name): bool
@@ -200,9 +188,8 @@ final class ProjectionAliases
 		} while (str_contains($tail, '.') && self::hasRelation($level, explode('.', $tail, 2)[0]));
 
 		assert($field instanceof FieldRef);
-		$level->getSelections()->clearDefault();
+		$level->getSelections()->apply([$item->withExpression($field->as($tail))], clearDefault: true);
 		$level->load();
-		$level->getSelections()->addItem($item->withExpression($field->as($tail)));
 	}
 
 	private static function relatedKey(RelationRef $child, FieldRef $field): ?FieldRef

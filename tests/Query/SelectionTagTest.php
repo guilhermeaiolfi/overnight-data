@@ -7,6 +7,7 @@ namespace Tests\ON\Data\Query;
 use InvalidArgumentException;
 use ON\Data\Definition\Definitions;
 use function ON\Data\Query\query;
+use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\SelectQuery;
@@ -18,23 +19,62 @@ use Tests\ON\Data\Fixture\TagPrefixCases;
 
 final class SelectionTagTest extends TestCase
 {
+	public function testOnlyDottedAliasesDistinguishResolvedGroupsFromRoutablePaths(): void
+	{
+		$query = $this->makeUsersQuery();
+		$list = new SelectionList();
+		$list->add(
+			new SelectionItem($query->title->as('label'), tags: 'first', resolved: true),
+			new SelectionItem($query->title->as('label'), tags: 'second'),
+		);
+		self::assertSame(['first', 'second'], $list->getAll()[0]->getTags());
+
+		$group = new SelectionItem($query->title->as('details.title'), resolved: true);
+		$list->add($group->withTags('first')->withMeta(['key' => 1]));
+		$list->add($group->withExpression($query->title->as('details.title'))->withTags('second'));
+		self::assertSame(['first', 'second'], $list->getAll()[1]->getTags());
+		$this->expectException(InvalidArgumentException::class);
+		$this->expectExceptionMessage("Query expression alias 'details.title' is already selected.");
+		$list->add(new SelectionItem($query->title->as('details.title')));
+	}
+
+	public function testExpandedStarLosesOnlyItsDefaultMarkerAndCombinesExplicitTags(): void
+	{
+		$query = $this->makeUsersQuery();
+		$copy = $query->copy();
+		$copy->getSelections()->expandStar($copy, ['title']);
+		self::assertSame(['on.user'], $copy->getSelections()->getAll()[0]->getTags());
+		self::assertTrue($query->getSelections()->hasDefault());
+
+		$query->reselect(
+			$query->selection($query->all())->tag([SelectionTag::DEFAULT, 'api']),
+			$query->selection('title')->tag('card'),
+		);
+		$query->getSelections()->expandStar($query, ['title']);
+		self::assertCount(1, $query->getSelections());
+		self::assertSame(['api', 'card'], $query->getSelections()->getAll()[0]->getTags());
+	}
+
 	public function testDefaultSelectionTagPromotesWhenExplicitlySelectedAndMergesOnDeduplication(): void
 	{
 		$query = $this->makeUsersQuery();
 		$list = new SelectionList();
 
-		$defaultStar = $list->setDefault($query->title);
+		$list->setDefault(new SelectionItem($query->title));
+		$defaultStar = $list->getAll()[0];
 		self::assertSame(['on.default'], $defaultStar->getTags());
 		self::assertTrue($list->hasDefault());
 
 		// Promoting default expression removes on.default and applies the incoming tag + metadata.
-		$promoted = $list->add($query->title, tags: 'restapi.request.field', meta: ['source' => 'request']);
+		$list->add(new SelectionItem($query->title, tags: 'restapi.request.field', meta: ['source' => 'request']));
+		$promoted = $list->getAll()[0];
 		self::assertFalse($list->hasDefault());
 		self::assertSame(['restapi.request.field'], $promoted->getTags());
 		self::assertSame(['source' => 'request'], $promoted->getMeta());
 
 		// Adding same expression under another tag deduplicates and merges tags + metadata.
-		$merged = $list->add($query->title, tags: 'on.relation_key', meta: ['internal' => true]);
+		$list->add(new SelectionItem($query->title, tags: 'on.relation_key', meta: ['internal' => true]));
+		$merged = $list->getAll()[0];
 		self::assertCount(1, $list->getAll());
 		self::assertSame(['restapi.request.field', 'on.relation_key'], $merged->getTags());
 		self::assertSame(['source' => 'request', 'internal' => true], $merged->getMeta());
@@ -45,7 +85,7 @@ final class SelectionTagTest extends TestCase
 		self::assertSame(['restapi.request.field'], $list->getAll()[0]->getTags());
 
 		// Removing remaining prefix drops the entry and updates namedExpressions.
-		$list->add(x()->literal(1)->as('extra'), tags: 'restapi.request.extra');
+		$list->add(new SelectionItem(x()->literal(1)->as('extra'), tags: 'restapi.request.extra'));
 		self::assertTrue($list->hasNamedExpression('extra'));
 		$list->removeByPrefix('restapi.request');
 		self::assertCount(0, $list->getAll());

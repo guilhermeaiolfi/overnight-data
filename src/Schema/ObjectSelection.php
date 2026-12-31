@@ -47,7 +47,7 @@ final readonly class ObjectSelection implements SelectionInterface
 		$this->children = $items;
 	}
 
-	public function compile(SelectionContext $context): array
+	public function resolve(SelectionContext $context): array
 	{
 		return [$context->object($this->name, $this->children)];
 	}

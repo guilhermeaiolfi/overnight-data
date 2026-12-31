@@ -18,6 +18,7 @@ use ON\Data\Query\ProjectionMode;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Scope\ScopeContext;
+use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Schema\AbstractRelationNode;
@@ -32,6 +33,7 @@ use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SelectionContext;
 use ON\Data\Schema\SelectionInterface;
 use ON\Data\Schema\ValueNodeInterface;
+use ON\Database\Query\Tag\TagSet;
 use stdClass;
 use UnitEnum;
 
@@ -147,8 +149,7 @@ final class SchemaQueryBuilder
 		}
 
 		if ($selections !== []) {
-			$level->getSelections()->clearDefault();
-			$level->getSelections()->addAll($selections);
+			$level->getSelections()->apply($selections, clearDefault: true);
 			if ($level instanceof RelationRef) {
 				$level->load();
 			}
@@ -172,7 +173,7 @@ final class SchemaQueryBuilder
 	 * Convert one resolved value node into query selection items without rebuilding wrappers.
 	 *
 	 * @internal
-	 * @param list<ValueExpressionInterface|AliasedExpression|ValueNodeInterface|AbstractRelationNode> $selections
+	 * @param list<SelectionItem> $selections
 	 */
 	private static function appendNodeSelections(
 		SelectQuery|RelationRef $level,
@@ -181,20 +182,20 @@ final class SchemaQueryBuilder
 	): void {
 		if ($node instanceof FieldNode) {
 			if ($node->isPublic()) {
-				$selections[] = self::fieldNodeToSelection($level, $node);
+				$selections[] = new SelectionItem(self::fieldNodeToSelection($level, $node), resolved: true);
 			}
 
 			return;
 		}
 
 		if ($node instanceof ComputedNode) {
-			$selections[] = $node;
+			$selections[] = new SelectionItem($node);
 
 			return;
 		}
 
 		if ($node instanceof ExpressionNode) {
-			$selections[] = self::reopenExpression($level, $node);
+			$selections[] = new SelectionItem(self::reopenExpression($level, $node), resolved: true);
 
 			return;
 		}
@@ -205,7 +206,7 @@ final class SchemaQueryBuilder
 
 		// SQL leaves remain editable. Keep groups with only PHP computations intact.
 		if (! ProjectionMode::isSql($node) && ! self::containsExpression($node)) {
-			$selections[] = $node;
+			$selections[] = new SelectionItem($node);
 
 			return;
 		}
@@ -251,16 +252,17 @@ final class SchemaQueryBuilder
 			$expression = $expression->rebind($sources);
 		}
 
-		return AliasedExpression::resolved($expression, $path);
+		return new AliasedExpression($expression, $path);
 	}
 
 	/**
 	 * Bind application requests on their own level. Keep objects intact until
 	 * routing so a later relation alias cannot silently take over a group.
 	 *
-	 * @return list<ValueExpressionInterface|AliasedExpression|ValueNodeInterface|AbstractRelationNode>
+	 * @param array<string, mixed> $meta
+	 * @return list<SelectionItem>
 	 */
-	public static function compileSelection(SelectQuery|RelationRef $level, SelectionInterface $request, ?string $alias): array
+	public static function resolveSelection(SelectQuery|RelationRef $level, SelectionInterface $request, ?string $alias, TagSet $tags, array $meta): array
 	{
 		if ($level instanceof SelectQuery && $level->isDerivedSource()) {
 			throw new InvalidArgumentException('Derived query sources do not support composable selections.');
@@ -272,32 +274,31 @@ final class SchemaQueryBuilder
 
 		$context = new SelectionContext($level->getCollection(), $origin, as: $alias);
 
-		return self::selectionItems($level, $context->compileSelection($request));
+		return self::selectionItems($level, $context->resolveSelection($request), $tags, $meta);
 	}
 
 	/**
 	 * @param array<array-key, RepresentationNodeInterface> $nodes
-	 * @return list<FieldRef|AliasedExpression|ValueNodeInterface|AbstractRelationNode>
+	 * @param array<string, mixed> $meta
+	 * @return list<SelectionItem>
 	 */
-	public static function selectionItems(SelectQuery|RelationRef $level, array $nodes): array
+	public static function selectionItems(SelectQuery|RelationRef $level, array $nodes, TagSet $tags, array $meta): array
 	{
 		$items = [];
 		foreach ($nodes as $node) {
 			if ($node instanceof FieldNode) {
-				// A direct request can still target a relation. Resolved groups arrive as ObjectNodes.
-				$items[] = str_contains($node->getPath(), '.')
-					? self::schemaFieldRef($level, $node)->as($node->getPath())
-					: self::fieldNodeToSelection($level, $node);
-			} elseif ($node instanceof ValueNodeInterface || $node instanceof AbstractRelationNode) {
-				$items[] = $node;
+				$node = self::fieldNodeToSelection($level, $node);
+			} elseif (! $node instanceof ValueNodeInterface && ! $node instanceof AbstractRelationNode) {
+				continue;
 			}
+			$items[] = new SelectionItem($node, $tags, $meta);
 		}
 
 		return $items;
 	}
 
 	/** @internal Convert a bound FieldNode to the matching query-level FieldRef or alias. */
-	public static function fieldNodeToSelection(
+	private static function fieldNodeToSelection(
 		SelectQuery|RelationRef $level,
 		FieldNode $field,
 	): FieldRef|AliasedExpression {
@@ -307,7 +308,7 @@ final class SchemaQueryBuilder
 		// Only a root field has the same local and query-wide name by construction.
 		return $level instanceof SelectQuery && $fieldRef->getSource() === $level && $path === $fieldRef->getName()
 			? $fieldRef
-			: AliasedExpression::resolved($fieldRef, $path);
+			: new AliasedExpression($fieldRef, $path);
 	}
 
 	/** @internal */

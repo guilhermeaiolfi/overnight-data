@@ -41,7 +41,7 @@ abstract readonly class Computed implements SelectionInterface
 		return array_values($this->inputs());
 	}
 
-	final public function compile(SelectionContext $context): array
+	final public function resolve(SelectionContext $context): array
 	{
 		return [$context->computed($this)];
 	}

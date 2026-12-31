@@ -6,17 +6,21 @@ namespace ON\Data\Query\Tag;
 
 use BackedEnum;
 use InvalidArgumentException;
+use ON\Data\Query\Exception\RelationLoaderException;
+use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
-use ON\Data\Query\Expression\StarExpression;
+use ON\Data\Query\Expression\FieldRef;
+use ON\Data\Query\Expression\SelectionExpressionInterface;
+use ON\Data\Query\Expression\SubqueryExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\Relation\RelationRef;
+use ON\Data\Query\Schema\SchemaQueryBuilder;
 use ON\Data\Query\Selection\Selection;
+use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\Selection\SelectionTag;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\SelectionInterface;
-use ON\Data\Schema\ValueNodeInterface;
 use ON\Database\Query\Tag\TagSet;
 
 trait SelectionTaggableTrait
@@ -87,19 +91,19 @@ trait SelectionTaggableTrait
 	 * Expand each wrapper atomically under the current tag scope. A request can
 	 * explicitly replace the default star even when it contributes no items.
 	 *
-	 * @param list<string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|DeferredRef|SelectionInterface|Selection> $expressions
-	 * @return array{list<array{list<ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode>, TagSet, array<string, mixed>}>, list<RelationRef>, bool}
+	 * @param list<string|SelectionExpressionInterface|SelectQuery|RelationRef|SelectionInterface|Selection> $expressions
+	 * @return array{list<SelectionItem>, list<RelationRef>, bool}
 	 */
-	private function selectionBatches(array $expressions): array
+	private function selectionItems(array $expressions): array
 	{
 		[$activeTags, $activeMeta] = $this->resolveActiveSelectionContext();
-		$batches = [];
+		$items = [];
 		$bareRelations = [];
 		$explicit = false;
 		foreach ($expressions as $entry) {
 			$tags = $activeTags;
 			$meta = $activeMeta;
-			$items = [];
+			$alias = $ownTags = null;
 			if ($entry instanceof Selection) {
 				if ($entry->getSource() !== $this) {
 					throw new InvalidArgumentException('Selection wrapper belongs to a different query level.');
@@ -110,18 +114,86 @@ trait SelectionTaggableTrait
 				}
 				$meta = array_merge($meta, $entry->getMeta());
 				$alias = $entry->getAlias();
-				foreach ($entry->getItems() as $child) {
-					$this->expandSelectionItem($child, $alias, $alias === null && $ownTags === null, $items, $bareRelations, $explicit);
-				}
-			} else {
-				$this->expandSelectionItem($entry, null, true, $items, $bareRelations, $explicit);
 			}
-			if ($items !== []) {
-				$batches[] = [$items, $tags, $meta];
+
+			foreach ($entry instanceof Selection ? $entry->getItems() : [$entry] as $expression) {
+				if (is_string($expression)) {
+					$expression = $this->resolveSelectionPath($expression);
+				}
+				if ($expression instanceof RelationRef) {
+					if ($alias !== null || $ownTags !== null) {
+						throw new InvalidArgumentException('Bare relation references cannot be aliased or tagged with selection(); use a RelationSelection or SelectionInterface.');
+					}
+					if ($expression->getQuery() !== $this->getQuery()) {
+						throw RelationSelectionException::foreignQueryRelation($expression, $this->getQuery());
+					}
+					$bareRelations[] = $expression;
+
+					continue;
+				}
+
+				$explicit = true;
+				if ($expression instanceof SelectionInterface) {
+					array_push($items, ...SchemaQueryBuilder::resolveSelection($this, $expression, $alias, $tags, $meta));
+				} else {
+					$items[] = $this->selectionItem($expression, $alias, $tags, $meta);
+				}
 			}
 		}
 
-		return [$batches, $bareRelations, $explicit];
+		return [$items, $bareRelations, $explicit];
+	}
+
+	/**
+	 * Bind a fluent expression to its query level before inserting it.
+	 *
+	 * @param array<string, mixed> $meta
+	 */
+	private function selectionItem(
+		SelectionExpressionInterface|SelectQuery $expression,
+		?string $alias,
+		TagSet $tags,
+		array $meta,
+	): SelectionItem {
+		if ($expression instanceof SelectQuery) {
+			if ($this instanceof RelationRef) {
+				throw new InvalidArgumentException('Subqueries cannot be selected directly on a relation wrapper.');
+			}
+			$expression = new SubqueryExpression($expression);
+		}
+		if ($expression instanceof DeferredRef) {
+			if ($expression->getSource() !== $this) {
+				throw RelationSelectionException::invalidRelationFieldReference($this->getPath(), $expression->getSelectionKey());
+			}
+			if ($alias !== null) {
+				throw new RelationLoaderException("Dynamic relation '{$expression->getSource()->getName()}' does not support aliased field paths.");
+			}
+
+			return new SelectionItem($expression, $tags, $meta);
+		}
+
+		if ($alias !== null) {
+			if ($expression instanceof AliasedExpression) {
+				throw new InvalidArgumentException('Selection is already aliased.');
+			}
+			if (! $expression instanceof ValueExpressionInterface) {
+				throw new InvalidArgumentException('Only scalar expressions can be aliased.');
+			}
+			$expression = $expression->as($alias);
+		} elseif ($this instanceof RelationRef && $expression instanceof FieldRef && $expression->getSource() === $this) {
+			// A relation's own fields have local output names.
+			$expression = $expression->as($expression->getName());
+		}
+
+		$item = new SelectionItem($expression, $tags, $meta);
+		if ($this instanceof RelationRef && ($field = $item->getFieldRef()) !== null) {
+			$source = $field->getSource();
+			if ($source !== $this && ! ($source instanceof RelationRef && $source->isUnder($this))) {
+				throw RelationSelectionException::invalidRelationFieldReference($this->getPath(), implode('.', $field->getPath()));
+			}
+		}
+
+		return $item;
 	}
 
 	/**

@@ -20,16 +20,16 @@ use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
-use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
+use ON\Data\Query\Expression\SelectionExpressionInterface;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\SqlLoaderInterface;
-use ON\Data\Query\Schema\SchemaQueryBuilder;
 use ON\Data\Query\Selection\Selection;
+use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Sort\Sort;
@@ -37,9 +37,7 @@ use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Record\RelationCoverage;
-use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\SelectionInterface;
-use ON\Data\Schema\ValueNodeInterface;
 use ON\Database\Query\Tag\TagSet;
 
 final class RelationRef implements QuerySourceInterface
@@ -57,6 +55,8 @@ final class RelationRef implements QuerySourceInterface
 	private ?LoaderInterface $loader = null;
 
 	private ?QuerySourceInterface $joinedSource = null;
+
+	private ?StarExpression $star = null;
 
 	/** @var list<array{RelationInterface, QuerySourceInterface}> */
 	private array $joinedSteps = [];
@@ -111,7 +111,7 @@ final class RelationRef implements QuerySourceInterface
 			}
 		}
 		$this->selections = new SelectionList();
-		$this->selections->setDefault($this->all());
+		$this->selections->setDefault(new SelectionItem($this->all()));
 		$this->conditions = new ConditionList();
 	}
 
@@ -420,13 +420,13 @@ final class RelationRef implements QuerySourceInterface
 
 	public function star(): StarExpression
 	{
-		return new StarExpression($this);
+		return $this->star ??= new StarExpression($this);
 	}
 
 	/**
 	 * Wrap one or more selection items to attach an alias (`->as()`), tags (`->tag()`), or metadata (`->meta()`).
 	 */
-	public function selection(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface ...$items): Selection
+	public function selection(string|SelectionExpressionInterface|self|SelectionInterface ...$items): Selection
 	{
 		if ($items === []) {
 			throw RelationSelectionException::emptyRelationSelection($this->getPath());
@@ -442,7 +442,7 @@ final class RelationRef implements QuerySourceInterface
 	 * Append selections to this relation level, clearing its default star on
 	 * the first explicit non-bare-relation request — matching {@see SelectQuery::select()}.
 	 */
-	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface|Selection ...$expressions): self
+	public function select(string|SelectionExpressionInterface|self|SelectionInterface|Selection ...$expressions): self
 	{
 		return $this->applySelectionRequest($expressions, replace: false);
 	}
@@ -451,13 +451,13 @@ final class RelationRef implements QuerySourceInterface
 	 * Replace this relation level's authored selections while preserving its
 	 * filters, ordering, pagination, load strategy, and child relation constraints.
 	 */
-	public function reselect(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface|Selection ...$expressions): self
+	public function reselect(string|SelectionExpressionInterface|self|SelectionInterface|Selection ...$expressions): self
 	{
 		return $this->applySelectionRequest($expressions, replace: true);
 	}
 
 	/**
-	 * @param array<array-key, string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface|Selection> $expressions
+	 * @param array<array-key, string|SelectionExpressionInterface|self|SelectionInterface|Selection> $expressions
 	 */
 	private function applySelectionRequest(array $expressions, bool $replace): self
 	{
@@ -470,9 +470,9 @@ final class RelationRef implements QuerySourceInterface
 			throw new InvalidArgumentException('Named selection overrides are not supported; use $relation->selection(...)->as(...).');
 		}
 
-		[$batches, $bareRelations, $hasExplicitRequest] = $this->selectionBatches($expressions);
-		$this->selections->applyBatches(
-			$batches,
+		[$items, $bareRelations, $hasExplicitRequest] = $this->selectionItems($expressions);
+		$this->selections->apply(
+			$items,
 			replace: $replace,
 			clearDefault: $hasExplicitRequest,
 		);
@@ -488,92 +488,17 @@ final class RelationRef implements QuerySourceInterface
 		return $this;
 	}
 
-	/**
-	 * @param list<ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode> $items
-	 * @param list<self> $bareRelations
-	 */
-	private function expandSelectionItem(
-		string|ValueExpressionInterface|AliasedExpression|StarExpression|self|SelectQuery|DeferredRef|SelectionInterface $expression,
-		?string $alias,
-		bool $allowBareRelation,
-		array &$items,
-		array &$bareRelations,
-		bool &$hasExplicitRequest,
-	): void {
-		if ($expression instanceof SelectQuery) {
-			throw new InvalidArgumentException('Subqueries cannot be selected directly on a relation wrapper.');
-		}
-		if (is_string($expression)) {
-			if (trim($expression) === '' || in_array('', explode('.', $expression), true)) {
-				throw RelationSelectionException::invalidRelationFieldName($this->getPath(), $expression);
-			}
-			$name = $expression;
-
-			try {
-				$expression = $this->resolvePath($name);
-			} catch (UnknownQueryMemberException) {
-				throw RelationSelectionException::unknownRelationField($this->getPath(), $name);
-			}
+	private function resolveSelectionPath(string $path): ValueExpressionInterface|self|DeferredRef
+	{
+		if (trim($path) === '' || in_array('', explode('.', $path), true)) {
+			throw RelationSelectionException::invalidRelationFieldName($this->getPath(), $path);
 		}
 
-		if ($expression instanceof self) {
-			if (! $allowBareRelation) {
-				throw new InvalidArgumentException('Bare relation references cannot be aliased or tagged with selection(); use a RelationSelection or SelectionInterface.');
-			}
-			if ($expression->getQuery() !== $this->query) {
-				throw RelationSelectionException::foreignQueryRelation($expression, $this->query);
-			}
-			$bareRelations[] = $expression;
-
-			return;
+		try {
+			return $this->resolvePath($path);
+		} catch (UnknownQueryMemberException) {
+			throw RelationSelectionException::unknownRelationField($this->getPath(), $path);
 		}
-
-		$hasExplicitRequest = true;
-
-		if ($expression instanceof SelectionInterface) {
-			array_push($items, ...SchemaQueryBuilder::compileSelection($this, $expression, $alias));
-
-			return;
-		}
-
-		if ($expression instanceof DeferredRef) {
-			if ($expression->getSource() !== $this) {
-				throw RelationSelectionException::invalidRelationFieldReference($this->getPath(), $expression->getSelectionKey());
-			}
-			if ($alias !== null) {
-				throw new RelationLoaderException("Dynamic relation '{$this->getName()}' does not support aliased field paths.");
-			}
-			$items[] = $expression;
-
-			return;
-		}
-
-		$fieldRef = match (true) {
-			$expression instanceof FieldRef => $expression,
-			$expression instanceof AliasedExpression && $expression->getExpression() instanceof FieldRef => $expression->getExpression(),
-			default => null,
-		};
-		if ($fieldRef !== null) {
-			$source = $fieldRef->getSource();
-			if ($source !== $this && ! ($source instanceof self && $source->isUnder($this))) {
-				throw RelationSelectionException::invalidRelationFieldReference(
-					$this->getPath(),
-					implode('.', $fieldRef->getPath()),
-				);
-			}
-		}
-
-		if ($alias !== null) {
-			if ($expression instanceof AliasedExpression) {
-				throw new InvalidArgumentException('Selection is already aliased.');
-			}
-			if ($expression instanceof StarExpression) {
-				throw new InvalidArgumentException('Star selections cannot be aliased.');
-			}
-			$expression = $expression->as($alias);
-		}
-
-		$items[] = $this->normalizeSelectExpression($expression);
 	}
 
 	public function load(): self
@@ -713,7 +638,7 @@ final class RelationRef implements QuerySourceInterface
 		$this->strategy = null;
 		$this->limit = null;
 		$this->offset = null;
-		$this->selections->setDefault($this->all());
+		$this->selections->setDefault(new SelectionItem($this->all()));
 
 		foreach ($this->relationRefs as $relation) {
 			$relation->clearSelection();
@@ -731,22 +656,6 @@ final class RelationRef implements QuerySourceInterface
 		if (! $this->visible) {
 			throw RelationSelectionException::hiddenLoadedRelation($this->getPath());
 		}
-	}
-
-	/**
-	 * Bare own-level FieldRefs get an identity alias so their selection key
-	 * is the plain field name (matching root, whose empty path already makes
-	 * bare FieldRef selection keys plain); every other expression (aliases,
-	 * star, descendant FieldRefs) is used as-is.
-	 */
-	private function normalizeSelectExpression(
-		ValueExpressionInterface|AliasedExpression|StarExpression $expression,
-	): ValueExpressionInterface|AliasedExpression|StarExpression {
-		if ($expression instanceof FieldRef && $expression->getSource() === $this) {
-			return $expression->as($expression->getName());
-		}
-
-		return $expression;
 	}
 
 	public function getLoader(): LoaderInterface

@@ -19,6 +19,7 @@ use ON\Data\Mapper\Metadata\PhpDocListItemTypeExtractor;
 use ON\Data\Query\Exception\ObjectExportException;
 use function ON\Data\Query\query;
 use ON\Data\Query\Schema\ClassRepresentationSchemaCompiler;
+use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ValueNodeInterface;
@@ -398,7 +399,7 @@ final class DtoDrivenQueryProjectionTest extends TestCase
 	public function testDirectSelectionsAlongsideTheDefaultPreventDtoInference(): void
 	{
 		$query = query($this->makeRegistry()->getCollection('users'));
-		$query->getSelections()->add($query->name->as('display'));
+		$query->getSelections()->add(new SelectionItem($query->name->as('display')));
 		$query->to(DtoUserSummary::class);
 		self::assertTrue($query->getRepresentationSchema()->hasField('display'));
 		self::assertTrue($query->getRepresentationSchema()->hasField('email'));

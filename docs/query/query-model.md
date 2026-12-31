@@ -62,6 +62,14 @@ $u->select(
 );
 ```
 
+Reusing the same expression instance with the same alias and destination produces one item. Its tags combine, and later metadata wins for shared keys. This works within one request and across calls. Using that alias for a different expression or destination rejects the whole edit and preserves the previous selection.
+
+For direct list edits, pass immutable `SelectionItem` instances to `getSelections()->add(...$items)` or `replace(...$items)`. The fluent methods above handle field names, expressions, and application selections directly.
+
+The editable `SelectionList` owns the order, tags, and metadata at each query level. `select()` and `reselect()` call `SelectionInterface::resolve()` once per request. Each output becomes an independent item. Copies share bound, source-independent nodes and rebind query expressions through `SelectionExpressionInterface::rebind()`. Application selections only implement `resolve()`.
+
+A star stays one item while you edit the list. Its candidate fields come from the built collection's visible fields. When a schema needs those fields, the star binds them once per definition and shares the nodes with query copies. Every authorized read filters those candidates for the current user. Selecting `email` explicitly alongside `*` still requires permission for `email`. When both contribute the same field, it appears once at its first position.
+
 Custom selections return an ordered list of nodes from the supplied `SelectionContext` factories. Build fresh bindings in each context. To share one computed output across tags, reuse the same computation instance. Independent instances targeting the same path conflict if both survive tag removal, including inside a group.
 
 A bare `$u->posts` is equivalent to `$u->posts->load()` (all visible related fields) and retains the default root field selection. Passing an explicit solo relation `SelectionInterface` (such as `$posts->select(new AuthorSummary())`) clears default root fields and selects only that relation. An explicit selection producing zero outputs (or removing the last tagged selection) preserves matching rows as empty shapes (`[]`) without widening to `*`.

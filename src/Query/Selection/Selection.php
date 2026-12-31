@@ -6,10 +6,7 @@ namespace ON\Data\Query\Selection;
 
 use BackedEnum;
 use InvalidArgumentException;
-use ON\Data\Query\Expression\AliasedExpression;
-use ON\Data\Query\Expression\DeferredRef;
-use ON\Data\Query\Expression\StarExpression;
-use ON\Data\Query\Expression\ValueExpressionInterface;
+use ON\Data\Query\Expression\SelectionExpressionInterface;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\Tag\QueryTags;
@@ -23,7 +20,7 @@ use ON\Database\Query\Tag\TagSet;
 final readonly class Selection
 {
 	/**
-	 * @param non-empty-list<string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|DeferredRef|SelectionInterface> $items
+	 * @param non-empty-list<string|SelectionExpressionInterface|SelectQuery|RelationRef|SelectionInterface> $items
 	 * @param array<string, mixed> $meta
 	 */
 	public function __construct(
@@ -85,7 +82,7 @@ final readonly class Selection
 	}
 
 	/**
-	 * @return non-empty-list<string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|DeferredRef|SelectionInterface>
+	 * @return non-empty-list<string|SelectionExpressionInterface|SelectQuery|RelationRef|SelectionInterface>
 	 */
 	public function getItems(): array
 	{

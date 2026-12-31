@@ -36,10 +36,10 @@ use ON\Data\Query\Exception\RelationQueryException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryExpressionException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
-use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\RecordLiteral;
+use ON\Data\Query\Expression\SelectionExpressionInterface;
 use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\SubqueryExpression;
@@ -59,12 +59,12 @@ use ON\Data\Query\Schema\QueryRepresentationSchemaCompiler;
 use ON\Data\Query\Schema\SchemaQueryBuilder;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Selection\Selection;
+use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\Selection\SelectionList;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\Tag\ConditionTaggableTrait;
 use ON\Data\Query\Tag\SelectionTaggableTrait;
 use ON\Data\Record\Record;
-use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ExpressionNode;
 use ON\Data\Schema\FieldNode;
@@ -72,13 +72,11 @@ use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SelectionInterface;
-use ON\Data\Schema\ValueNodeInterface;
 use ON\Data\Support\SimpleContainer;
 use ON\Database\Query\Tag\TagSet;
 use Psr\Container\ContainerInterface;
 use RuntimeException;
 use stdClass;
-use Throwable;
 use UnitEnum;
 use WeakMap;
 
@@ -148,7 +146,7 @@ final class SelectQuery implements QuerySourceInterface
 
 		$this->container = $container ?? $execution?->container ?? new SimpleContainer();
 		$this->selections = new SelectionList();
-		$this->selections->setDefault($this->all());
+		$this->selections->setDefault(new SelectionItem($this->all()));
 		$this->conditions = new ConditionList();
 		$this->scopeContext = $scopeContext
 			?? ($source instanceof DerivedSelectQuery ? $source->getInnerQuery()->getScopeContext() : ScopeContext::empty());
@@ -510,7 +508,7 @@ final class SelectQuery implements QuerySourceInterface
 	/**
 	 * Wrap one or more selection items to attach an alias (`->as()`), tags (`->tag()`), or metadata (`->meta()`).
 	 */
-	public function selection(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|SelectionInterface ...$items): Selection
+	public function selection(string|SelectionExpressionInterface|SelectQuery|RelationRef|SelectionInterface ...$items): Selection
 	{
 		if ($items === []) {
 			throw new InvalidArgumentException('SelectQuery::selection() requires at least one item.');
@@ -522,7 +520,7 @@ final class SelectQuery implements QuerySourceInterface
 		return new Selection($this, $items);
 	}
 
-	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|SelectionInterface|Selection ...$expressions): self
+	public function select(string|SelectionExpressionInterface|SelectQuery|RelationRef|SelectionInterface|Selection ...$expressions): self
 	{
 		if ($expressions === []) {
 			throw new InvalidArgumentException('SelectQuery::select() requires at least one expression.');
@@ -534,7 +532,7 @@ final class SelectQuery implements QuerySourceInterface
 	/**
 	 * Replace this query's authored selections while preserving filters, joins, ordering, pagination, and relation constraints.
 	 */
-	public function reselect(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|SelectionInterface|Selection ...$expressions): self
+	public function reselect(string|SelectionExpressionInterface|SelectQuery|RelationRef|SelectionInterface|Selection ...$expressions): self
 	{
 		if ($expressions === []) {
 			throw new InvalidArgumentException('SelectQuery::reselect() requires at least one expression.');
@@ -544,7 +542,7 @@ final class SelectQuery implements QuerySourceInterface
 	}
 
 	/**
-	 * @param array<array-key, string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|SelectionInterface|Selection> $expressions
+	 * @param array<array-key, string|SelectionExpressionInterface|SelectQuery|RelationRef|SelectionInterface|Selection> $expressions
 	 */
 	private function applySelectionRequest(array $expressions, bool $replace): self
 	{
@@ -552,24 +550,13 @@ final class SelectQuery implements QuerySourceInterface
 			throw new InvalidArgumentException('Named selection overrides are not supported; use $query->selection(...)->as(...).');
 		}
 
-		[$batches, $bareRelations, $hasExplicitRequest] = $this->selectionBatches($expressions);
-		$previous = $this->selections->getAll();
-		$this->selections->applyBatches(
-			$batches,
+		[$items, $bareRelations, $hasExplicitRequest] = $this->selectionItems($expressions);
+		$this->selections->apply(
+			$items,
 			replace: $replace,
 			clearDefault: $hasExplicitRequest,
+			validate: $this->relationRefs === [] ? null : $this->assertNoRelationSelectionCollisions(...),
 		);
-
-		try {
-			$this->assertNoRelationSelectionCollisions();
-		} catch (Throwable $error) {
-			$this->selections->clear();
-			foreach ($previous as $item) {
-				$this->selections->addItem($item);
-			}
-
-			throw $error;
-		}
 
 		foreach ($bareRelations as $relation) {
 			if (! $relation->isSelected()) {
@@ -580,59 +567,9 @@ final class SelectQuery implements QuerySourceInterface
 		return $this;
 	}
 
-	/**
-	 * @param list<ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode> $items
-	 * @param list<RelationRef> $bareRelations
-	 */
-	private function expandSelectionItem(
-		string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|DeferredRef|SelectionInterface $expression,
-		?string $alias,
-		bool $allowBareRelation,
-		array &$items,
-		array &$bareRelations,
-		bool &$hasExplicitRequest,
-	): void {
-		if (is_string($expression)) {
-			$expression = $this->source instanceof DerivedSelectQuery ? $this->field($expression) : $this->resolvePath($expression);
-		}
-		if ($expression instanceof DeferredRef) {
-			throw RelationSelectionException::invalidRelationFieldReference([], $expression->getSelectionKey());
-		}
-		if ($expression instanceof RelationRef) {
-			if (! $allowBareRelation) {
-				throw new InvalidArgumentException('Bare relation references cannot be aliased or tagged with selection(); use a RelationSelection or SelectionInterface.');
-			}
-			if ($expression->getQuery() !== $this) {
-				throw RelationSelectionException::foreignQueryRelation($expression, $this);
-			}
-			$bareRelations[] = $expression;
-
-			return;
-		}
-
-		$hasExplicitRequest = true;
-
-		if ($expression instanceof SelectionInterface) {
-			array_push($items, ...SchemaQueryBuilder::compileSelection($this, $expression, $alias));
-
-			return;
-		}
-
-		if ($expression instanceof SelectQuery) {
-			$expression = new SubqueryExpression($expression);
-		}
-
-		if ($alias !== null) {
-			if ($expression instanceof AliasedExpression) {
-				throw new InvalidArgumentException('Selection is already aliased.');
-			}
-			if ($expression instanceof StarExpression) {
-				throw new InvalidArgumentException('Star selections cannot be aliased.');
-			}
-			$expression = $expression->as($alias);
-		}
-
-		$items[] = $expression;
+	private function resolveSelectionPath(string $path): ValueExpressionInterface|RelationRef|DeferredRef
+	{
+		return $this->source instanceof DerivedSelectQuery ? $this->field($path) : $this->resolvePath($path);
 	}
 
 	public function where(ConditionInterface ...$conditions): self
@@ -812,7 +749,7 @@ final class SelectQuery implements QuerySourceInterface
 	 */
 	public function getSelectedRelations(): array
 	{
-		$this->assertNoRelationSelectionCollisions();
+		$this->assertNoRelationSelectionCollisions($this->selections);
 
 		$selected = [];
 		foreach ($this->relationRefs as $relation) {
@@ -1181,7 +1118,7 @@ final class SelectQuery implements QuerySourceInterface
 			|| $this->relationRefs !== []
 			|| $this->joins !== []
 			|| ! $this->scopeContext->isEmpty()
-			|| $this->selections->hasValueNodes()
+			|| $this->selections->needsExpansion($this)
 		) {
 			return $this->copy();
 		}
@@ -1211,11 +1148,27 @@ final class SelectQuery implements QuerySourceInterface
 		);
 	}
 
-	/** @internal Expand flat SQL selections only on a prepared execution or translation copy. */
-	public function expandStreamableSelections(): void
+	/** @internal Prepare each statement independently, including derived sources. */
+	public function forSqlTranslation(): self
 	{
-		// Related stars and streamable ObjectSelections expand onto the execution copy
-		// only, after access checks and schema compilation.
+		if (! $this->selections->needsExpansion($this)) {
+			return $this;
+		}
+
+		$copy = $this->copy();
+		$copy->expandStreamableSelections();
+
+		return $copy;
+	}
+
+	private function expandStreamableSelections(): void
+	{
+		// Keep a single local star compact. Mixed selections can overlap its fields.
+		if (count($this->selections) > 1 && ! $this->isDerivedSource()) {
+			$this->selections->expandStar($this);
+		}
+
+		// Expand related stars and streamable groups only on the execution copy.
 		$items = [];
 		$changed = false;
 		foreach ($this->selections->getAll() as $item) {
@@ -1231,6 +1184,7 @@ final class SelectQuery implements QuerySourceInterface
 					if ($leaf instanceof FieldNode) {
 						$items[] = $item->withExpression(
 							SchemaQueryBuilder::schemaFieldRef($this, $leaf)->as($leaf->getPath()),
+							resolved: true,
 						);
 					}
 				}
@@ -1240,10 +1194,7 @@ final class SelectQuery implements QuerySourceInterface
 			}
 		}
 		if ($changed) {
-			$this->selections->clear();
-			foreach ($items as $item) {
-				$this->selections->addItem($item);
-			}
+			$this->selections->replace(...$items);
 		}
 	}
 
@@ -1420,7 +1371,7 @@ final class SelectQuery implements QuerySourceInterface
 					} elseif ($starSource instanceof RelationRef) {
 						self::addCollectionLeaves($starSource->getCollection(), $fields);
 					}
-				} elseif ($expression instanceof AliasedExpression || $expression instanceof ValueExpressionInterface) {
+				} elseif ($item->getValueExpression() !== null) {
 					$field = $item->getFieldRef()?->getField();
 					self::addLeaf($fields, $item->getSelectionKey(), $field?->getType() ?? 'passthrough', $field?->isNullable() ?? true);
 				}
@@ -1491,7 +1442,7 @@ final class SelectQuery implements QuerySourceInterface
 
 				continue;
 			}
-			$expression = $selection instanceof AliasedExpression ? $selection->getExpression() : $selection;
+			$expression = $item->getValueExpression();
 			if ($expression instanceof FieldRef || $expression instanceof SourceFieldExpression) {
 				$field = $expression->getField();
 				if ($field !== null) {
@@ -1523,72 +1474,29 @@ final class SelectQuery implements QuerySourceInterface
 			: implode('.', $path);
 	}
 
-	private function assertNoRelationSelectionCollisions(): void
+	private function assertNoRelationSelectionCollisions(SelectionList $selections): void
 	{
-		$rootRelationNames = [];
-
 		foreach ($this->relationRefs as $relation) {
-			if ($relation->hasSelectedSubtree()) {
-				$rootRelationNames[$relation->getName()] = true;
-			}
-		}
-
-		if ($rootRelationNames === []) {
-			return;
-		}
-
-		foreach ($this->selections->getAll() as $selection) {
-			$expression = $selection->getExpression();
-
-			if (! $expression instanceof AliasedExpression) {
+			if (! $relation->hasSelectedSubtree()) {
 				continue;
 			}
-
-			if (isset($rootRelationNames[$expression->getAlias()])) {
-				throw RelationSelectionException::rootAliasCollision($expression->getAlias());
+			if ($selections->hasNamedExpression($relation->getName())) {
+				throw RelationSelectionException::rootAliasCollision($relation->getName());
 			}
-		}
-
-		foreach ($this->relationRefs as $relation) {
-			if ($relation->hasSelectedSubtree()) {
-				$this->assertNoLevelSelectionCollision($relation);
-			}
+			$this->assertNoLevelSelectionCollision($relation);
 		}
 	}
 
-	/**
-	 * Extends the root check above to every selected relation level: an
-	 * explicit alias/path at that level cannot collide with one of its own
-	 * visible selected child relation names.
-	 */
 	private function assertNoLevelSelectionCollision(RelationRef $relation): void
 	{
-		$childNames = [];
-
 		foreach ($relation->getRelationRefs() as $child) {
-			if ($child->hasSelectedSubtree() && $child->isVisible()) {
-				$childNames[$child->getName()] = true;
+			if (! $child->hasSelectedSubtree()) {
+				continue;
 			}
-		}
-
-		if ($childNames !== []) {
-			foreach ($relation->getSelections()->getAll() as $selection) {
-				$expression = $selection->getExpression();
-
-				if (! $expression instanceof AliasedExpression) {
-					continue;
-				}
-
-				if (isset($childNames[$expression->getAlias()])) {
-					throw RelationSelectionException::levelAliasCollision($relation->getPath(), $expression->getAlias());
-				}
+			if ($child->isVisible() && $relation->getSelections()->hasNamedExpression($child->getName())) {
+				throw RelationSelectionException::levelAliasCollision($relation->getPath(), $child->getName());
 			}
-		}
-
-		foreach ($relation->getRelationRefs() as $child) {
-			if ($child->hasSelectedSubtree()) {
-				$this->assertNoLevelSelectionCollision($child);
-			}
+			$this->assertNoLevelSelectionCollision($child);
 		}
 	}
 

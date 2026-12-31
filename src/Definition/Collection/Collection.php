@@ -48,6 +48,9 @@ class Collection extends DefinitionNode implements CollectionInterface
 	/** @var array<string, string>|null Derived column->field index memoized for sealed collections only. */
 	private ?array $columnToField = null;
 
+	/** @var list<string>|null */
+	private ?array $visibleFields = null;
+
 	/** @var non-empty-list<string>|null */
 	private ?array $primaryKeyNames = null;
 
@@ -664,11 +667,19 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 	public function getVisibleFields(): array
 	{
+		if ($this->visibleFields !== null) {
+			return $this->visibleFields;
+		}
+
 		$visible = [];
 		foreach ($this->fields as $fieldName => $field) {
 			if (! $field->isHidden()) {
 				$visible[] = (string) $fieldName;
 			}
+		}
+
+		if ($this->isBuilt()) {
+			$this->visibleFields = $visible;
 		}
 
 		return $visible;

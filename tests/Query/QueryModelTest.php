@@ -1320,23 +1320,23 @@ final class QueryModelTest extends TestCase
 		self::assertTrue($selections->hasNamedExpression('mail'));
 	}
 
-	public function testSelectionListAddAllAddsNonDefaultItemsAndRejectsDuplicateAliases(): void
+	public function testSelectionListAddsAndReplacesExplicitItems(): void
 	{
 		$query = query($this->makeRegistry()->getCollection('users'));
 		$list = new SelectionList();
 
-		$list->setDefault($query->all());
+		$list->setDefault(new SelectionItem($query->all()));
 		self::assertTrue($list->hasDefault());
 		$list->clearDefault();
 		self::assertFalse($list->hasDefault());
 
-		$list->addAll([$query->title, x()->literal(1)->as('one')]);
+		$list->add(new SelectionItem($query->title), new SelectionItem(x()->literal(1)->as('one')));
 
 		self::assertCount(2, $list->getAll());
 		self::assertFalse($list->getAll()[0]->isDefault());
 		self::assertSame('one', $list->getAll()[1]->getSelectionKey());
 
-		$list->replace($query->id);
+		$list->replace(new SelectionItem($query->id));
 		self::assertSame([$query->id], array_map(static fn (SelectionItem $s): mixed => $s->getExpression(), $list->getAll()));
 	}
 
@@ -1345,10 +1345,10 @@ final class QueryModelTest extends TestCase
 		$query = query($this->makeRegistry()->getCollection('users'));
 		$list = new SelectionList();
 
-		$list->setDefault($query->title);
+		$list->setDefault(new SelectionItem($query->title));
 		self::assertTrue($list->hasDefault());
 
-		$list->addAll([$query->title]);
+		$list->add(new SelectionItem($query->title));
 
 		self::assertFalse($list->hasDefault());
 		self::assertFalse($list->getAll()[0]->isDefault());
@@ -1357,7 +1357,7 @@ final class QueryModelTest extends TestCase
 	public function testLocalDerivedSourceAliasingWrapsTheInnerQuery(): void
 	{
 		$inner = query($this->makeRegistry()->getCollection('posts'));
-		$inner->getSelections()->add($inner->amount);
+		$inner->getSelections()->add(new SelectionItem($inner->amount));
 		$inner->getSelections()->clearDefault();
 		$ranked = $inner->as('ranked_posts');
 
