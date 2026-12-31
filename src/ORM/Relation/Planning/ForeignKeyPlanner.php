@@ -115,10 +115,7 @@ final readonly class ForeignKeyPlanner
 			&& ! $existing->getConditions()->hasTag(ConditionTag::CORRELATION);
 
 		foreach ($pending as $column => $input) {
-			// A merged self-link must use the same assignment as the referenced column.
-			$values[$column] = $merge && $parentCommand === $existing
-				? $parentCommand->values->get($input)
-				: $parent->ref($this->fields[$column]);
+			$values[$column] = $parent->ref($input);
 		}
 
 		if ($merge) {

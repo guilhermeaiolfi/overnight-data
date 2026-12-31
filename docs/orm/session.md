@@ -131,9 +131,11 @@ A session checks that the connection is idle before invoking the first flush hoo
 
 For flat projections, `$intent->create('company')` can link a direct relation. A deeper creation such as `create('company.city')` is rejected before execution. Create the city through its immediate owner. Updating a mapped nested source with an explicit key remains supported.
 
+A self-reference can use a PHP-generated field from the same update. If the database generates that field during the update, the session rejects the inferred assignment before SQL. The value becomes known only after execution, and issuing a second update could run the generator again.
+
 ## Existing links and generated fields
 
-Ordinary creates are strict. When replacing a relation, the planner keeps known links and asks for missing memberships. For a unique pair of endpoints, the database can confirm an existing link without updating its attributes. An unrelated unique conflict or ambiguous match fails the flush.
+Ordinary creates are strict. When replacing a relation, the executor checks each requested membership against the transaction store after preceding writes. Calling `identify()` alone does not confirm a row exists. For a unique pair of endpoints, the database can confirm an existing link without updating its attributes. An unrelated unique conflict or ambiguous match fails the flush.
 
 The pivot record can be partial. A generated ID or database timestamp uses the same field definitions for new and existing rows. For example, `autoIncrement(true)` already registers an insert generator. An unrelated `note` stays unloaded unless a hook requests it, a dependent command references it or an agreement requires it. A wildcard requests visible fields. The write scope still applies. Reading an existing row also requires `Get` permission for keyed rows or `List` for keyless rows, including access to the returned fields. Only stored values can satisfy dependent writes after a conflict.
 
