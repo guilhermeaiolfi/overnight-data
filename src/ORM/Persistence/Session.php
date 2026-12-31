@@ -13,7 +13,6 @@ use InvalidArgumentException;
 use function is_array;
 use function is_object;
 use LogicException;
-use ON\Data\Behavior\FieldGenerators;
 use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\DataRuntime;
@@ -27,7 +26,6 @@ use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\Operation\Execution;
-use ON\Data\ORM\Behavior\BehaviorInterface;
 use ON\Data\ORM\Execution\FlushExecutor;
 use ON\Data\ORM\Hook\CollectionHooks;
 use ON\Data\ORM\Hook\FailureHook;
@@ -321,13 +319,6 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	public function on(HookPointInterface $point, Closure $handler): static
 	{
 		$this->hooks->on($point, $handler);
-
-		return $this;
-	}
-
-	public function use(BehaviorInterface $behavior): static
-	{
-		$this->hooks->use($behavior);
 
 		return $this;
 	}
@@ -834,22 +825,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 				->forExecution(new TransactionQueryExecutor($this->queryExecutor, $check)),
 		);
 
-		$runtime = null;
-		$install = $this->execution->behaviors->writeHookInstaller(
-			function () use (&$runtime): DataRuntime {
-				return $runtime ??= DataRuntime::fromDatabase($this->database, $this->gateway, services: $this->services)
-					->withoutBehaviors();
-			},
-			$this->execution->user,
-			defaults: [FieldGenerators::class => []],
-		);
-		$hooks = $this->hooks->forAttempt(function (string $name, CollectionHooks $hooks) use ($install): void {
-			$collection = $this->registry?->resolveCollection($name);
-			if ($collection !== null) {
-				$install($collection, $hooks);
-			}
-		});
-
+		$hooks = $this->hooks;
 		$stage = 'execution';
 		/** @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}> $batch */
 		$batch = [];
@@ -860,6 +836,17 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$this->executor->assertIdleConnection();
 
 			$stage = 'before_flush';
+			$runtime = null;
+			$hooks = $this->execution->behaviors->forAttempt(
+				$hooks,
+				fn (string $name) => $this->registry?->resolveCollection($name),
+				function () use (&$runtime): DataRuntime {
+					return $runtime ??= DataRuntime::fromDatabase($this->database, $this->gateway, services: $this->services)
+						->withoutBehaviors();
+				},
+				$this->execution->user,
+			);
+
 			$beforeHandlers = $hooks->handlersFor(FlushHook::Before);
 			HookDispatcher::dispatch($beforeHandlers, [$attempt->getNow()], $attempt);
 

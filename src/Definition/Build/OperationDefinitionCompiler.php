@@ -125,7 +125,7 @@ final class OperationDefinitionCompiler
 			$collection->metadata(DefinitionMetadata::BEHAVIORS, $behaviors);
 		}
 		foreach (array_diff_key($behaviors, $previous) as $class => $options) {
-			$this->handlers->get($class)->define($collection, $options);
+			$this->handlers->get($class::getDefinitionClass())->define($collection, $options);
 		}
 	}
 
@@ -134,7 +134,7 @@ final class OperationDefinitionCompiler
 		$this->assertDeclarationsFinal($definitions);
 		foreach ($definitions->getCollections() as $name => $collection) {
 			foreach ($this->collections[$name] as $class => $options) {
-				$this->handlers->get($class)->validate($collection, $options);
+				$this->handlers->get($class::getDefinitionClass())->validate($collection, $options);
 			}
 		}
 

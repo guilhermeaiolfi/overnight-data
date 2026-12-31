@@ -28,7 +28,7 @@ use Throwable;
  */
 final class Auditable extends Behavior implements WriteBehaviorInterface
 {
-	public const string LOG_COLLECTION = 'audit_logs';
+	public const string LOG_COLLECTION = AuditableDefinition::LOG_COLLECTION;
 
 	public function __construct(
 		private readonly ActorId $actors,
@@ -36,25 +36,9 @@ final class Auditable extends Behavior implements WriteBehaviorInterface
 	) {
 	}
 
-	public function define(Collection $collection, array $options): void
+	public static function getDefinitionClass(): string
 	{
-		if (! is_bool($options['failSilently'] ?? true)) {
-			throw new InvalidArgumentException('Auditable failSilently must be a boolean.');
-		}
-		if ($collection->getName() === self::LOG_COLLECTION) {
-			throw new InvalidArgumentException('The audit log cannot audit itself.');
-		}
-
-		$definitions = $collection->getDefinitions();
-		if (! $definitions->hasCollection(self::LOG_COLLECTION)) {
-			$definitions->collection(self::LOG_COLLECTION)->hidden(true)->primaryKey('id')
-				->field('id', 'int')->autoIncrement(true)->end()
-				->field('collection', 'string')->end()
-				->field('record_id', 'text')->nullable(true)->end()
-				->field('action', 'string')->end()
-				->field('actor_id', 'string')->nullable(true)->end()
-				->field('created_at', 'datetime')->end();
-		}
+		return AuditableDefinition::class;
 	}
 
 	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void

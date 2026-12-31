@@ -1,8 +1,47 @@
 # Built-in behaviors
 
-The built-in behaviors in `ON\Data\Behavior` work with [sessions](orm/session.md#public-runtime). The session installs only `FieldGenerators` by default. It registers a write hook only when the collection declares a PHP generator.
+`DefaultBehaviors` installs `FieldGenerators` for writes, including writes to generated collections. It only registers hooks on collections with a PHP generator. Declare schema-changing behaviors with `Definitions::use()` or `$collection->use()` before building the registry.
 
-Registering a service with `BuiltinBehaviors::resolver()` makes it available for use. It does not enable the behavior. Declare other behaviors on the collection or via `Definitions::use()` before building the registry. Use the same service resolver at build time and when creating the runtime. The build can run offline. Supply a tenant resolver when running tenant-scoped operations.
+## Composing behaviors
+
+`BehaviorSet` is immutable. Each operation returns a new set. A package can group registrations in a `BehaviorBundleInterface`. A bundle receives the current set and returns the configuration it wants to contribute.
+
+```php
+use ON\Data\Behavior\BehaviorBundleInterface;
+use ON\Data\Behavior\BehaviorSet;
+use ON\Data\Behavior\FieldGenerators;
+use ON\Data\DataRuntime;
+
+final class ApplicationWrites implements BehaviorBundleInterface
+{
+    public function compose(BehaviorSet $behaviors): BehaviorSet
+    {
+        return $behaviors
+            ->replace(FieldGenerators::class, ApplicationGenerators::class)
+            ->forCollection('posts', RecordRevisions::class);
+    }
+}
+
+$runtime = DataRuntime::fromDatabase($database);
+$application = $runtime->withBehaviors(new ApplicationWrites());
+$session = $application->session($registry);
+$instrumented = $application->session($registry, behaviors: new RequestMetrics());
+```
+
+Here `ApplicationGenerators` and `RecordRevisions` implement `WriteBehaviorInterface`. `RequestMetrics` is another bundle. Its changes apply only to `$instrumented`. Pass a bundle to `fromDatabase()` to extend the library defaults. Passing a complete `BehaviorSet` instead supplies the entire runtime configuration. Start from `$runtime->getBehaviors()` to edit the current set, or `BehaviorSet::empty()` for an explicit empty configuration.
+
+- `with()` accepts a behavior class with options or a nested bundle. Repeating a class updates its options in place. A bundle cycle raises `LogicException`.
+- `replace()` preserves the position of a global registration. It rejects a missing original or a collision with another entry. `without()` removes a global entry. Neither changes the sealed registry.
+- `forCollection()` targets one collection. Local runtime options override compiled options on trusted runtimes. Compiled collection options take precedence over global defaults.
+- Configure replacements before `forUser()`. Authorized runtimes allow additions only and keep compiled behavior options. Trusted maintenance code can use `withoutBehaviors()` to suppress all handlers or pass individual classes to disable, including those contributed by bundles.
+
+A schema bundle can group classes such as `Timestamps` and `SoftDeletes`. Pass it to `$definitions->use($bundle, only: ['posts'])` or `$collection->use($bundle)`. Each declaration expands into plain class names and options before caching. Set options inside the bundle and select collections on the definition. Runtime-only hooks cannot contribute schema.
+
+## Construction and hook lifetimes
+
+`BuiltinBehaviors::resolver()` supplies optional standalone service factories. The built-in schemas build offline with `$definitions->build()`. Pass the service resolver to `DataRuntime::fromDatabase()` for execution. A tenant-scoped operation requires a `TenantResolverInterface` binding at runtime.
+
+Use `WriteBehaviorInterface::register()` for hooks scoped to each participating collection. Implement `FlushBehaviorInterface::registerFlush()` for hooks that run once per attempt, including `FlushHook::Before`. Register that class globally via `with()`. A retry installs hooks again. For one-off callbacks use `$session->on()` or `$session->forCollection($name)->on()`.
 
 ## What happens during a flush
 

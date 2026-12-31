@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace ON\Data\Operation;
 
+use ON\Data\Behavior\BehaviorBundleInterface;
 use ON\Data\Behavior\BehaviorResolver;
+use ON\Data\Behavior\BehaviorSet;
+use ON\Data\Behavior\DefaultBehaviors;
 use ON\Data\Definition\DefinitionMetadata;
 use ON\Data\Definition\Registry;
 use ON\Data\Policy\PolicyGate;
@@ -28,12 +31,14 @@ final readonly class Execution
 		public mixed $user = null,
 		public bool $authorize = false,
 		public ?array $disabled = [],
-		?BehaviorResolver $behaviors = null,
+		BehaviorSet|BehaviorBundleInterface|null $behaviors = null,
 	) {
 		$this->active = new WeakMap();
-		$this->behaviors = $behaviors === null
-			? new BehaviorResolver($services, $disabled)
-			: $behaviors->derive($services, $disabled);
+		if (! $behaviors instanceof BehaviorSet) {
+			$defaults = BehaviorSet::from(new DefaultBehaviors());
+			$behaviors = $behaviors === null ? $defaults : $defaults->with($behaviors);
+		}
+		$this->behaviors = new BehaviorResolver($services, $disabled, $behaviors, $authorize);
 		$this->policies = new PolicyResolver($services);
 		$this->gate = new PolicyGate($this->policies);
 		$this->planner = new QueryScopePlanner($this->behaviors, $this->policies);
@@ -47,11 +52,11 @@ final readonly class Execution
 		if ($this->disabled === null) {
 			return false;
 		}
-		if ($this->behaviors->hasActiveRuntimeBehaviors($registry)) {
-			return true;
-		}
 		if (isset($this->active[$registry])) {
 			return $this->active[$registry];
+		}
+		if ($this->behaviors->hasActiveRuntimeBehaviors($registry)) {
+			return $this->active[$registry] = true;
 		}
 		// Registries are sealed before execution. A nested source can have its own scope.
 		if ($registry->getMetadata(DefinitionMetadata::REGISTRY_BEHAVIORS, []) !== []) {

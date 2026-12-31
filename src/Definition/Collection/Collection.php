@@ -6,6 +6,8 @@ namespace ON\Data\Definition\Collection;
 
 use InvalidArgumentException;
 use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\BehaviorBundleInterface;
+use ON\Data\Behavior\BehaviorSet;
 use ON\Data\Definition\DefinitionNode;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\DefinitionNameConflictException;
@@ -326,12 +328,20 @@ class Collection extends DefinitionNode implements CollectionInterface
 	/**
 	 * Attach or override a collection behavior during authoring.
 	 *
-	 * @param class-string<Behavior> $behavior
+	 * @param class-string<Behavior>|BehaviorSet|BehaviorBundleInterface $behavior
 	 * @param array<string, mixed> $options
 	 */
-	public function use(string $behavior, array $options = []): static
+	public function use(string|BehaviorSet|BehaviorBundleInterface $behavior, array $options = []): static
 	{
 		$this->assertMutable();
+
+		if (! is_string($behavior)) {
+			foreach (BehaviorSet::from($behavior)->getDeclarations($options, false) as $class => $values) {
+				$this->use($class, $values);
+			}
+
+			return $this;
+		}
 
 		if (trim($behavior) === '' || ! is_a($behavior, Behavior::class, true) || (new ReflectionClass($behavior))->isAbstract()) {
 			throw new InvalidArgumentException("Invalid behavior '{$behavior}' for '{$this->getName()}'.");

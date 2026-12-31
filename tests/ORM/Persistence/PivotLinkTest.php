@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\ON\Data\ORM\Persistence;
 
+use ON\Data\Behavior\BehaviorSet;
 use ON\Data\Behavior\SoftDeletes;
 use ON\Data\Database\Schema\RegistrySchemaBuilder;
 use ON\Data\Definition\Definitions;
@@ -42,7 +43,7 @@ final class PivotLinkTest extends TestCase
 		self::assertCount(2, $schema->getTable('post_tags')->foreignKeys);
 		$execution = new Execution(new SimpleServiceResolver());
 		self::assertFalse($execution->appliesTo($registry));
-		$execution->behaviors->registerForCollection('post_tags', SoftDeletes::class);
+		$execution = new Execution($execution->services, behaviors: BehaviorSet::empty()->forCollection('post_tags', SoftDeletes::class));
 		self::assertTrue($execution->appliesTo($registry));
 	}
 

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Behavior;
 
 use Closure;
-use LogicException;
 use ON\Data\DataRuntime;
 use ON\Data\DataRuntimeProvider;
 use ON\Data\Definition\Definitions;
@@ -79,7 +78,7 @@ final class BuiltinBehaviors
 			Timestamps::class => static fn (SimpleServiceResolver $r) => new Timestamps($r->resolve(Clock::class)),
 			Blameable::class => static fn (SimpleServiceResolver $r) => new Blameable($r->resolve(ActorId::class)),
 			SoftDeletes::class => static fn (SimpleServiceResolver $r) => new SoftDeletes($r->resolve(Clock::class)),
-			TenantScoped::class => static fn (SimpleServiceResolver $r) => new TenantScoped(self::resolveTenantResolver($r)),
+			TenantScoped::class => static fn (SimpleServiceResolver $r) => new TenantScoped($r->resolve(TenantResolverInterface::class)),
 			Slug::class => static fn () => new Slug(),
 			Auditable::class => static fn (SimpleServiceResolver $r) => new Auditable(
 				$r->resolve(ActorId::class),
@@ -93,29 +92,5 @@ final class BuiltinBehaviors
 		}
 
 		return $services;
-	}
-
-	private static function resolveTenantResolver(SimpleServiceResolver $resolver): TenantResolverInterface
-	{
-		if ($resolver->has(TenantResolverInterface::class)) {
-			return $resolver->resolve(TenantResolverInterface::class);
-		}
-
-		return new class ($resolver) implements TenantResolverInterface {
-			public function __construct(private readonly SimpleServiceResolver $resolver)
-			{
-			}
-
-			public function resolve(mixed $user): int|string|null
-			{
-				if ($this->resolver->has(TenantResolverInterface::class)) {
-					return $this->resolver->resolve(TenantResolverInterface::class)->resolve($user);
-				}
-
-				throw new LogicException(
-					'TenantScoped requires a TenantResolverInterface at runtime. Register one via BuiltinBehaviors::resolver(tenants: ...) or SimpleServiceResolver::instance(TenantResolverInterface::class, ...).'
-				);
-			}
-		};
 	}
 }

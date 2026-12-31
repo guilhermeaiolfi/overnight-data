@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Behavior;
 
 use DateTimeImmutable;
-use LogicException;
 use ON\Data\Behavior\ActorId;
 use ON\Data\Behavior\Auditable;
 use ON\Data\Behavior\Blameable;
@@ -25,13 +24,14 @@ use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
 use PDO;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 final class BuiltinBehaviorsServiceWiringTest extends TestCase
 {
 	public function testOfflineDefinitionsBuildRequiresNoDatabaseOrTenantResolver(): void
 	{
 		$definitions = $this->createAllBehaviorsDefinitions();
-		$registry = $definitions->build(BuiltinBehaviors::resolver());
+		$registry = $definitions->build();
 
 		self::assertTrue($registry->hasCollection('audit_logs'));
 		self::assertTrue($registry->getCollection('posts')?->hasField('tenant_id'));
@@ -106,7 +106,7 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 			$query = $request->query($posts);
 			$query->select($query->field('id'))->fetchAll();
 			self::fail('Expected missing TenantResolverInterface to fail at runtime.');
-		} catch (LogicException $error) {
+		} catch (RuntimeException $error) {
 			self::assertStringContainsString('TenantResolverInterface', $error->getMessage());
 		}
 

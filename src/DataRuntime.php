@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace ON\Data;
 
 use LogicException;
-use ON\Data\Behavior\BehaviorResolver;
+use ON\Data\Behavior\BehaviorBundleInterface;
+use ON\Data\Behavior\BehaviorSet;
 use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -33,10 +34,10 @@ final class DataRuntime
 		private readonly Database $database,
 		private readonly ConversionGateway $gateway,
 		ScopeSet|ScopeContext|null $scopes = null,
-		private ?ServiceResolverInterface $services = null,
-		?BehaviorResolver $behaviors = null,
+		?ServiceResolverInterface $services = null,
+		BehaviorSet|BehaviorBundleInterface|null $behaviors = null,
 	) {
-		$this->execution = new Execution($services ?? $behaviors?->getServices() ?? new SimpleServiceResolver(), behaviors: $behaviors);
+		$this->execution = new Execution($services ?? new SimpleServiceResolver(), behaviors: $behaviors);
 		$this->scopeContext = $scopes instanceof ScopeContext
 			? $scopes
 			: ScopeContext::fromSet($scopes);
@@ -47,7 +48,7 @@ final class DataRuntime
 		?ConversionGateway $gateway = null,
 		ScopeSet|ScopeContext|null $scopes = null,
 		?ServiceResolverInterface $services = null,
-		?BehaviorResolver $behaviors = null,
+		BehaviorSet|BehaviorBundleInterface|null $behaviors = null,
 	): self {
 		$gateway ??= ConversionGateway::createDefault();
 
@@ -86,26 +87,28 @@ final class DataRuntime
 		return $runtime;
 	}
 
-	public function getBehaviors(): BehaviorResolver
+	public function getBehaviors(): BehaviorSet
 	{
-		return $this->execution->behaviors;
+		return $this->execution->behaviors->getBehaviors();
 	}
 
-	public function withBehaviors(BehaviorResolver $behaviors): self
+	public function withBehaviors(BehaviorSet|BehaviorBundleInterface $behaviors): self
 	{
 		$e = $this->execution;
-		$services = $this->services ?? $behaviors->getServices();
+		$current = $this->getBehaviors();
+		$set = $behaviors instanceof BehaviorSet ? $behaviors : $current->with($behaviors);
+		if ($e->authorize && ! $set->includes($current)) {
+			throw new LogicException('Authorized runtimes can only add behaviors.');
+		}
 
-		return $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $behaviors));
+		return $this->configured(new Execution($e->services, $e->user, $e->authorize, $e->disabled, $set));
 	}
 
 	public function withServices(ServiceResolverInterface $services): self
 	{
 		$e = $this->execution;
-		$runtime = $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $e->behaviors));
-		$runtime->services = $services;
 
-		return $runtime;
+		return $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $this->getBehaviors()));
 	}
 
 	/** Null represents an anonymous caller, with policy checks enabled. */
@@ -113,7 +116,7 @@ final class DataRuntime
 	{
 		$e = $this->execution;
 
-		return $this->configured(new Execution($e->services, $user, true, [], $e->behaviors));
+		return $this->configured(new Execution($e->services, $user, true, [], $this->getBehaviors()));
 	}
 
 	public function withoutAuthorization(): self
@@ -123,7 +126,7 @@ final class DataRuntime
 		}
 		$e = $this->execution;
 
-		return $this->configured(new Execution($e->services, $e->user, false, $e->disabled, $e->behaviors));
+		return $this->configured(new Execution($e->services, $e->user, false, $e->disabled, $this->getBehaviors()));
 	}
 
 	/** @param class-string ...$classes Omit the list to disable all runtime behaviors for maintenance. */
@@ -135,7 +138,7 @@ final class DataRuntime
 		}
 		$disabled = $classes === [] || $e->disabled === null ? null : [...$e->disabled, ...$classes];
 
-		return $this->configured(new Execution($e->services, $e->user, false, $disabled, $e->behaviors));
+		return $this->configured(new Execution($e->services, $e->user, false, $disabled, $this->getBehaviors()));
 	}
 
 	private function configured(Execution $execution): self
@@ -157,15 +160,17 @@ final class DataRuntime
 		return $this->database;
 	}
 
-	public function session(?Registry $registry = null): Session
+	public function session(?Registry $registry = null, BehaviorSet|BehaviorBundleInterface|null $behaviors = null): Session
 	{
+		$execution = $behaviors === null ? $this->execution : $this->withBehaviors($behaviors)->execution;
+
 		return new Session(
 			$this->database(),
 			registry: $registry,
-			services: $this->execution->services,
+			services: $execution->services,
 			queryExecutor: $this->queryExecutor,
 			scopeContext: $this->scopeContext,
-			execution: $this->execution,
+			execution: $execution,
 			gateway: $this->gateway,
 		);
 	}

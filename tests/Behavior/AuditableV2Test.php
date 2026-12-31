@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Behavior;
 
 use ON\Data\Behavior\Auditable;
-use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Behavior\BuiltinBehaviors;
 use ON\Data\Behavior\SoftDeletes;
 use ON\Data\DataRuntime;
@@ -139,7 +138,7 @@ final class AuditableV2Test extends TestCase
 		$database->sql('CREATE TABLE app_entries (entry_id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)');
 		$database->sql('CREATE TABLE app_pairs (tenant_id INTEGER, pair_code TEXT, title TEXT NOT NULL, PRIMARY KEY (tenant_id, pair_code))');
 		$database->sql('CREATE TABLE app_audit_logs (id INTEGER PRIMARY KEY, collection TEXT NOT NULL, record_id TEXT, action TEXT NOT NULL, actor_id TEXT, created_at TEXT NOT NULL)');
-		$runtime = DataRuntime::fromDatabase($database, behaviors: new BehaviorResolver(BuiltinBehaviors::resolver()))
+		$runtime = DataRuntime::fromDatabase($database, services: BuiltinBehaviors::resolver())
 			->forUser(42)->withoutAuthorization();
 
 		return [$database, $runtime];

@@ -27,7 +27,7 @@ if ($article !== null) {
 
 A `SqlRuntimeFactory` instance accepts `create($pdo)` or `connect($config)`. The static `SqlRuntimeFactory::fromDatabase($database)` delegates to `DataRuntime::fromDatabase()`. Reads and writes share the same ON\Database instance, conversion gateway, scopes, service resolver and request authorization. Calling `session()` creates a fresh `ORM\Persistence\Session` each time. Pass a registry to pin it immediately or let the first collection bind it. Reuse that session for all editable projections in one unit of work. Choose the actor first. `forUser(null)` enforces guest permissions, while the base runtime is trusted.
 
-The [built-in behaviors](../behaviors.md) register session hooks. Use `WriteBehaviorInterface` for custom write hooks. Disabling behaviors can remove tenant and ownership checks.
+Use [behavior sets and bundles](../behaviors.md#composing-behaviors) to configure a runtime or one session before it starts. Use `WriteBehaviorInterface` for custom write hooks. Disabling behaviors can remove tenant and ownership checks.
 
 ### Record identity
 

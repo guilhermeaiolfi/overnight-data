@@ -84,7 +84,7 @@ final class DependencyTest extends TestCase
 		if (in_array($module, ['Definition', 'Operation', 'Policy', 'Support'], true)) {
 			$rules['Core code depends on behavior contracts'] = "~^ON/Data/Behavior/{$builtIns}$~i";
 		}
-		if ($module === 'Behavior' && ! preg_match("~^Behavior/{$builtIns}\.php$~", $path)) {
+		if ($module === 'Behavior' && $path !== 'Behavior/DefaultBehaviors.php' && ! preg_match("~^Behavior/{$builtIns}\.php$~", $path)) {
 			$rules['Behavior infrastructure is independent of built-ins'] = "~(^|/){$builtIns}$~i";
 		}
 

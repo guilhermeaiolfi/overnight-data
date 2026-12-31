@@ -7,7 +7,7 @@ namespace Tests\ON\Data\ORM\Execution;
 use Closure;
 use LogicException;
 use ON\Data\Behavior\Behavior;
-use ON\Data\Behavior\BehaviorResolver;
+use ON\Data\Behavior\BehaviorSet;
 use ON\Data\Behavior\WriteBehaviorInterface;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -58,10 +58,10 @@ final class WriteBehaviorTest extends TestCase
 			AttemptWriteBehavior::class => static fn (): AttemptWriteBehavior => new AttemptWriteBehavior($trace),
 			UnexpectedWriteBehavior::class => static fn () => throw new LogicException('Unused behavior was resolved.'),
 		]);
-		$behaviors = (new BehaviorResolver($services))
-			->registerForCollection($notes, AttemptWriteBehavior::class, ['source' => 'runtime override'])
-			->registerForCollection($audits, AttemptWriteBehavior::class, ['source' => 'runtime'])
-			->registerForCollection('unused', UnexpectedWriteBehavior::class);
+		$behaviors = BehaviorSet::empty()
+			->forCollection($notes, AttemptWriteBehavior::class, ['source' => 'runtime override'])
+			->forCollection($audits, AttemptWriteBehavior::class, ['source' => 'runtime'])
+			->forCollection('unused', UnexpectedWriteBehavior::class);
 		$user = (object) ['id' => 7];
 		$gateway = ConversionGateway::createDefault();
 		$session = new Session($db, execution: new Execution($services, user: $user, behaviors: $behaviors), gateway: $gateway);
@@ -159,8 +159,7 @@ final class WriteBehaviorTest extends TestCase
 		$services = new SimpleServiceResolver();
 		$execution = null;
 		if ($runtime) {
-			$execution = new Execution($services);
-			$execution->behaviors->registerForCollection($notes, NoteScope::class);
+			$execution = new Execution($services, behaviors: BehaviorSet::empty()->forCollection($notes, NoteScope::class));
 		}
 		$session = new Session($db, $registry, services: $services, execution: $execution);
 

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Behavior;
 
 use ON\Data\DataRuntime;
-use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\Operation\Action;
@@ -72,7 +71,7 @@ final class SoftDeletes extends Behavior implements WriteBehaviorInterface
 
 	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{
-		$field = self::getField($options);
+		$field = SoftDeletesDefinition::getField($options);
 		$gateway = $runtime->getGateway();
 		$deletions = new WeakMap();
 		$hooks->on(PlanHook::Plan, function (ChangeSet $change, Planning $planning) use ($field, $user, $gateway, $deletions): void {
@@ -121,19 +120,14 @@ final class SoftDeletes extends Behavior implements WriteBehaviorInterface
 		};
 	}
 
-	private static function getField(array $options): string
+	public static function getDefinitionClass(): string
 	{
-		return $options['field'] ?? 'deleted_at';
-	}
-
-	public function define(Collection $collection, array $options): void
-	{
-		$collection->field(self::getField($options), 'datetime')->nullable(true);
+		return SoftDeletesDefinition::class;
 	}
 
 	public function scope(mixed $user, ScopeContext $scope, array $options): Scope
 	{
-		return new Scope('live', static fn (FieldSourceInterface $row) => x()->isNull($row->field(self::getField($options))), required: true);
+		return new Scope('live', static fn (FieldSourceInterface $row) => x()->isNull($row->field(SoftDeletesDefinition::getField($options))), required: true);
 	}
 
 	public function operationScope(OperationContext $context, ScopeContext $scope, array $options): Scope
@@ -144,7 +138,7 @@ final class SoftDeletes extends Behavior implements WriteBehaviorInterface
 		if ($context->permission instanceof SoftDeletePermission
 			|| ($context->checkingWriteResult && $context->permission === Action::Delete)
 		) {
-			return new Scope('trashed', static fn (FieldSourceInterface $row) => x()->isNotNull($row->field(self::getField($options))), required: true);
+			return new Scope('trashed', static fn (FieldSourceInterface $row) => x()->isNotNull($row->field(SoftDeletesDefinition::getField($options))), required: true);
 		}
 
 		return $this->scope($context->user, $scope, $options);

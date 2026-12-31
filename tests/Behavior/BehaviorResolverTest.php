@@ -12,6 +12,7 @@ use LogicException;
 use ON\Data\Behavior\ActorId;
 use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BehaviorResolver;
+use ON\Data\Behavior\BehaviorSet;
 use ON\Data\Behavior\Clock;
 use ON\Data\Behavior\RegistryBehavior;
 use ON\Data\Behavior\TenantResolverInterface;
@@ -255,9 +256,10 @@ final class BehaviorResolverTest extends TestCase
 			->instance($revisionLike::class, $revisionLike)
 			->instance($runtimeRegistryBehavior::class, $runtimeRegistryBehavior);
 
-		$resolver = (new BehaviorResolver($services))
-			->registerForCollection($posts, $revisionLike::class, ['table' => 'revisions'])
-			->registerForRegistry($runtimeRegistryBehavior::class, ['tag' => 'live']);
+		$set = BehaviorSet::empty()
+			->forCollection($posts, $revisionLike::class, ['table' => 'revisions'])
+			->with($runtimeRegistryBehavior::class, ['tag' => 'live']);
+		$resolver = new BehaviorResolver($services, behaviors: $set);
 
 		// Sealed registry metadata and export remain completely untouched.
 		self::assertSame($beforeExport, $registry->toArray());
@@ -319,31 +321,31 @@ final class BehaviorResolverTest extends TestCase
 
 	public function testRejectsInvalidRuntimeRegistrationsAndUnbuiltCollections(): void
 	{
-		$resolver = new BehaviorResolver();
+		$resolver = BehaviorSet::empty();
 
 		try {
-			$resolver->registerForCollection('', ResolverTransientBehavior::class);
+			$resolver->forCollection('', ResolverTransientBehavior::class);
 			self::fail('Expected empty collection name to fail.');
 		} catch (InvalidArgumentException) {
 		}
 
 		try {
-			$resolver->registerForCollection('posts', ResolverTransientRegistryBehavior::class);
-			self::fail('Expected RegistryBehavior in registerForCollection() to fail.');
+			$resolver->forCollection('posts', ResolverTransientRegistryBehavior::class);
+			self::fail('Expected RegistryBehavior in forCollection() to fail.');
 		} catch (InvalidArgumentException) {
 		}
 
 		try {
-			$resolver->registerForRegistry(ResolverTransientBehavior::class);
-			self::fail('Expected Behavior in registerForRegistry() to fail.');
+			$resolver->with(stdClass::class);
+			self::fail('Expected a non-behavior class to fail.');
 		} catch (InvalidArgumentException) {
 		}
 
 		$unbuilt = (new Definitions())->collection('posts');
 
 		try {
-			$resolver->registerForCollection($unbuilt, ResolverTransientBehavior::class);
-			self::fail('Expected unbuilt collection in registerForCollection() to fail.');
+			$resolver->forCollection($unbuilt, ResolverTransientBehavior::class);
+			self::fail('Expected unbuilt collection in forCollection() to fail.');
 		} catch (UnbuiltDefinitionException) {
 		}
 
@@ -359,8 +361,7 @@ final class BehaviorResolverTest extends TestCase
 		$builtPosts = $defs->build()->getCollection('posts');
 		self::assertNotNull($builtPosts);
 
-		$badResolver = (new BehaviorResolver($badServices))
-			->registerForCollection($builtPosts, ResolverTransientBehavior::class);
+		$badResolver = new BehaviorResolver($badServices, behaviors: BehaviorSet::empty()->forCollection($builtPosts, ResolverTransientBehavior::class));
 
 		$this->expectException(InvalidArgumentException::class);
 		$badResolver->forCollection($builtPosts);

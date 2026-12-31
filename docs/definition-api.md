@@ -95,7 +95,7 @@ The sealed registry stores plain metadata under `data.policy`, `data.behaviors` 
 
 ### Services and operation lifetimes
 
-`build()` defaults to `SimpleServiceResolver`, which can instantiate classes with no required constructor parameters. For injected dependencies, supply the same bindings at build time and at runtime. `instance()` shares a service. `factory()` supplies a fresh instance on each resolution. Use `DataRuntimeProvider` with a closure to defer database setup until the first call to `get()`.
+`build()` defaults to `SimpleServiceResolver`, which can instantiate classes with no required constructor parameters. By default, a collection behavior supplies its own `define()` and `validate()` hooks. If its constructor needs runtime services, override `getDefinitionClass()` to return a separate `BehaviorDefinition` subclass. The compiler resolves that contributor once per build. Supply any build-time dependencies to `build()`. `instance()` shares a service. `factory()` supplies a fresh instance on each resolution. Use `DataRuntimeProvider` with a closure to defer database setup until the first call to `get()`.
 
 ```php
 $services = (new SimpleServiceResolver())->factory(
@@ -112,7 +112,7 @@ $result = $behaviors->run($context, $readPost);
 
 `PolicyGate` denies access by default. A denial throws `ON\Data\Policy\Exception\AccessDeniedException`. Its `isGuest()` method lets the calling application choose an appropriate response.
 
-Pass the same `OperationContext` to `forCollection($collection, $context)` and `forRegistry($registry, $context)` throughout the operation, including commit or rollback. This reuses the handlers selected by `run()` even with transient factories. Lookups without a context resolve independently. Runtime-only `registerForCollection()` and `registerForRegistry()` registrations belong to the resolver and leave the cached registry unchanged.
+Pass the same `OperationContext` to `forCollection($collection, $context)` and `forRegistry($registry, $context)` throughout the operation, including commit or rollback. This reuses the handlers selected by `run()` even with transient factories. Lookups without a context resolve independently. Pass an immutable [behavior set](behaviors.md#composing-behaviors) to `new BehaviorResolver($services, behaviors: $set)` for runtime-only registrations. These leave the cached registry unchanged.
 
 ## Naming model
 

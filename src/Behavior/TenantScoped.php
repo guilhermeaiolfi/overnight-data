@@ -4,13 +4,9 @@ declare(strict_types=1);
 
 namespace ON\Data\Behavior;
 
-use InvalidArgumentException;
-use LogicException;
 use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\DataRuntime;
-use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
-use ON\Data\Definition\Exception\RelationException;
 use ON\Data\Definition\Relation\ForeignKeySpec;
 use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\StorageRepresentation;
@@ -44,58 +40,13 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 	private const LOOKUP_PARAMETER_BUDGET = 900;
 	private const LOOKUP_TUPLE_LIMIT = 400;
 
-	private const REFERENCES = 'data.tenantReferences';
-
 	public function __construct(private readonly TenantResolverInterface $tenants)
 	{
 	}
 
-	public function define(Collection $collection, array $options): void
+	public static function getDefinitionClass(): string
 	{
-		$type = $options['type'] ?? 'int';
-		if (! is_string($type) || trim($type) === '') {
-			throw new InvalidArgumentException('TenantScoped type must be a non-empty string.');
-		}
-
-		$collection->field('tenant_id', $type)->indexed(true);
-		$collection->getDefinitions()->removeMetadata(self::REFERENCES);
-	}
-
-	public function validate(Collection $collection, array $options): void
-	{
-		// Index both directions once after key generation, without hydrating unrelated
-		// collections in a cached registry on every write.
-		$definitions = $collection->getDefinitions();
-		if ($definitions->hasMetadata(self::REFERENCES)) {
-			return;
-		}
-
-		$references = [];
-		foreach ($definitions->getCollections() as $source) {
-			foreach ($source->getRelations() as $relation) {
-				// Behavior validation runs before the final relation validation pass.
-				try {
-					$specs = $relation->getForeignKeySpecs();
-				} catch (InvalidArgumentException $error) {
-					throw new InvalidArgumentException("Invalid foreign key specification for {$source->getName()}.{$relation->getName()}.", 0, $error);
-				} catch (LogicException $error) {
-					throw new RelationException("Relation '{$source->getName()}.{$relation->getName()}': {$error->getMessage()}", 0, $error);
-				}
-				foreach ($specs as $spec) {
-					if ($spec->owningFields === [] || count($spec->owningFields) !== count($spec->referencedFields)) {
-						throw new InvalidArgumentException("Invalid foreign key specification for {$spec->sourceLabel}.");
-					}
-					$reference = [
-						'collection' => $spec->referencedCollection,
-						'fields' => array_combine($spec->owningFields, $spec->referencedFields),
-					];
-					if (! in_array($reference, $references[$spec->owningCollection] ?? [], true)) {
-						$references[$spec->owningCollection][] = $reference;
-					}
-				}
-			}
-		}
-		$definitions->metadata(self::REFERENCES, $references);
+		return TenantScopedDefinition::class;
 	}
 
 	public function scope(mixed $user, ScopeContext $scope, array $options): Scope
@@ -287,7 +238,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 	{
 		$registry = $collection->getRegistry();
 		$references = [];
-		foreach ($registry->getMetadata(self::REFERENCES, [])[$collection->getName()] ?? [] as $reference) {
+		foreach ($registry->getMetadata(TenantScopedDefinition::REFERENCES, [])[$collection->getName()] ?? [] as $reference) {
 			$target = $registry->resolveCollection($reference['collection']);
 			if ($target !== null && BehaviorResolver::has($target, self::class)) {
 				$references[] = ['target' => $target, 'fields' => $reference['fields']];

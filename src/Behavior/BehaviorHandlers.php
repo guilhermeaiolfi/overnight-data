@@ -15,7 +15,7 @@ use ReflectionClass;
  */
 final class BehaviorHandlers
 {
-	/** @var array<string, Behavior|RegistryBehavior> */
+	/** @var array<string, object> */
 	private array $handlers = [];
 
 	public function __construct(private readonly ServiceResolverInterface $services)
@@ -23,11 +23,11 @@ final class BehaviorHandlers
 	}
 
 	/**
-	 * @template T of Behavior|RegistryBehavior
+	 * @template T of object
 	 * @param class-string<T> $class
 	 * @return T
 	 */
-	public function get(string $class): Behavior|RegistryBehavior
+	public function get(string $class): object
 	{
 		$handler = $this->handlers[$class] ?? $this->services->resolve($class);
 		if (! $handler instanceof $class) {
