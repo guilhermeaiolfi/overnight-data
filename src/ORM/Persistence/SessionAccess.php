@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Persistence;
 
 use LogicException;
 use ON\Data\Database\Query\SelectTranslator;
+use ON\Data\Database\StorageValues;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
@@ -16,7 +17,6 @@ use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\Execution;
 use ON\Data\Operation\OperationContext;
-use ON\Data\ORM\Execution\StorageValues;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\NestedCreation;
@@ -340,7 +340,7 @@ final readonly class SessionAccess
 		array $values,
 	): array {
 		$realized = array_filter($cmd->getRealizedItems(), static fn ($item) => ! $item instanceof ChangeSet);
-		if ($cmd->getRecoveryFields() !== [] || count($creation->origins) !== count($realized)) {
+		if ($cmd->getEndpoints() !== [] || count($creation->origins) !== count($realized)) {
 			$this->deny();
 		}
 		$scopes = [];

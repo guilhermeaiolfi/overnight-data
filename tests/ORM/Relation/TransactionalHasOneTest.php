@@ -161,7 +161,7 @@ final class TransactionalHasOneTest extends TestCase
 
 	public function testInsertCannotReuseAUniqueKeyStillOccupiedAfterAnUpdate(): void
 	{
-		// Leave uniqueness to RecordPublication so SQLite does not reject the insert first.
+		// Leave uniqueness to the transaction store so SQLite does not reject the insert first.
 		[$database, $registry] = $this->fixture(uniqueInStorage: false);
 		$session = new Session($database, $registry);
 		$profiles = $registry->getCollection('profiles');

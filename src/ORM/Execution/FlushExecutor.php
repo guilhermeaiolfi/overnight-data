@@ -13,9 +13,10 @@ use function json_encode;
 use const JSON_THROW_ON_ERROR;
 use LogicException;
 use ON\Data\Behavior\BehaviorResolver;
+use ON\Data\Database\StorageValues;
 use ON\Data\Mapper\ConversionGateway;
-use ON\Data\ORM\Behavior\FieldGenerators;
 use ON\Data\ORM\Hook\AfterExecution;
+use ON\Data\ORM\Hook\BeforeCommit;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\Enrichment;
 use ON\Data\ORM\Hook\ExecutionHook;
@@ -29,6 +30,7 @@ use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Reconciliation\PublishedRecordChanges;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\ValueRef;
 use ON\Data\Support\ServiceResolverInterface;
@@ -38,7 +40,6 @@ use RuntimeException;
 use function spl_object_id;
 use Throwable;
 use function var_export;
-use WeakMap;
 
 /** Runs each flush attempt through a top-level transaction and its confirmation hooks. */
 final class FlushExecutor
@@ -48,7 +49,6 @@ final class FlushExecutor
 
 	private bool $indeterminate = false;
 	private readonly StorageValues $storage;
-	private readonly ConversionGateway $gateway;
 
 	public function __construct(
 		private readonly Database $database,
@@ -56,7 +56,7 @@ final class FlushExecutor
 		?ConversionGateway $gateway = null,
 		private readonly ?BehaviorResolver $behaviors = null,
 	) {
-		$this->storage = new StorageValues($this->gateway = $gateway ?? ConversionGateway::createDefault());
+		$this->storage = new StorageValues($gateway ?? ConversionGateway::createDefault());
 	}
 
 	public function isIndeterminate(): bool
@@ -101,13 +101,11 @@ final class FlushExecutor
 			$this->assertIdleConnection();
 			$execute = function (?RecordStore $working) use ($attempt, $hooks, $services, $rollback, &$callbackStarted, &$stage): array {
 				$callbackStarted = true;
-				$publication = new RecordPublication($this->database, $attempt, $this->storage, $working);
-				$attempt->setReferenceResolver($publication->resolve(...));
-				$executor = new CommandExecutor($this->database, $attempt, $publication, $this->access, $this->storage);
-				/** @var WeakMap<Command, FieldGenerators> $generators */
-				$generators = new WeakMap();
+				$working ??= new RecordStore();
+				$attempt->useTransaction($working);
+				$executor = new CommandExecutor($this->database, $attempt, $working, $this->access, $this->storage);
 				$stage = 'planning';
-				$ordered = $this->prepareRound($attempt, $hooks, $generators, $publication->getWorkingValues());
+				$ordered = $attempt->order();
 
 				while ($ordered !== []) {
 					$stage = 'planning';
@@ -124,10 +122,16 @@ final class FlushExecutor
 						}
 					}
 
-					$stage = 'execution';
 					foreach ($ordered as $command) {
-						$outcome = $executor->execute($command, $hooks, $generators[$command] ?? null);
-						unset($generators[$command]);
+						$stage = 'planning';
+						if ($executor->isSatisfied($command)) {
+							$command->freeze();
+
+							continue;
+						}
+						$this->enrich($command, $attempt, $hooks);
+						$stage = 'execution';
+						$outcome = $executor->execute($command, $hooks);
 
 						if ($hooks !== null) {
 							$handlers = $hooks->handlersFor(ExecutionHook::After, $command->getCollection()->getName());
@@ -137,16 +141,22 @@ final class FlushExecutor
 
 					$stage = 'planning';
 					$attempt->planScheduled($hooks, $services);
-					$ordered = $this->prepareRound($attempt, $hooks, $generators, $publication->getWorkingValues());
+					$ordered = $attempt->order();
 				}
 
 				$stage = 'execution';
-				$fields = $publication->apply();
+				foreach ($attempt->pendingCoverageMarks() as $mark) {
+					$values = [];
+					foreach ($mark['values'] as $value) {
+						$values[] = $value instanceof ValueRef ? $attempt->readReference($value) : $value;
+					}
+					$working->markCoverage(new RecordSlice($mark['collection'], $mark['columns'], $values), $mark['coverage']);
+				}
 
 				$stage = 'before_commit';
 				$handlers = $hooks?->handlersForAttempt(ReportHook::BeforeCommit, $attempt->participatingCollections()) ?? [];
 				if ($handlers !== []) {
-					HookDispatcher::dispatch($handlers, [$attempt->getOutcomes()], $attempt);
+					BeforeCommit::dispatch($handlers, $attempt->getOutcomes(), $attempt);
 				}
 
 				if ($rollback !== null) {
@@ -157,7 +167,7 @@ final class FlushExecutor
 
 				$stage = 'commit';
 
-				return $fields;
+				return $attempt->getChangedFields();
 			};
 
 			$transaction = fn (?RecordStore $working): array => $this->database->transaction(static fn () => $execute($working));
@@ -195,7 +205,7 @@ final class FlushExecutor
 
 			throw $e;
 		} finally {
-			$attempt->setReferenceResolver(null);
+			$attempt->useTransaction(null);
 		}
 
 		return $this->completeCommit($attempt, $publishedFields, $hooks, $onCommitted, $onReconcile, $onReconciliationFailed);
@@ -272,37 +282,24 @@ final class FlushExecutor
 		return true;
 	}
 
-	/**
-	 * @param WeakMap<Command, FieldGenerators> $generators
-	 * @param array<array-key, array<string, mixed>|null> $workingValues
-	 * @return list<Command>
-	 */
-	private function prepareRound(
-		Attempt $attempt,
-		?HookRegistry $hooks,
-		WeakMap $generators,
-		array $workingValues,
-	): array {
-		foreach ($attempt->getPending() as $cmd) {
-			if ($cmd->isFrozen()) {
-				throw new LogicException('A planned command cannot be frozen before enrichment.');
-			}
-			$fields = new FieldGenerators($cmd, $this->gateway);
-			$cmd->captureAuthorizedValues();
-			$handlers = $hooks?->handlersFor(CommandHook::Enrich, $cmd->getCollection()->getName()) ?? [];
-			Enrichment::dispatch(
-				[...$handlers, ...$fields->handlers($workingValues)],
-				$cmd,
-				$attempt,
-				static fn (): string => self::commandFingerprint($cmd),
-			);
-			$cmd->freeze();
-			if ($fields->hasDeferredWork() || $fields->databaseFields() !== []) {
-				$generators[$cmd] = $fields;
-			}
+	private function enrich(Command $cmd, Attempt $attempt, ?HookRegistry $hooks): void
+	{
+		if ($cmd->isFrozen()) {
+			throw new LogicException('A planned command cannot be frozen before enrichment.');
 		}
-
-		return $attempt->order();
+		$cmd->captureAuthorizedValues();
+		$dependencies = $cmd->getDependencies();
+		$handlers = $hooks?->handlersFor(CommandHook::Enrich, $cmd->getCollection()->getName()) ?? [];
+		Enrichment::dispatch(
+			$handlers,
+			$cmd,
+			$attempt,
+			static fn (): string => self::commandFingerprint($cmd),
+		);
+		if ($dependencies !== $cmd->getDependencies()) {
+			throw new LogicException('Declare ordering dependencies during planning, before command enrichment.');
+		}
+		$cmd->freeze();
 	}
 
 	private static function commandFingerprint(Command $cmd): string

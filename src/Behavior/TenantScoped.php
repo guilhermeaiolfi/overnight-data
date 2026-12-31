@@ -7,7 +7,6 @@ namespace ON\Data\Behavior;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Database\Query\SelectExecutor;
-use ON\Data\Database\WriteReadback;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -32,6 +31,7 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Record\ValueRef;
+use ON\Database\Query\Write\WriteReadback;
 use WeakMap;
 
 /**
@@ -199,7 +199,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 					continue;
 				}
 				if ($command->kind === ChangeOperation::Update && $command->getRecord() === null) {
-					$readback = WriteReadback::forBulkUpdate($runtime->database());
+					$readback = $runtime->database()->dialect()->getWriteReadback();
 				}
 				$rows = $outcome->getRows();
 				if ($command->kind === ChangeOperation::Delete && $outcome->affectedRows === 1 && ! empty($prepared[$command])) {

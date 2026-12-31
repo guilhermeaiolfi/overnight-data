@@ -48,6 +48,27 @@ final class AffectedRecordsTest extends TestCase
 		$this->execution = new Execution(new SimpleServiceResolver(), user: $this->user, authorize: true);
 	}
 
+	#[TestWith(['id'])]
+	#[TestWith(['*'])]
+	public function testBulkDeleteReusesReturnedKeysToUpdateTrackedRecords(string $returning): void
+	{
+		$registry = $this->imageRegistry();
+		$images = $registry->getCollection('images');
+		$session = new Session($this->database, $registry);
+		$deleted = $session->load($images, ['id' => 10]);
+		$survivor = $session->load($images, ['id' => 12]);
+		$session->on(CommandHook::Enrich, static function (Command $command) use ($returning): void {
+			$command->returning->add($returning);
+		});
+		$bulk = $session->bulk($images);
+		$bulk->where($bulk->field('newsId')->eq(1))->delete();
+
+		self::assertTrue($session->flush());
+		self::assertTrue($session->recordStore->isDeleted($deleted));
+		self::assertFalse($session->recordStore->isDeleted($survivor));
+		self::assertSame(['DELETE'], $this->pdo->statements);
+	}
+
 	public function testBulkHookVetoKeepsTrackedRecordsUnpublishedAndRetryUsesOnlyTheDelete(): void
 	{
 		$registry = $this->imageRegistry();

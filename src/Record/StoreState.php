@@ -20,6 +20,9 @@ final class StoreState
 	/** @var array<int, array<string, Record>> collectionId => hash => Record */
 	public array $records = [];
 
+	/** @var array<array-key, true> Identities registered without observing a row. */
+	public array $unconfirmed = [];
+
 	/** @var array<int, array<string, array<string, Key>>> collectionId => uniqueSpec => encodedTuple => Key */
 	public array $uniqueIndexes = [];
 

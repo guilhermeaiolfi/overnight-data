@@ -117,7 +117,7 @@ The record stores only `firstName`. A field alias preserves the field's write pe
 | Veto a write or react to a commit | Register `ReportHook::BeforeCommit` or `ReportHook::Committed`. Check the [outcome contract](#what-a-successful-flush-means) before moving external effects. |
 | Restore or permanently delete a soft-deleted record, or persist audit events through `Auditable` | Use `SoftDeletes::restore()` and `forceDelete()` for a separate flush, or stage a keyed `perform()` in the current session. Mandatory audit entries run before commit. Best-effort entries run after commit. See the [working example](../behaviors.md#runnable-standalone-example). |
 
-The dependency plan orders each insert before commands that use its result. Each flush uses a private copy of the record store. Before SQL commit, the session applies the ordered write results to that copy and checks the indexes. If a check fails or a hook vetoes the transaction, the session discards the copy and keeps the pending edits for retry. After SQL commit is confirmed, the session swaps in the new state before running `BeforeReconciliation`. At that point a lookup sees the committed row, while the DTO still holds its earlier projection.
+The dependency plan orders each insert before commands that use its result. Each flush uses a private copy of the record store. Each command updates that copy and its indexes before the next execution hook runs. If a check fails or a hook vetoes the transaction, the session discards the copy and keeps the pending edits for retry. After SQL commit is confirmed, the session swaps in the new state before running `BeforeReconciliation`. At that point a lookup sees the committed row, while the DTO still holds its earlier projection.
 
 Collections can declare a schema-qualified table such as `crm.posts`. With the `app_` prefix, ON\Database addresses the table as `crm.app_posts`. Column expressions use the query alias or `app_posts` for an unaliased target. [SQLite coverage](../../tests/Database/Query/SchemaQualifiedTableTest.php) exercises reads, scoped writes and bulk operations with a homonymous table in another schema.
 
@@ -126,16 +126,20 @@ Collections can declare a schema-qualified table such as `crm.posts`. With the `
 A session checks that the connection is idle before invoking the first flush hook. The initial plan runs outside the transaction. All command enrichment runs inside the transaction, including the first round. An enrichment failure therefore triggers rollback. A later round scheduled by an `After` hook plans and enriches inside that same transaction and can see earlier writes.
 
 - The entire batch of change sets is frozen before the first planning hook. Add or replace commands during `Plan`. Use `primaryCommandFor()` to inspect the current command. Ordering with `after()` only references commands in the plan or completed in an earlier round.
-- Enrich the current command through its values, conditions, dependencies and requested return fields. The executor freezes it after enrichment. Freezing it during planning is rejected.
+- Declare dependencies during planning. Once ordered, each command runs its enrichers, including the default [field generation behavior](../behaviors.md#field-generation), immediately before execution. They can use earlier command results when setting values, conditions and requested return fields. The executor freezes it after enrichment. Freezing it during planning is rejected.
 - Schedule additional changes through `AfterExecution::schedule()`. The session checks the registry of commands, change sources and relation targets, including scheduled work. A failure in a later round rolls back earlier writes.
 
 For flat projections, `$intent->create('company')` can link a direct relation. A deeper creation such as `create('company.city')` is rejected before execution. Create the city through its immediate owner. Updating a mapped nested source with an explicit key remains supported.
 
-## Insert conflicts
+An enrichment hook can return a closure to continue in the next round. For a required input, return `$scope->retry($continuation, new RuntimeException('Missing input'))`. The dispatcher raises the error only if every pending hook fails to make progress through the final round. This lets another behavior supply the value later in the same round.
 
-In a `CommandHook::Enrich` handler for a create command, call `$command->recoverOn('tenant', 'code')` to accept a matching existing row. The fields must include a declared unique key. By default a conflict fails. Recovery also fails when the specified values disagree, different unique keys identify different rows, or the user lacks access to the existing row. The write scope still applies.
+A self-reference can use a PHP-generated field from the same update. If the database generates that field during the update, the session rejects the inferred assignment before SQL. The value becomes known only after execution, and issuing a second update could run the generator again.
 
-Recovery reads the primary key, match fields, submitted fields, database-generated values and fields requested by the command or referenced by dependent commands in the same round. A wildcard requests visible fields. Recovery requires permission to read the returned fields through `Get` for keyed rows or `List` for keyless rows. The session verifies read access before checking agreements against stored values. A missing recovered field never falls back to the proposed insert value.
+## Existing links and generated fields
+
+Ordinary creates are strict. When replacing a relation, the executor checks each requested membership against the transaction store after preceding writes. Calling `identify()` alone does not confirm a row exists. For a unique pair of endpoints, the database can confirm an existing link without updating its attributes. An unrelated unique conflict or ambiguous match fails the flush.
+
+The pivot record can be partial. A generated ID or database timestamp uses the same field definitions for new and existing rows. For example, `autoIncrement(true)` already registers an insert generator. An unrelated `note` stays unloaded unless a hook requests it, a dependent command references it or an agreement requires it. A wildcard requests visible fields. The write scope still applies. Reading an existing row also requires `Get` permission for keyed rows or `List` for keyless rows, including access to the returned fields. Only stored values can satisfy dependent writes after a conflict.
 
 Use `$outcome->wasInserted()` and `$outcome->wasRecovered()` to distinguish the two results. `$outcome->getKey()` returns the actual insert key, including explicit or generated composite components. A keyless row returns `null`. In an execution hook, `$scope->getResult($target)` gives the insert observation. Use `$scope->resolve($target->ref('field'))` for a field that a later command may have changed.
 
@@ -154,13 +158,25 @@ The session returns `true` on success, including when synchronization produced n
 
 Use `ReportHook::BeforeCommit` for a check that can still veto the writes. After commit and successful reconciliation, independent `AfterReconciliation` and `Committed` observers all get a chance to run, even if an earlier observer throws. A failed cache invalidation, for example, must not prevent a second observer from receiving confirmation. The caller receives a `PostCommitException` with the first hook error as its cause. If reconciliation itself fails, the session skips both points and reports `reconciled === false`. Discard that session. In either case the database has already committed.
 
-Schedule changes to managed rows from `ExecutionHook::After` so the next round runs before final checks. Reserve `BeforeCommit` for checks and independent transactional effects such as inserting an audit entry. A handler can issue SQL on the connection. Doing so against managed rows can invalidate checks already made by other handlers and leave staged values stale. The session does not replay validations or discover arbitrary SQL effects. On confirmed rollback it discards the staged changes.
+### Transaction hooks
 
-Calling `flush()` recursively on the same session raises a `LogicException`, including from before-flush and post-commit hooks. A hook can still queue work. Intents added before the batch is captured participate in this attempt. Intents added after capture stay pending for the next flush.
+The second argument of `ExecutionHook::After` is an `AfterExecution` scope. Its record lookup and SQL query see the writes already executed in this transaction. The session store and tracked DTOs still reflect the last commit and pending edits. Use `schedule()` for changes in this transaction. The second argument of `ReportHook::BeforeCommit` is a read-only `BeforeCommit` scope. Both scopes and queries created through them expire when their hook finishes.
+
+```php
+$session->on(ReportHook::BeforeCommit, static function (array $outcomes, BeforeCommit $tx) use ($posts, $key): void {
+    $record = $tx->getRecord($key);
+    $row = $tx->query($posts)->fetchOne($key);
+    if ($record?->get('title') !== $row['title']) {
+        throw new RuntimeException('Unexpected title');
+    }
+});
+```
+
+`FlushHook::Before` can queue intents for the current batch. After capture and until commit, session writes, writable hydration, manual loads and adoption raise `LogicException`. Queue future work in `ReportHook::Committed`. Recursive `flush()` calls are rejected throughout the lifecycle. Direct SQL that changes managed rows bypasses the transaction store and reconciliation.
 
 For a creation, correcting the key on the input DTO after a failed insert changes the next attempt. An explicit `identity()` must still agree with that DTO. The key of an existing record stays fixed. Synchronization and planning resolve previously unknown related records through the same attempt-local lookup. See the [identity tests](../../tests/ORM/Persistence/AttemptIdentityTest.php).
 
-From the start of the transaction through `BeforeReconciliation`, hooks can inspect transaction-visible data through ordinary queries. Writable query hydration, `adopt()` and `loadRelation()` raise `LogicException` in this interval. `load()` can attach a DTO using values already present on its confirmed record. `identify()` resolves already-known rows and rejects unknown keys until the store unlocks after `BeforeReconciliation`. During the transaction, use the original creation intent to refer to a new row. Queue deferred work on unloaded rows in `AfterReconciliation` or `Committed`. See the [isolation tests](../../tests/ORM/Persistence/FlushIsolationTest.php).
+During `BeforeReconciliation`, the committed store is visible but still locked. `identify()` can resolve known rows. Wait for `Committed` to attach new projections. See the [isolation tests](../../tests/ORM/Persistence/FlushIsolationTest.php).
 
 After a confirmed rollback the captured intents are editable again by `RolledBack`, `Failed` and `Finished` handlers. After commit, `AfterReconciliation` and `Committed` can attach projections from the published state. Mutating internal records or projection baselines directly bypasses session guarantees.
 
@@ -172,13 +188,15 @@ An existing owner needs a complete baseline before changing a HasOne reference. 
 
 Pass a custom `ConversionGateway` to the session via `gateway: $gateway`. The default query executor, DTO mapper, write executor, bulk query translator and scope translator use the same gateway. A caller-supplied `queryExecutor` owns its read conversions. The [conversion tests](../../tests/ORM/Execution/WriteConversionTest.php) cover JSON, date and time fields, generated values and a custom key mapping. For example, a PHP identity of `'a1'` can map to `'db:a1'`. The internal key, record store, relation endpoints and predicates use `'db:a1'`. Both `$query->fetchOne('a1')` and `$query->fetchOne($record->getKey())` expose `'a1'`. The latter reuses the canonical identity without applying the PHP encoder twice.
 
-For an individual INSERT, the ORM supplies physical unique keys, the auto-increment hint and any named sequence on the generated identity field. ON\Database handles driver-specific `lastInsertId()` results. SQLite can generate a valid row ID of zero. ON\Database chooses how to recover the identity. Additional requested or generated fields can require a read by a stable unique key after triggers. For a DELETE by identity with a requested projection, ON\Database returns the removed row using native support or a guarded locking read. A missing match exposes no row. These operations can use a savepoint within the flush transaction. See the [generated key tests](../../tests/ORM/Execution/GeneratedIdentityTest.php).
+The ORM calls `ON\Database` through `$database->insert($command)` and requests every generated field it needs, including missing primary key components. The database layer discovers physical keys and chooses how to retrieve the stored values after immediate triggers. No identity hints are required. Without native returning or an automatic identity, fallback requires a complete, usable unique index in the database. Declaring a key only in Data cannot establish database uniqueness. After external schema changes, call `$database->clearSchemaCache()` before new writes. For a DELETE by identity with a requested projection, ON\Database returns the removed row using native support or a guarded locking read. A missing match exposes no row. These operations can use a savepoint within the flush transaction. See the [generated key tests](../../tests/ORM/Execution/GeneratedIdentityTest.php).
 
 ### Bulk writes
 
 Bulk updates and deletes require an effective user filter or an explicit `all()`. A required scope alone cannot authorize a bulk write. For example, `notIn([])` matches every row and cannot satisfy the filter requirement. Calling `all()` still preserves required scopes. See the [bulk filter tests](../../tests/ORM/Execution/BulkWriteFilterTest.php).
 
 Use `$session->bulk($collection)` when the same change applies to a selection. A simple update with no tracked candidates, generated fields or extra checks can run as one statement without hydrating records. A hook sees one collective command. This path cannot stand in for separate authorizations, distinct values or per-record dependencies.
+
+ON\Database chooses how to verify a write. The session uses the same read mode for tracked rows and tenant checks as the database executor uses for the update. Support for FOR UPDATE alone does not determine whether verification needs a lock.
 
 For a plain bulk update on MySQL or MariaDB, the session checks tracked keys against the filter with a locking read. It reads back only the matching tracked rows, even if another connection already stored the requested values and the UPDATE reports zero changes. The session publishes the refreshed fields to records and writable DTOs after commit. This subset cannot establish the total match count, so `matchedRows` remains null unless the database reports it.
 
@@ -294,6 +312,8 @@ A writable query uses each occurrence's selected PHP values as its edit baseline
 The store combines fields from selected sources and relation loaders by declared identity as rows arrive. Each supplied field replaces its previous value, including when the new value is null. Omitted fields keep their values. Aliases for the same field within one source row must agree. A failed fetch, mapping or attachment restores the previous values, indexes, slices and attachments.
 
 A known-key relation load uses the same publication process. The owner tuple is only a correlation input. Unkeyed through rows supply neither persistent identities nor complete through-row coverage.
+
+Declare database-generated pivot identities explicitly with `autoIncrement(true)`. Ordinary creates use a strict INSERT. A unique membership uses `ON\Database`’s `insertOrMatch($command, $matchColumns)` with the physical endpoint columns and an explicit return projection. On a duplicate, only the endpoints identify the stored row. Other values apply only to a new link, even when one would conflict with a different row. A successful match publishes the stored identity without changing either row. If no link matches, the duplicate error propagates. SQL Server does not support this matching operation.
 
 A projection can know its related endpoints even when the through collection has no primary key. For unique endpoint pairs, the database establishes whether a link exists. Attaching the same pair again preserves the existing row and its attributes in the database, even without a tracked DTO. To load an additional attribute from an existing link into the store, request it with `$command->returning->add('note')` in the through collection's enrichment hook. A confirmed targeted unlink removes that endpoint. For attaches and replacements on tracked owners, the session verifies visible membership before commit using scoped list queries batched by relation and owner key. These queries run with the session's read permissions. Projections of the same owner share the result. Filtered projections retain their limited coverage, and reconciliation runs without querying the database.
 

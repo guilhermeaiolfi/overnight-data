@@ -10,6 +10,7 @@ use function in_array;
 use InvalidArgumentException;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Definition\Field\Generator\When;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Support\ReturningFields;
 use ON\Data\ORM\Support\WhereArguments;
@@ -26,6 +27,7 @@ use ON\Database\Query\Condition\ConditionInterface;
 use ON\Database\Query\Condition\ConditionList;
 use ON\Database\Query\Expression\ColumnExpr;
 use ON\Database\Query\Tag\TagSet;
+use RuntimeException;
 use function sprintf;
 use UnitEnum;
 
@@ -71,8 +73,8 @@ final class Command
 	/** @var list<ChangeSet|RelationLink> */
 	private array $observes = [];
 
-	/** @var list<string> An empty policy requires a new row. */
-	private array $recoveryFields = [];
+	/** @var list<string> Logical endpoints of a requested membership. */
+	private array $endpoints = [];
 
 	/** @var list<array{0: string, 1: mixed}> Shared-column value agreements (validated after resolving ValueRefs). */
 	private array $agreements = [];
@@ -256,6 +258,17 @@ final class Command
 		return $this->allowAll;
 	}
 
+	/** @param array<string, string> $fields @return array<string, string> */
+	public function getUpdatedInputs(array $fields): array
+	{
+		if ($this->kind !== ChangeOperation::Update) {
+			return [];
+		}
+
+		return array_filter($fields, fn (string $field): bool => $this->values->has($field)
+			|| $this->getCollection()->getField($field)->isGeneratedWhen(When::UPDATE));
+	}
+
 	public function after(Command ...$dependencies): self
 	{
 		$this->assertMutable();
@@ -312,34 +325,23 @@ final class Command
 		return $this->observes;
 	}
 
-	/** Accept an existing row only when these logical fields agree with the insert. */
-	public function recoverOn(string $field, string ...$others): self
+	/**
+	 * @internal A relation requests membership. Defaults apply only to new links.
+	 * @param array<string, mixed> $endpoints
+	 * @param array<string, mixed> $defaults
+	 */
+	public static function link(Record $pivot, array $endpoints, array $defaults = []): self
 	{
-		$this->assertMutable();
-		if ($this->kind !== ChangeOperation::Create) {
-			throw new LogicException('Only INSERT commands can recover an existing row.');
-		}
-		$fields = array_unique([$field, ...$others]);
-		foreach ($fields as $name) {
-			if (! $this->getCollection()->hasField($name)) {
-				throw new InvalidArgumentException("Unknown recovery field '{$name}'.");
-			}
-		}
-		foreach ($this->getCollection()->getUniqueKeys() as $key) {
-			if (array_diff($key, $fields) === []) {
-				$this->recoveryFields = array_values($fields);
+		$command = self::fromChangeSet(ChangeSet::create($pivot)->set($endpoints + $defaults));
+		$command->endpoints = array_keys($endpoints);
 
-				return $this;
-			}
-		}
-
-		throw new InvalidArgumentException('INSERT recovery must include a complete declared unique key.');
+		return $command;
 	}
 
-	/** @return list<string> */
-	public function getRecoveryFields(): array
+	/** @internal @return list<string> */
+	public function getEndpoints(): array
 	{
-		return $this->recoveryFields;
+		return $this->endpoints;
 	}
 
 	public function requireSame(string $field, mixed $value): self
@@ -488,6 +490,25 @@ final class Command
 			}
 		}
 
+		// An inferred self-reference uses this assignment, including a PHP-generated
+		// value. A second UPDATE would run the generator again.
+		$target = $this->getRecord();
+		if ($target !== null && $this->kind === ChangeOperation::Update) {
+			foreach ($this->values->getAll() as $name => $value) {
+				if (! $value instanceof ValueRef || $this->values->getOrigin($name) !== Origin::Inferred
+					|| $target->getIdentity() !== $value->record->getIdentity()) {
+					continue;
+				}
+				$source = $value->getFieldName();
+				$field = $target->collection->getField($source);
+				if ($field->isGeneratedWhen(When::UPDATE) && $field->isDatabaseGenerated()) {
+					throw new RuntimeException("Cannot assign '{$name}' from database-generated '{$source}' in the same UPDATE.");
+				}
+				if ($this->values->has($source)) {
+					$this->values->set($name, $this->values->get($source), Origin::Inferred);
+				}
+			}
+		}
 		$this->captureAuthorizedValues();
 		$this->conditions = $this->conditions->cloneList();
 		$this->frozen = true;

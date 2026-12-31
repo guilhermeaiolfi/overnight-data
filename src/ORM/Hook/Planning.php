@@ -55,7 +55,7 @@ final class Planning
 	{
 		$attempt = $this->active();
 
-		return $this->records ?? $attempt->recordStore ?? new RecordStore();
+		return $this->records ?? $attempt->getStore() ?? new RecordStore();
 	}
 
 	public function isCreating(Record $record): bool

@@ -75,6 +75,15 @@ final readonly class Record
 		return false;
 	}
 
+	/**
+	 * @param array<string, string> $fields Destination fields mapped to source fields.
+	 * @return array<string, scalar|null|ValueRef>
+	 */
+	public function references(array $fields): array
+	{
+		return array_map(fn (string $name) => $this->has($name) ? $this->get($name) : $this->ref($name), $fields);
+	}
+
 	public function ref(string $field): ValueRef
 	{
 		return ValueRef::fieldOf($this, $field);

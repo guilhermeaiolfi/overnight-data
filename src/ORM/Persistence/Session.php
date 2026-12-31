@@ -13,6 +13,7 @@ use InvalidArgumentException;
 use function is_array;
 use function is_object;
 use LogicException;
+use ON\Data\Behavior\FieldGenerators;
 use ON\Data\Database\Query\SelectExecutor;
 use ON\Data\Database\QueryExecutorInterface;
 use ON\Data\DataRuntime;
@@ -39,6 +40,7 @@ use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Hook\SyncHook;
+use ON\Data\ORM\Hook\TransactionQueryExecutor;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\NestedCreations;
 use ON\Data\ORM\Reconciliation\PublishedRecordChanges;
@@ -46,7 +48,6 @@ use ON\Data\ORM\Reconciliation\Reconciler;
 use ON\Data\ORM\Reconciliation\ReconciliationReport;
 use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
-use function ON\Data\ORM\Relation\relationOwnerCollection;
 use ON\Data\ORM\Relation\RelationReadback;
 use ON\Data\ORM\Representation\RepresentationAttacher;
 use ON\Data\ORM\Representation\RepresentationTracker;
@@ -122,6 +123,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	private array $pending = [];
 
 	private bool $flushInProgress = false;
+	private bool $batchCaptured = false;
 
 	/** Set only if internal publish/reconciliation fails AFTER commit (prevents replaying writes/diffs). */
 	private bool $reconciliationCorrupted = false;
@@ -279,6 +281,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		RepresentationSchema $schema,
 		Key|array|int|string|float|bool|null $identity = null,
 	): static {
+		$this->assertCanWrite();
 		$schema->assertWritable();
 		$colDef = $this->bindCollection($schema->getCollection());
 		$normalizedKey = $identity !== null ? $this->normalizeKey($colDef, $identity) : null;
@@ -295,6 +298,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	/** Run a managed read against isolated rows and collect only its new or changed attachments. */
 	public function read(Closure $operation): mixed
 	{
+		$this->assertCanWrite();
 		$outer = $this->attacher;
 		$pending = new RepresentationTracker($outer->tracker);
 		$result = $outer->recordStore->transaction(function (RecordStore $store) use ($operation, $outer, $pending) {
@@ -355,6 +359,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	 */
 	public function bulk(CollectionInterface|SelectQuery $target): BulkBuilder
 	{
+		$this->assertCanWrite();
 		if ($target instanceof CollectionInterface) {
 			$this->bindCollection($target);
 		} elseif ($target->getFrom() instanceof CollectionInterface) {
@@ -369,6 +374,8 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	 */
 	public function relation(object $owner, string $relation): RelationHandle
 	{
+		$this->assertCanWrite();
+
 		return new RelationHandle($this, $owner, $relation);
 	}
 
@@ -386,6 +393,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		array|object $data,
 		CollectionInterface|RepresentationSchema $target,
 	): WriteIntent {
+		$this->assertCanWrite();
 		$schema = $target instanceof RepresentationSchema ? $target : null;
 		if ($schema !== null) {
 			$schema->assertWritable();
@@ -415,6 +423,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		array|object $data,
 		CollectionInterface|RepresentationSchema|null $target = null,
 	): WriteIntent {
+		$this->assertCanWrite();
 		$schema = $target instanceof RepresentationSchema ? $target : null;
 		if ($schema !== null) {
 			$schema->assertWritable();
@@ -496,6 +505,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	/** @internal */
 	public function addPendingBulk(PendingBulkWrite $bulk): void
 	{
+		$this->assertCanWrite();
 		$this->pending[] = $bulk;
 	}
 
@@ -507,6 +517,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	 */
 	public function perform(CollectionInterface $collection, UnitEnum $permission, Key|array|int|string|float|bool $key, array $values = []): void
 	{
+		$this->assertCanWrite();
 		$collection = $this->bindCollection($collection);
 		$operation = $this->access->operationFor($collection, $permission);
 		$record = $this->resolveRecord($this->identify($collection, $key));
@@ -518,18 +529,20 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	/** Agenda remo??o individual de um EntityRef, WriteIntent v?lido, DTO rastreado ou Record. */
 	public function delete(object $target): void
 	{
+		$this->assertCanWrite();
 		$this->pending[] = $this->resolveRecord($target);
 	}
 
 	/**
 	 * Ingest a confirmed database row into RecordStore and, when $dto is provided, track its projection
 	 * with the shared RepresentationSchema.
-	 * While flush writes are awaiting publication, accepts only values already confirmed on the Record.
+	 * Managed loads are closed after batch capture until SQL commit.
 	 *
 	 * @param array<string, mixed> $row
 	 */
 	public function load(CollectionInterface $collection, array $row, ?object $dto = null, ?RepresentationSchema $schema = null): Record
 	{
+		$this->assertCanWrite();
 		if ($dto !== null) {
 			$schema ??= $this->defaultSchemaFor($collection);
 			$schema->assertWritable();
@@ -574,24 +587,25 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		bool $filtered = false,
 		?string $orderSpec = null,
 	): array {
+		$this->assertCanWrite();
 		$this->attacher->recordStore->assertUnlocked('Cannot publish reads to the Session while flush writes are unpublished.');
-		$this->bindCollection(relationOwnerCollection($relation));
+		$this->bindCollection($relation->getRelationPath()->getSource());
 		$this->bindCollection(RelationTarget::requireFixed($relation)->getCollection());
 
 		$ownerRecord = $ownerDto === null ? null : $this->attacher->tracker->getRecord($ownerDto);
 		if ($ownerDto !== null && $ownerRecord === null) {
 			throw new RuntimeException('Owner DTO must be tracked before calling loadRelation().');
 		}
-		if ($ownerRecord !== null && $ownerRecord->collection !== relationOwnerCollection($relation)) {
+		if ($ownerRecord !== null && $ownerRecord->collection !== $relation->getRelationPath()->getSource()) {
 			throw new RuntimeException('Owner DTO belongs to a different collection.');
 		}
 		$names = $relation->getRelationPath()->ownerKeyPairing()->getLeftFields();
 		if (! array_is_list($ownerKeyValues) || count($names) !== count($ownerKeyValues)) {
 			throw new InvalidArgumentException('Expected the complete, ordered relation key.');
 		}
-		$ownerKeyValues = array_values(FieldValues::fromPhp(relationOwnerCollection($relation), array_combine($names, $ownerKeyValues), $this->gateway));
+		$ownerKeyValues = array_values(FieldValues::fromPhp($relation->getRelationPath()->getSource(), array_combine($names, $ownerKeyValues), $this->gateway));
 
-		$result = $this->query(relationOwnerCollection($relation))->fetchRelationByKey(
+		$result = $this->query($relation->getRelationPath()->getSource())->fetchRelationByKey(
 			$relation->getName(),
 			$ownerKeyValues,
 			$ownerRecord?->getKey(),
@@ -627,7 +641,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	/** @return array{members: list<Record>, coverage: RelationCoverage} */
 	public function navigate(RelationInterface $relation, Record $owner): array
 	{
-		$this->bindCollection(relationOwnerCollection($relation));
+		$this->bindCollection($relation->getRelationPath()->getSource());
 		$this->bindCollection($owner->collection);
 		if ($relation instanceof FixedTargetRelationInterface) {
 			$this->bindCollection($relation->getCollection());
@@ -638,6 +652,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 	public function ignore(object $dto): void
 	{
+		$this->assertCanWrite();
 		$this->attacher->tracker->ignore($dto);
 	}
 
@@ -649,6 +664,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	 */
 	public function attachAll(object $owner, string $relation, array $targets): static
 	{
+		$this->assertCanWrite();
 		if ($targets === []) {
 			throw new InvalidArgumentException("attach() on relation '{$relation}' requires at least one target.");
 		}
@@ -677,6 +693,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	 */
 	public function detachAll(object $owner, string $relation, array $targets): static
 	{
+		$this->assertCanWrite();
 		if ($targets === []) {
 			throw new InvalidArgumentException("detach() on relation '{$relation}' requires at least one target.");
 		}
@@ -699,6 +716,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	/** @param list<object|int|string|float|bool|array<string, mixed>> $targets */
 	public function replace(object $owner, string $relation, array $targets): static
 	{
+		$this->assertCanWrite();
 		$ownerRec = $this->resolveRecord($owner);
 		$relDef = $this->resolveWritableRelation($ownerRec, $relation);
 		if ($relDef->getCardinality() === RelationCardinality::SINGLE && count($targets) > 1) {
@@ -727,6 +745,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	 */
 	public function setSingularRelation(object $owner, string $relation, object|int|string|float|bool|array $target): void
 	{
+		$this->assertCanWrite();
 		$ownerRec = $this->resolveRecord($owner);
 		$relDef = $this->resolveWritableRelation($ownerRec, $relation);
 		if ($relDef->getCardinality() !== RelationCardinality::SINGLE) {
@@ -739,6 +758,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	/** @internal Usado por RelationHandle::clear(). */
 	public function clearRelation(object $owner, string $relation): void
 	{
+		$this->assertCanWrite();
 		$ownerRec = $this->resolveRecord($owner);
 		$definition = $this->resolveWritableRelation($ownerRec, $relation);
 		if ($definition->getCardinality() === RelationCardinality::SINGLE) {
@@ -787,13 +807,31 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			return $this->flushAttempt($now, $forceRollback);
 		} finally {
 			$this->flushInProgress = false;
+			$this->batchCaptured = false;
+		}
+	}
+
+	private function assertCanWrite(): void
+	{
+		if ($this->batchCaptured) {
+			throw new LogicException('The flush batch is closed. Schedule work through AfterExecution or queue it after commit.');
+		}
+		if ($this->executor->isIndeterminate() || $this->reconciliationCorrupted) {
+			throw new LogicException('The Session is no longer usable. Open a new Session.');
 		}
 	}
 
 	private function flushAttempt(?DateTimeImmutable $now, bool $forceRollback): bool
 	{
 		$this->lastReconciliation = ReconciliationReport::empty();
-		$attempt = new Attempt($now ?? new DateTimeImmutable(), $this->recordStore, $this->access, $this->bindCollection(...));
+		$attempt = new Attempt(
+			$now ?? new DateTimeImmutable(),
+			$this->recordStore,
+			$this->access,
+			$this->bindCollection(...),
+			fn (CollectionInterface $collection, Closure $check) => $this->query($collection)
+				->forExecution(new TransactionQueryExecutor($this->queryExecutor, $check)),
+		);
 
 		$runtime = null;
 		$install = $this->execution->behaviors->writeHookInstaller(
@@ -802,6 +840,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 					->withoutBehaviors();
 			},
 			$this->execution->user,
+			defaults: [FieldGenerators::class => []],
 		);
 		$hooks = $this->hooks->forAttempt(function (string $name, HookRegistry $hooks) use ($install): array {
 			$collection = $this->registry?->resolveCollection($name);
@@ -816,7 +855,6 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$stage = 'execution';
 		/** @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}> $batch */
 		$batch = [];
-		$batchCaptured = false;
 		$evidence = new SyncObservationSnapshot();
 		$sync = new Synchronizer(resolveReference: $attempt->reference(...), gateway: $this->gateway);
 
@@ -831,7 +869,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			// Single atomic capture of this attempt's batch, isolating any later writes.
 			$batch = $this->pending;
 			$this->pending = [];
-			$batchCaptured = true;
+			$this->batchCaptured = true;
 
 			foreach ($batch as $item) {
 				if ($item instanceof WriteIntent) {
@@ -879,7 +917,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$attempt->plan($changeSets, $hooks, $this->services, $nestedCreations);
 		} catch (Throwable $e) {
 			// Pre-transaction failure: release intents for retry, restore the batch, and dispatch Failed + Finished.
-			if ($batchCaptured) {
+			if ($this->batchCaptured) {
 				$this->releasePendingBatch($batch);
 			}
 			$cols = $attempt->participatingCollections();
@@ -903,7 +941,8 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 					$evidence,
 				);
 			},
-			onCommitted: static function () use ($batch, $attempt): void {
+			onCommitted: function () use ($batch, $attempt): void {
+				$this->batchCaptured = false;
 				foreach ($batch as $item) {
 					if ($item instanceof WriteIntent) {
 						$item->markCommitted($item->getOperation() === ChangeOperation::Create ? $attempt->getResult($item->getInternalRecord()) : null);

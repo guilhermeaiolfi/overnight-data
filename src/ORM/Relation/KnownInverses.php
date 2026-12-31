@@ -102,7 +102,8 @@ final class KnownInverses
 		RecordStore $recordStore,
 		Attempt $attempt,
 	): iterable {
-		$fk = foreignKeyFieldMap($relation, $onOwner);
+		$keys = RelationTarget::requireFixed($relation)->getKeyPairing();
+		$fk = ($onOwner ? $keys : $keys->reverse())->getMap();
 		$targetCollection = RelationTarget::requireFixed($relation)->getCollection();
 		$parents = $onOwner ? $targetCollection : $owner->collection;
 		$children = $onOwner ? $owner->collection : $targetCollection;
@@ -215,7 +216,7 @@ final class KnownInverses
 		foreach ($owner->getRelations() as $candidate) {
 			if ($candidate instanceof FixedTargetRelationInterface && self::eligibleForeignKeySide($candidate) === $onOwner
 				&& $candidate->getCollection() === $target
-				&& foreignKeyFieldMap($candidate, $onOwner) == $fk
+				&& ($onOwner ? $candidate->getKeyPairing() : $candidate->getKeyPairing()->reverse())->getMap() == $fk
 			) {
 				$names[] = $candidate->getName();
 			}

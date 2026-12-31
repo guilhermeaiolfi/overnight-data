@@ -43,10 +43,9 @@ final class AttemptUpsertInsertTest extends TestCase
 		$attempt = new Attempt(new DateTimeImmutable(), $store);
 
 		// 1. New create
-		$created = $attempt->upsert($pivot, ['owner' => 1, 'target' => 2], agreements: [['owner', 1]])->recoverOn('owner', 'target');
+		$created = $attempt->upsert($pivot, ['owner' => 1, 'target' => 2], agreements: [['owner', 1]]);
 		self::assertInstanceOf(Command::class, $created);
 		self::assertSame(ChangeOperation::Create, $created->kind);
-		self::assertSame(['owner', 'target'], $created->getRecoveryFields());
 		self::assertSame([['owner', 1]], $created->getAgreements());
 		self::assertCount(1, $attempt->getCommands());
 

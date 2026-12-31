@@ -56,7 +56,7 @@ final class RelationDispatcher
 		$planner = RelationMetadataResolver::plannerFor($relation, $services)
 			?? throw new RuntimeException(sprintf(
 				"Relation '%s.%s' (%s) is read-only or has no configured planner.",
-				relationOwnerCollection($relation)->getName(),
+				$relation->getRelationPath()->getSource()->getName(),
 				$relation->getName(),
 				$relation::class,
 			));

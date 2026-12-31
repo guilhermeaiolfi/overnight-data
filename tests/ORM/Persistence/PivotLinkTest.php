@@ -7,6 +7,7 @@ namespace Tests\ON\Data\ORM\Persistence;
 use ON\Data\Behavior\SoftDeletes;
 use ON\Data\Database\Schema\RegistrySchemaBuilder;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\M2MRelation;
@@ -15,8 +16,11 @@ use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Relation\Planning\ManyToManyPlanner;
+use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
+use PDO;
+use PDOStatement;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -126,6 +130,65 @@ final class PivotLinkTest extends TestCase
 		self::assertSame(['tenant', 'people'], $reverse->getTargetRelation()->getInnerKeys());
 	}
 
+	#[TestWith(['cold'])]
+	#[TestWith(['identified'])]
+	#[TestWith(['loaded'])]
+	#[TestWith(['delete'])]
+	#[TestWith(['bulk delete'])]
+	public function testReplacementUsesMembershipAtExecution(string $prior): void
+	{
+		$pdo = new class ('sqlite::memory:') extends PDO {
+			public array $statements = [];
+
+			public function prepare(string $query, array $options = []): PDOStatement|false
+			{
+				$this->statements[] = $query;
+
+				return parent::prepare($query, $options);
+			}
+		};
+		$db = Database::fromPdo($pdo);
+		$db->sql('CREATE TABLE people (id INTEGER PRIMARY KEY)');
+		$db->sql('CREATE TABLE links (person INTEGER, other INTEGER, note TEXT, PRIMARY KEY(person, other))');
+		$db->sql('INSERT INTO people VALUES (1), (2)');
+		$db->sql("INSERT INTO links VALUES (1, 2, 'keep')");
+		$definitions = new Definitions();
+		$people = $definitions->collection('people')->primaryKey('id');
+		$people->field('id', 'int');
+		$people->manyToMany('friends', 'people')->innerKey('id')->outerKey('id')
+			->through('links')->innerKey('person')->outerKey('other');
+		$links = $definitions->collection('links')->primaryKey('person', 'other');
+		$links->field('person', 'int');
+		$links->field('other', 'int');
+		$links->field('note', 'string')->nullable(true);
+		$registry = $definitions->build();
+		$session = new Session($db, $registry);
+		$links = $registry->getCollection('links');
+		$owner = $session->identify($registry->getCollection('people'), 1);
+		$pair = ['person' => 1, 'other' => 2];
+		if ($prior === 'identified') {
+			$db->sql('DELETE FROM links');
+			$session->identify($links, $pair);
+		} elseif ($prior !== 'cold') {
+			$existing = $session->load($links, $pair);
+			if ($prior === 'delete') {
+				$session->delete($existing);
+			} elseif ($prior === 'bulk delete') {
+				$bulk = $session->bulk($links);
+				$bulk->where($bulk->field('person')->eq(1))->delete();
+			}
+		}
+		$session->relation($owner, 'friends')->replace([2]);
+		$pdo->statements = [];
+		self::assertTrue($session->flush());
+		if ($prior === 'cold' || $prior === 'loaded') {
+			self::assertSame([], preg_grep('/^SELECT/i', $pdo->statements));
+			self::assertCount($prior === 'cold' ? 1 : 0, preg_grep('/^INSERT/i', $pdo->statements));
+		}
+		self::assertSame($pair, $session->recordStore->find($links->getKey($pair))->getFields());
+		self::assertSame([$pair + ['note' => in_array($prior, ['cold', 'loaded'], true) ? 'keep' : null]], $db->fetchAll('SELECT * FROM links'));
+	}
+
 	public function testProjectionLoadsOnlyTheMappedEndpointAndWritesItsFields(): void
 	{
 		$defs = new Definitions();
@@ -179,9 +242,9 @@ final class PivotLinkTest extends TestCase
 	{
 		$db = Database::sqliteMemory();
 		$db->sql('CREATE TABLE people (person_id INTEGER PRIMARY KEY)');
-		$db->sql('CREATE TABLE follows (id INTEGER PRIMARY KEY, follower_id INTEGER, followed_id INTEGER, note TEXT, UNIQUE (follower_id, followed_id))');
+		$db->sql('CREATE TABLE follows (id INTEGER PRIMARY KEY, follower_id INTEGER, followed_id INTEGER, note TEXT, stamp TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE (follower_id, followed_id))');
 		$db->sql('INSERT INTO people VALUES (1), (2), (3)');
-		$db->sql("INSERT INTO follows VALUES (11, 1, 2, 'keep'), (12, 2, 1, 'reverse')");
+		$db->sql("INSERT INTO follows VALUES (11, 1, 2, 'keep', '2001-01-01 00:00:00'), (12, 2, 1, 'reverse', '2002-01-01 00:00:00')");
 		$definitions = new Definitions();
 		$people = $definitions->collection('people')->primaryKey('id');
 		$people->field('id', 'int')->column('person_id');
@@ -196,6 +259,7 @@ final class PivotLinkTest extends TestCase
 		$pivot->field('follower', 'int')->column('follower_id');
 		$pivot->field('followed', 'int')->column('followed_id');
 		$pivot->unique(['follower', 'followed']);
+		$pivot->field('stamp', 'string')->generator(DatabaseGenerator::class);
 		$pivot->field('note', 'string')->nullable(true);
 		$registry = $definitions->build();
 		$session = new Session($db, $registry);
@@ -204,7 +268,7 @@ final class PivotLinkTest extends TestCase
 		self::assertFalse($links->isGenerated());
 		if ($readNote) {
 			$session->forCollection($links)->on(CommandHook::Enrich, static function (Command $command): void {
-				if ($command->getRecoveryFields() !== []) {
+				if ($command->kind === ChangeOperation::Create) {
 					$command->returning->add('note');
 				}
 			});
@@ -216,6 +280,10 @@ final class PivotLinkTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame($known->getIdentity(), $session->recordStore->find($links->getKey(11))->getIdentity());
 		$recovered = $session->recordStore->getCurrent($known);
+		self::assertSame('2001-01-01 00:00:00', $recovered->get('stamp'));
+		$created = $session->recordStore->find($links->getKey(13));
+		self::assertSame($db->fetchOne('SELECT stamp FROM follows WHERE id = 13')['stamp'], $created->get('stamp'));
+		self::assertSame($readNote, $created->has('note'));
 		self::assertSame($readNote, $recovered->has('note'));
 		if ($readNote) {
 			self::assertSame('keep', $recovered->get('note'));

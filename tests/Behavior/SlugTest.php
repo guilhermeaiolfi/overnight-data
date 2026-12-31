@@ -254,12 +254,12 @@ final class SlugTest extends TestCase
 		$session->flush();
 	}
 
-	public function testUnresolvedGeneratedKeyCannotSilentlyDisappearFromSlugText(): void
+	public function testGeneratedKeyIsAvailableAsASlugSource(): void
 	{
 		[$runtime, $registry] = $this->categoryRuntime(['from' => ['category_id', 'title']]);
-		$this->expectException(InvalidArgumentException::class);
-		$this->expectExceptionMessage("Slug source 'category_id'");
 		$this->create($runtime->forUser(null), $registry, 'categories', ['name' => 'Tech', 'posts' => [['title' => 'New']]]);
+		$query = $runtime->forUser(null)->query($registry->getCollection('posts'));
+		self::assertSame('1-new', $query->select($query->field('slug'))->fetchOne(1)['slug']);
 	}
 
 	public function testUnicodeNormalizationTruncationFallbackAndPartitionsWithValueRef(): void

@@ -29,6 +29,7 @@ use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
+use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
@@ -39,6 +40,7 @@ use ON\Database\Query\SelectBuilder;
 use RuntimeException;
 use function spl_object_id;
 use function sprintf;
+use Throwable;
 use function usort;
 
 /**
@@ -54,8 +56,9 @@ use function usort;
  */
 final class Attempt
 {
-	/** @var ?Closure(ValueRef): (scalar|null|ValueRef) */
-	private ?Closure $resolveReference = null;
+	private ?RecordStore $transaction = null;
+	/** @var array<array-key, array<string, true>> */
+	private array $changedFields = [];
 
 	/** @var list<ChangeSet> */
 	private array $scheduled = [];
@@ -116,6 +119,7 @@ final class Attempt
 	private array $participatingCollections = [];
 
 	private bool $stalled = false;
+	private ?Throwable $stallReason = null;
 	private int $progressVersion = 0;
 
 	private array $plannedRelations = [];
@@ -146,6 +150,7 @@ final class Attempt
 		public readonly ?RecordStore $recordStore = null,
 		private readonly ?SessionAccess $access = null,
 		private readonly ?Closure $bindCollection = null,
+		private readonly ?Closure $query = null,
 	) {
 		$this->plan = new Plan();
 	}
@@ -214,8 +219,10 @@ final class Attempt
 			if ($tuple === null) {
 				continue;
 			}
-			$existing = $this->findInsertedRow($collection, $uk, $tuple)
-				?? $this->recordStore?->query(new RecordSlice($collection, $uk, $tuple))->getOne();
+			$existing = $this->getStore()?->query(new RecordSlice($collection, $uk, $tuple))->getOne();
+			if ($existing === null && ($this->transaction === null || ! $collection->hasPrimaryKey())) {
+				$existing = $this->findInsertedRow($collection, $uk, $tuple);
+			}
 			if ($existing === null) {
 				continue;
 			}
@@ -411,6 +418,19 @@ final class Attempt
 	public function markStalled(bool $stalled): void
 	{
 		$this->stalled = $stalled;
+		$this->stallReason = null;
+	}
+
+	/** @internal Retain the first unresolved dependency only for this round. */
+	public function onStall(Throwable $reason): void
+	{
+		$this->stallReason ??= $reason;
+	}
+
+	/** @internal */
+	public function getStallReason(): ?Throwable
+	{
+		return $this->stallReason;
 	}
 
 	/** Return the primary Command for $record in this attempt, if any. */
@@ -537,7 +557,7 @@ final class Attempt
 			}
 		}
 
-		$recordStore = $this->recordStore ?? new RecordStore();
+		$recordStore = $this->getStore() ?? new RecordStore();
 
 		$replacements = [];
 		foreach (['unlink', 'link', 'replace'] as $phase) {
@@ -633,13 +653,51 @@ final class Attempt
 		return $batch;
 	}
 
-	/**
-	 * @internal
-	 * @param ?Closure(ValueRef): (scalar|null|ValueRef) $reader
-	 */
-	public function setReferenceResolver(?Closure $reader): void
+	public function query(CollectionInterface $collection, Closure $check): SelectQuery
 	{
-		$this->resolveReference = $reader;
+		if ($this->transaction === null || $this->query === null) {
+			throw new LogicException('Transaction queries require an active Session flush.');
+		}
+
+		return ($this->query)($collection, $check);
+	}
+
+	public function useTransaction(?RecordStore $store): void
+	{
+		$this->transaction = $store;
+	}
+
+	public function getStore(): ?RecordStore
+	{
+		return $this->transaction ?? $this->recordStore;
+	}
+
+	/** @return array<array-key, array<string, true>> */
+	public function getChangedFields(): array
+	{
+		return $this->changedFields;
+	}
+
+	/** @param array<string, mixed> $values */
+	public function ingest(Record $record, array $values): void
+	{
+		$store = $this->transaction ?? throw new LogicException('Write results require an active transaction.');
+		$record = $this->getResult($record);
+		$current = $store->ingest($record->collection, $values, $record);
+		$id = $current->getIdentity();
+		foreach ($values as $field => $_) {
+			$this->changedFields[$id][$field] = true;
+		}
+	}
+
+	public function readReference(ValueRef $reference): int|float|string|bool|null
+	{
+		$value = $this->resolve($reference);
+		if ($value instanceof ValueRef) {
+			throw new RuntimeException("Unresolved ValueRef '{$reference->record->collection->getName()}.{$reference->getFieldName()}'.");
+		}
+
+		return $value;
 	}
 
 	/** @internal Record a provisional Outcome in exact execution order. */
@@ -666,12 +724,16 @@ final class Attempt
 	/** The active execution sees full readback, even when an Outcome projects fewer fields. */
 	public function resolve(ValueRef $reference): int|float|string|bool|null|ValueRef
 	{
-		if ($this->resolveReference !== null) {
-			return ($this->resolveReference)($reference);
-		}
-
 		$field = $reference->getFieldName();
 		$record = $this->getResult($reference->record);
+		if ($this->transaction !== null) {
+			if ($this->transaction->isDeleted($record)) {
+				return $reference;
+			}
+			$current = $this->transaction->getCurrent($record);
+
+			return $current->has($field) ? $current->get($field) : $reference;
+		}
 		foreach (array_reverse($this->outcomes) as $outcome) {
 			$command = $outcome->command;
 			$target = $command->getRecord();

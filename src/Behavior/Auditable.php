@@ -6,11 +6,11 @@ namespace ON\Data\Behavior;
 
 use InvalidArgumentException;
 use LogicException;
+use ON\Data\Database\StorageValues;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Execution\Outcome;
-use ON\Data\ORM\Execution\StorageValues;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\ReportHook;

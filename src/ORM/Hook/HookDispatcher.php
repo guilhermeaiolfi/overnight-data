@@ -15,7 +15,7 @@ use Throwable;
  * - Closure replaces participation with a continuation at the same point and arguments;
  * - Re-evaluates pending handlers while progress occurs (completion, observed state change, or reportProgress());
  * - Without progress, offers one opportunity with $attempt->isStalled() === true;
- *   if progress occurs, returns to the normal cycle; otherwise stops without spinning.
+ *   if progress occurs, returns to the normal cycle. A confirmed stall raises the supplied reason, if any.
  */
 final class HookDispatcher
 {
@@ -75,6 +75,9 @@ final class HookDispatcher
 				$nextPending = [];
 
 				foreach ($pending as $idx => $handler) {
+					if ($progressed && $attempt->isStalled()) {
+						$attempt->markStalled(false);
+					}
 					$verBefore = $attempt->progressVersion();
 					$fpBefore = $stateFingerprint !== null ? $stateFingerprint() : '';
 
@@ -122,7 +125,10 @@ final class HookDispatcher
 					continue;
 				}
 
-				// Confirmed stall with no progress in the stalled round: end this hook point.
+				if (($reason = $attempt->getStallReason()) !== null) {
+					throw $reason;
+				}
+
 				break;
 			}
 		} finally {

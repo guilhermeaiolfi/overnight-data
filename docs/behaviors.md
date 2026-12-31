@@ -1,11 +1,12 @@
 # Built-in behaviors
 
-The six behaviors in `ON\Data\Behavior` work with [sessions](orm/session.md#public-runtime). Declare them on the collection or via `Definitions::use()` before building the registry. Use the same service resolver at build time and when creating the runtime. The build can run offline. Supply a tenant resolver when running tenant-scoped operations.
+The built-in behaviors in `ON\Data\Behavior` work with [sessions](orm/session.md#public-runtime). The session installs `FieldGenerators` by default. Declare other behaviors on the collection or via `Definitions::use()` before building the registry. Use the same service resolver at build time and when creating the runtime. The build can run offline. Supply a tenant resolver when running tenant-scoped operations.
 
 ## What happens during a flush
 
 | Behavior | Fields and services | Contract |
 |---|---|---|
+| `FieldGenerators` | Fields with PHP generators | Generates missing insert values and recomputes configured fields on update. |
 | `Timestamps` | `created_at`, `updated_at`, `Clock` | Enrichment sets both on insert and only the update stamp on subsequent updates. |
 | `Blameable` | `created_by`, `updated_by`, `ActorId` | Same rules for the actor. Guest IDs are nullable. The default field type is `int`. |
 | `SoftDeletes` | `deleted_at`, `Clock` | Planning turns an ordinary delete into a timestamp update. The logical action remains delete. |
@@ -13,7 +14,13 @@ The six behaviors in `ON\Data\Behavior` work with [sessions](orm/session.md#publ
 | `Slug` | `slug` or configured `field`, unique index | Generates normalized slugs from `from` fields. The optional `uniqueBy` field partitions the index and the search for collisions. |
 | `Auditable` | Hidden `audit_logs` collection, `ActorId`, `Clock` | Writes one audit entry per command reporting affected rows. A bulk operation has no individual `record_id`. |
 
-Creation stamps are server-owned. Updates that submit them are denied. Soft deletes and restores receive update stamps. Physical deletes skip the stamps. The slug generator runs after enrichment so it can see the tenant even if declared first.
+Creation stamps are server-owned. Updates that submit them are denied. Soft deletes and restores receive update stamps. Physical deletes skip the stamps. The slug generator waits for the initial enrichment round so it can see the tenant even if declared first.
+
+## Field generation
+
+Declare a PHP generator with `$field->generator(MyGenerator::class)`. An explicit non-null insert value wins. A generator that needs another field can implement [DependentFieldGeneratorInterface](../src/ORM/Behavior/DependentFieldGeneratorInterface.php) and return its logical name in `dependencies()`. For example, a label can depend on a slug produced by another behavior. If no hook can supply a required input, the flush fails before executing that command.
+
+Trusted maintenance code can disable PHP generation with `$runtime->withoutBehaviors(FieldGenerators::class)`. Database defaults, identity values and trigger-generated fields still use the collection metadata for readback.
 
 ## Scopes and permissions
 

@@ -43,6 +43,13 @@ final readonly class RelationPath
 		}
 	}
 
+	public function getSource(): CollectionInterface
+	{
+		$source = $this->steps[0]->getParent();
+
+		return $source instanceof CollectionInterface ? $source : throw new RelationException('Expected a source collection.');
+	}
+
 	/**
 	 * A scope on the destination or any intermediate collection can restrict membership.
 	 * Dynamic destinations join the read operation once a source row resolves them.

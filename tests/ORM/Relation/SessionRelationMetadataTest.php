@@ -18,8 +18,7 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Persistence\Session;
-use function ON\Data\ORM\Relation\foreignKeyFieldMap;
-use function ON\Data\ORM\Relation\planForeignKey;
+use ON\Data\ORM\Relation\Planning\ForeignKeyPlanner;
 use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\Planning\RelationPlannerInterface;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
@@ -781,13 +780,8 @@ readonly class MetadataRelationPlanner implements RelationPlannerInterface
 
 	public function plan(RelationInterface $relation, RelationMutation $mutation, Planning $planning): void
 	{
-		$command = planForeignKey(
-			$mutation->action,
-			foreignKeyFieldMap($relation, onOwner: false),
-			$mutation->owner,
-			$mutation->targets[0],
-			$planning,
-		);
+		$fk = new ForeignKeyPlanner($relation, $planning);
+		$command = $mutation->action === 'link' ? $fk->link($mutation->owner, $mutation->targets[0]) : $fk->unlink($mutation->owner, $mutation->targets[0]);
 		$command->values->set('label', $this->label, Origin::Inferred);
 	}
 }

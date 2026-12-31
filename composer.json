@@ -31,8 +31,7 @@
         },
         "files": [
             "src/Mapper/functions.php",
-            "src/Query/functions.php",
-            "src/ORM/Relation/functions.php"
+            "src/Query/functions.php"
         ]
     },
     "autoload-dev": {

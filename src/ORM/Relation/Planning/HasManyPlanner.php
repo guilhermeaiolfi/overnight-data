@@ -11,11 +11,6 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use function ON\Data\ORM\Relation\foreignKeyFieldMap;
-use function ON\Data\ORM\Relation\inverseOwnerForeignKeyValues;
-use function ON\Data\ORM\Relation\planForeignKey;
-use function ON\Data\ORM\Relation\planInverseForeignKeyUnlink;
-use function ON\Data\ORM\Relation\relationOwnerCollection;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
@@ -35,7 +30,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 			throw new RuntimeException('HasManyPlanner requires HasManyRelation.');
 		}
 
-		$fk = foreignKeyFieldMap($relation, onOwner: false);
+		$fk = new ForeignKeyPlanner($relation, $planning);
 		$exclusive = $relation->isExclusive();
 		$nullable = $relation->isNullable();
 
@@ -48,19 +43,18 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$child = $mutation->targets[0] ?? throw new RuntimeException('HasMany mutation requires a target.');
 
 		if ($mutation->action === 'unlink') {
-			planInverseForeignKeyUnlink($relation, $mutation->owner, $child, $fk, $planning);
+			$fk->unlink($mutation->owner, $child);
 
 			return;
 		}
 
-		planForeignKey($mutation->action, $fk, $mutation->owner, $child, $planning, $relation->getName());
+		$fk->link($mutation->owner, $child);
 	}
 
-	/** @param array<string, string> $fk */
 	private function planReplace(
 		HasManyRelation $relation,
 		RelationMutation $mutation,
-		array $fk,
+		ForeignKeyPlanner $fk,
 		bool $exclusive,
 		bool $nullable,
 		Planning $planning,
@@ -68,12 +62,12 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$owner = $mutation->owner;
 		$childCol = $relation->getCollection();
 		$targets = self::deduplicateRecords($mutation->targets);
-		$fkMap = inverseOwnerForeignKeyValues($relation, $owner, $fk, $planning, allowUnpersisted: true);
+		$fkMap = $fk->ownerValues($owner, allowUnpersisted: true);
 
 		if (! $exclusive && ! $nullable) {
 			$this->assertNoRemovalsForRequiredReplace($relation, $owner, $targets, $fkMap, $planning);
 			foreach ($targets as $child) {
-				planForeignKey('link', $fk, $owner, $child, $planning);
+				$fk->link($owner, $child);
 			}
 			$planning->coverage($childCol, $fkMap, RelationCoverage::Full);
 
@@ -94,7 +88,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		);
 
 		if (! $exclusive) {
-			foreach (array_keys($fk) as $fkCol) {
+			foreach (array_keys($fk->fields) as $fkCol) {
 				$removeCmd->values->set($fkCol, null, Origin::Inferred);
 			}
 		}
@@ -104,7 +98,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 			if ($pkFields === []) {
 				throw new RuntimeException(sprintf(
 					"HasMany replace on '%s.%s' requires target collection '%s' to define a primary key.",
-					relationOwnerCollection($relation)->getName(),
+					$relation->getRelationPath()->getSource()->getName(),
 					$relation->getName(),
 					$childCol->getName(),
 				));
@@ -128,7 +122,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		$planning->addCommand($removeCmd);
 
 		foreach ($targets as $child) {
-			planForeignKey('link', $fk, $owner, $child, $planning);
+			$fk->link($owner, $child);
 		}
 
 		$planning->coverage($childCol, $fkMap, RelationCoverage::Full);
@@ -159,7 +153,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		if ($loaded['coverage'] !== RelationCoverage::Full) {
 			throw new RuntimeException(sprintf(
 				"Relation '%s.%s' cannot replace targets by nulling foreign keys because the relation is not nullable and current membership is not fully known.",
-				relationOwnerCollection($relation)->getName(),
+				$relation->getRelationPath()->getSource()->getName(),
 				$relation->getName(),
 			));
 		}
@@ -174,7 +168,7 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 
 			throw new RuntimeException(sprintf(
 				"Relation '%s.%s' cannot replace targets by nulling foreign keys because the relation is not nullable.",
-				relationOwnerCollection($relation)->getName(),
+				$relation->getRelationPath()->getSource()->getName(),
 				$relation->getName(),
 			));
 		}

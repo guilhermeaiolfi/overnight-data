@@ -74,7 +74,7 @@ final class RelationReadback
 	public function fetch(Session $session): void
 	{
 		foreach ($this->batches as ['relation' => $relation, 'keys' => $keys]) {
-			$collection = relationOwnerCollection($relation);
+			$collection = $relation->getRelationPath()->getSource();
 			$name = $relation->getName();
 			foreach (array_chunk($keys, 100) as $chunk) {
 				$query = $session->query($collection);

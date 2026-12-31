@@ -269,16 +269,19 @@ final class BehaviorResolver
 	/**
 	 * @internal
 	 * @param Closure(): DataRuntime $runtime
+	 * @param array<class-string<Behavior>, array<string, mixed>> $defaults
 	 * @return Closure(CollectionInterface, HookRegistry): array<class-string, true>
 	 */
-	public function writeHookInstaller(Closure $runtime, mixed $user): Closure
+	public function writeHookInstaller(Closure $runtime, mixed $user, array $defaults = []): Closure
 	{
 		$handlers = new BehaviorHandlers($this->services);
+		$defaults = $this->activeRegistrations($defaults);
 
-		return function (CollectionInterface $collection, HookRegistry $hooks) use ($runtime, $user, $handlers): array {
+		return function (CollectionInterface $collection, HookRegistry $hooks) use ($runtime, $user, $handlers, $defaults): array {
 			$registered = [];
 			$name = $collection->getName();
-			foreach ($this->registryRegistrations($collection->getRegistry()) + $this->collectionRegistrations($collection) as $class => $options) {
+			$registrations = $this->registryRegistrations($collection->getRegistry()) + $this->collectionRegistrations($collection);
+			foreach (array_replace($defaults, $registrations) as $class => $options) {
 				if (! is_a($class, WriteBehaviorInterface::class, true)) {
 					continue;
 				}

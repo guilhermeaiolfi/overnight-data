@@ -24,9 +24,13 @@ interface FieldMapInterface extends IteratorAggregate, Countable
 	public function getNames(): array;
 
 	/**
+	 * @param list<string>|null $fields Logical names in the requested order, or null for all.
 	 * @return list<string>
 	 */
-	public function getColumnNames(): array;
+	public function getColumnNames(?array $fields = null): array;
+
+	/** @return list<string> */
+	public function getDatabaseGeneratedNames(int $when): array;
 
 	/**
 	 * @return array<string, string>

@@ -7,6 +7,9 @@ namespace Tests\ON\Data\ORM\Persistence;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Field\Generator\DatabaseGenerator;
+use ON\Data\Definition\Field\Generator\GenerationContext;
+use ON\Data\Definition\Field\Generator\PhpFieldGeneratorInterface;
+use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Definition\Relation\M2MRelation;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\ReportHook;
@@ -14,6 +17,7 @@ use ON\Data\ORM\Persistence\Session;
 use ON\Database\Database;
 use ON\Database\Exception\QueryExecutionException;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
@@ -68,6 +72,42 @@ final class RelationWriteOrderTest extends TestCase
 		}
 
 		self::assertSame(['id' => 5, 'user_id' => null, 'title' => 'Old'], $database->fetchOne('SELECT * FROM posts WHERE id = 5'));
+	}
+
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testSelfReferenceUsesTheGeneratedKeyOfTheSameUpdate(bool $databaseGenerated): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE nodes (id INTEGER PRIMARY KEY, label TEXT, code INTEGER UNIQUE, parent_code INTEGER)');
+		$db->sql("INSERT INTO nodes VALUES (1, 'before', 10, NULL)");
+		$definitions = new Definitions();
+		$nodes = $definitions->collection('nodes')->primaryKey('id');
+		$nodes->field('id', 'int');
+		$nodes->field('label', 'string');
+		$nodes->field('code', 'int')->generator($databaseGenerated ? DatabaseGenerator::class : NextNodeCode::class, null, When::UPDATE);
+		$nodes->field('parent_code', 'int')->nullable(true);
+		$nodes->belongsTo('parent', 'nodes')->innerKey('parent_code')->outerKey('code')->nullable(true);
+		$registry = $definitions->build();
+		$session = new Session($db, $registry);
+		$node = $session->query($registry->getCollection('nodes'))->to(stdClass::class)->writable($session)->fetchOne(1);
+		$node->label = 'after';
+		$session->relation($node, 'parent')->set($node);
+		if ($databaseGenerated) {
+			$db->sql('CREATE TRIGGER bump AFTER UPDATE ON nodes BEGIN UPDATE nodes SET code = OLD.code + 1 WHERE id = NEW.id; END');
+
+			try {
+				$session->flush();
+				self::fail('A database-generated self-reference cannot be assigned before readback.');
+			} catch (RuntimeException $error) {
+				self::assertStringContainsString('database-generated', $error->getMessage());
+			}
+			self::assertSame('before', $db->fetchOne('SELECT label FROM nodes')['label']);
+
+			return;
+		}
+		self::assertTrue($session->flush());
+		self::assertSame(['code' => 11, 'parent_code' => 11], $db->fetchOne('SELECT code, parent_code FROM nodes'));
 	}
 
 	public function testSelfReferencingNodeCodeUpdateSetsParentToSelfInOneFlush(): void
@@ -316,5 +356,13 @@ final class RelationWriteOrderTest extends TestCase
 		$registry = $definitions->build();
 
 		return [$database, new Session($database, $registry), $registry->getCollection('users'), $registry->getCollection('posts')];
+	}
+}
+
+final class NextNodeCode implements PhpFieldGeneratorInterface
+{
+	public function generate(GenerationContext $context): mixed
+	{
+		return $context->originalValues['code'] + 1;
 	}
 }
