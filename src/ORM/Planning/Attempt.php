@@ -16,20 +16,22 @@ use DateTimeImmutable;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Hook\HookDispatcher;
+use ON\Data\Hook\Metadata;
 use ON\Data\Key;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Persistence\SessionAccess;
-use ON\Data\ORM\Relation\KnownInverses;
-use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
 use ON\Data\ORM\Write\RelationReplace;
+use ON\Data\ORM\Write\RelationUnlink;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
@@ -40,7 +42,6 @@ use Psr\Container\ContainerInterface;
 use RuntimeException;
 use function spl_object_id;
 use function sprintf;
-use Throwable;
 use function usort;
 
 /**
@@ -49,10 +50,9 @@ use function usort;
  *
  * Minimal responsibilities (relation-agnostic — no M2M, FK, or join knowledge):
  * - Fixed instant per attempt: getNow().
- * - Cooperative hook control at the current point: isStalled() and reportProgress().
  * - Local planning: primaryCommandFor() inspects the primary command and addCommand() registers new ones.
  * - Scheduling additional work in ExecutionHook::After: schedule(ChangeSet) (freezes on schedule).
- * - Provisional state and inverse observations derived while executing the attempt.
+ * - Provisional state and relation observations derived while executing the attempt.
  */
 final class Attempt
 {
@@ -64,6 +64,7 @@ final class Attempt
 	private array $scheduled = [];
 
 	public readonly Plan $plan;
+	public readonly Metadata $metadata;
 
 	private ?Command $planningPrimary = null;
 
@@ -74,17 +75,27 @@ final class Attempt
 	/** @var array<int, Outcome> In execution order, keyed by command object identity. */
 	private array $outcomes = [];
 
-	/** @var array<int, array{Record, string, Record}> Links removed per command. */
+	/** @var array<int, RelationUnlink> Individual removals indexed for reuse and reconciliation. */
 	private array $unlinkCommands = [];
 
 	/** @var array<array-key, array<string, array<array-key, Command>>> */
 	private array $unlinksByEndpoint = [];
 
-	public function addUnlinkCommand(Command $command, Record $owner, string $name, Record $target): void
+	public function addUnlinkCommand(Command $command, RelationUnlink $unlink): void
 	{
 		$this->addCommand($command);
-		$this->unlinkCommands[spl_object_id($command)] = [$owner, $name, $target];
-		$this->unlinksByEndpoint[$owner->getIdentity()][$name][$target->getIdentity()] = $command;
+		$this->indexUnlink($command, $unlink);
+	}
+
+	private function indexUnlink(Command $command, RelationUnlink $unlink): void
+	{
+		$this->unlinkCommands[spl_object_id($command)] = $unlink;
+		$this->unlinksByEndpoint[$unlink->owner->getIdentity()][$unlink->relation][$unlink->target->getIdentity()] = $command;
+	}
+
+	public function getUnlink(Command $command): ?RelationUnlink
+	{
+		return $this->unlinkCommands[spl_object_id($command)] ?? null;
 	}
 
 	public function unlinkCommandFor(Record $owner, string $name, Record $target): ?Command
@@ -99,10 +110,11 @@ final class Attempt
 	{
 		$removed = [];
 		foreach ($this->outcomes as $outcome) {
-			$link = $this->unlinkCommands[spl_object_id($outcome->command)] ?? null;
+			$link = $this->getUnlink($outcome->command);
 			if ($link !== null && $outcome->applied()) {
-				[$owner, $name, $target] = $link;
-				$removed[$this->getResult($owner)->getIdentity()][$name][$this->getResult($target)->getIdentity()] = true;
+				$owner = $this->getResult($link->owner);
+				$target = $this->getResult($link->target);
+				$removed[$owner->getIdentity()][$link->relation][$target->getIdentity()] = true;
 			}
 		}
 
@@ -114,10 +126,6 @@ final class Attempt
 
 	/** @var array<string, bool> Collections participating in this attempt. */
 	private array $participatingCollections = [];
-
-	private bool $stalled = false;
-	private ?Throwable $stallReason = null;
-	private int $progressVersion = 0;
 
 	private array $plannedRelations = [];
 
@@ -150,6 +158,7 @@ final class Attempt
 		private readonly ?Closure $query = null,
 	) {
 		$this->plan = new Plan();
+		$this->metadata = new Metadata();
 	}
 
 	/**
@@ -165,6 +174,8 @@ final class Attempt
 	/** @internal Obtain a reference by key without publishing it into the session. */
 	public function reference(Key $key): Record
 	{
+		$this->bindCollection?->__invoke($key->getCollection());
+
 		return ($this->references ??= new RecordStore())->identify($key);
 	}
 
@@ -350,6 +361,11 @@ final class Attempt
 		$previous = $this->plan->add($replacement, $source);
 		if ($previous !== null) {
 			$this->nestedCreations?->transfer($previous, $replacement);
+			if ($previous !== $replacement && ($unlink = $this->getUnlink($previous)) !== null) {
+				unset($this->unlinkCommands[spl_object_id($previous)]);
+				$this->indexUnlink($replacement, $unlink);
+			}
+			$this->metadata->inherit($previous, $replacement);
 		}
 		if ($this->planningPrimary?->source === $source) {
 			$this->planningPrimary = $replacement;
@@ -357,48 +373,11 @@ final class Attempt
 
 		$this->participate($replacement->getCollection());
 		$this->replacedStrategies[$srcOid] = true;
-		$this->progressVersion++;
 	}
 
 	public function getNow(): DateTimeImmutable
 	{
 		return $this->now;
-	}
-
-	public function isStalled(): bool
-	{
-		return $this->stalled;
-	}
-
-	/** Signal progress outside managed state when needed (e.g. external effect completed). */
-	public function reportProgress(): void
-	{
-		$this->progressVersion++;
-	}
-
-	/** @internal Used by the dispatcher to detect progress at the current hook point. */
-	public function progressVersion(): int
-	{
-		return $this->progressVersion;
-	}
-
-	/** @internal Used by the dispatcher when opening the final stalled round. */
-	public function markStalled(bool $stalled): void
-	{
-		$this->stalled = $stalled;
-		$this->stallReason = null;
-	}
-
-	/** @internal Retain the first unresolved dependency only for this round. */
-	public function onStall(Throwable $reason): void
-	{
-		$this->stallReason ??= $reason;
-	}
-
-	/** @internal */
-	public function getStallReason(): ?Throwable
-	{
-		return $this->stallReason;
 	}
 
 	/** Return the primary Command for $record in this attempt, if any. */
@@ -433,8 +412,10 @@ final class Attempt
 
 		($this->bindCollection)($change->getCollection());
 		foreach ($change->getRelations() as $relation) {
-			$targets = $relation instanceof RelationReplace ? $relation->targets : [$relation->target];
-			foreach ($targets as $target) {
+			if ($relation instanceof RelationUnlink && $relation->occurrence !== null) {
+				($this->bindCollection)($relation->occurrence->collection);
+			}
+			foreach ($relation->getTargets() as $target) {
 				($this->bindCollection)($target->collection);
 			}
 		}
@@ -496,6 +477,57 @@ final class Attempt
 		$this->planningContainer = $container ?? $this->planningContainer;
 		$container = $this->planningContainer;
 		$roundStart = count($this->plan->getCommands());
+		$this->planChanges($changeSets, $hooks);
+
+		$recordStore = $this->getStore() ?? new RecordStore();
+
+		$replacements = [];
+		foreach ([RelationUnlink::class, RelationLink::class, RelationReplace::class] as $type) {
+			foreach ($changeSets as $change) {
+				foreach ($change->getRelations() as $mutation) {
+					if (! $mutation instanceof $type) {
+						continue;
+					}
+					$collection = $mutation->getOwner()->collection;
+					$name = $mutation->getRelation();
+					$rel = $collection->getRelation($name)
+						?? throw new RuntimeException("Unknown relation '{$collection->getName()}.{$name}'.");
+
+					if ($mutation instanceof RelationReplace && $mutation->submissionPhase !== null) {
+						$replacements[] = [$rel, $mutation, $mutation->submissionPhase];
+					} else {
+						$this->plannedRelations[] = [$rel, $mutation];
+						$this->planRelation($rel, $mutation, $recordStore, $container);
+					}
+				}
+			}
+		}
+
+		usort($replacements, static fn (array $a, array $b): int => $a[2] <=> $b[2]);
+		foreach ($replacements as [$relation, $mutation]) {
+			$this->plannedRelations[] = [$relation, $mutation];
+			$this->planRelation($relation, $mutation, $recordStore, $container);
+		}
+
+		$round = array_slice($this->plan->getCommands(), $roundStart);
+		if ($hooks === null || $this->plannedRelations === []) {
+			return $round;
+		}
+
+		$observations = ObservedRelations::collect($changeSets, $round, $this, $hooks);
+		if ($observations === []) {
+			return $round;
+		}
+
+		// Observations notify planning hooks but never re-enter relation planning.
+		$this->planChanges($observations, $hooks);
+
+		return array_slice($this->plan->getCommands(), $roundStart);
+	}
+
+	/** @param list<ChangeSet> $changeSets */
+	private function planChanges(array $changeSets, ?HookRegistry $hooks): void
+	{
 		foreach ($changeSets as $change) {
 			$this->admitChange($change);
 			$change->freeze();
@@ -518,76 +550,17 @@ final class Attempt
 				}
 
 				try {
-					Planning::dispatch($handlers, $change, $this);
+					HookDispatcher::dispatch($handlers, $change, new Planning($this));
 				} finally {
 					$this->planningPrimary = null;
 				}
 			}
 		}
-
-		$recordStore = $this->getStore() ?? new RecordStore();
-
-		$replacements = [];
-		foreach (['unlink', 'link', 'replace'] as $phase) {
-			foreach ($changeSets as $change) {
-				$owner = $change->getRecord();
-				if ($owner === null) {
-					continue;
-				}
-				$owner = $recordStore->getCurrent($owner);
-				foreach ($change->getRelations() as $delta) {
-					$matches = match ($phase) {
-						'unlink' => $delta instanceof RelationLink && $delta->action === 'unlink',
-						'link' => $delta instanceof RelationLink && $delta->action === 'link',
-						'replace' => $delta instanceof RelationReplace,
-					};
-					if (! $matches) {
-						continue;
-					}
-
-					if (! $owner->collection->hasRelation($delta->relation)) {
-						throw new RuntimeException("Unknown relation '{$owner->collection->getName()}.{$delta->relation}'.");
-					}
-					$rel = $owner->collection->getRelation($delta->relation);
-
-					$mutation = match (true) {
-						$delta instanceof RelationReplace => RelationMutation::replace($owner, array_map($recordStore->getCurrent(...), $delta->targets), $delta),
-						$delta->action === 'link' => RelationMutation::link($owner, $recordStore->getCurrent($delta->target), source: $delta),
-						default => RelationMutation::unlink($owner, $delta->target, $delta),
-					};
-
-					if ($delta instanceof RelationReplace && $delta->submissionPhase !== null) {
-						$replacements[] = [$rel, $mutation, $delta->submissionPhase];
-					} else {
-						$this->plannedRelations[] = [$rel, $mutation];
-						$this->planRelation($rel, $mutation, $recordStore, $container);
-					}
-				}
-			}
-		}
-
-		usort($replacements, static fn (array $a, array $b): int => $a[2] <=> $b[2]);
-		foreach ($replacements as [$relation, $mutation]) {
-			$this->plannedRelations[] = [$relation, $mutation];
-			$this->planRelation($relation, $mutation, $recordStore, $container);
-		}
-
-		$roundEnd = count($this->plan->getCommands());
-		$replacementCount = count($this->replacedStrategies);
-		$round = array_slice($this->plan->getCommands(), $roundStart);
-		KnownInverses::observe($changeSets, $round, $recordStore, $this, $hooks);
-
-		// Inverse hooks may append or replace commands.
-		if (count($this->plan->getCommands()) !== $roundEnd || count($this->replacedStrategies) !== $replacementCount) {
-			return array_slice($this->plan->getCommands(), $roundStart);
-		}
-
-		return $round;
 	}
 
 	private function planRelation(
 		RelationInterface $relation,
-		RelationMutation $mutation,
+		RelationMutationInterface $mutation,
 		RecordStore $recordStore,
 		?ContainerInterface $container,
 	): void {
@@ -623,7 +596,6 @@ final class Attempt
 		$changeSet->freeze();
 		$this->participate($changeSet->getCollection());
 		$this->scheduled[] = $changeSet;
-		$this->progressVersion++;
 	}
 
 	/**
@@ -689,7 +661,6 @@ final class Attempt
 	public function recordOutcome(Outcome $outcome): void
 	{
 		$this->outcomes[spl_object_id($outcome->command)] = $outcome;
-		$this->progressVersion++;
 	}
 
 	/** @return list<Outcome> */

@@ -6,12 +6,11 @@ namespace ON\Data\ORM\Hook;
 
 use ON\Data\ORM\Write\ChangeSet;
 
-final class AfterExecution
+final class AfterExecution extends TransactionReads
 {
-	use TransactionReads;
-
 	public function schedule(ChangeSet $change): void
 	{
 		$this->active()->schedule($change);
+		$this->reportProgress();
 	}
 }

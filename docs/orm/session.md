@@ -146,6 +146,79 @@ An enrichment hook can return a closure to continue in the next round. For a req
 
 A self-reference can use a PHP-generated field from the same update. If the database generates that field during the update, the session rejects the inferred assignment before SQL. The value becomes known only after execution, and issuing a second update could run the generator again.
 
+### Observing planned relations
+
+Register `RelationHook::Planned` on the collection that owns the relation. It runs after relation planning and before ordering in each round. The first argument implements `RelationMutationInterface` and exposes `getOwner()`, `getRelation()` (the name), `getTargets()` and `getOrigin()`. The second argument is a `RelationObservation` scope. It provides the relation definition, read-only record index and current records. Use `reference($key)` to reuse a known record or obtain an attempt-local reference without loading a row.
+
+For example, setting a user's profile can produce a `RelationUnlink` for the previous profile and a `RelationLink` for its replacement. A many-to-many replacement can produce a `RelationReplace` for collective removal followed by a `RelationLink` for each target that needs a planned write. A link identifies the related item even if the command writes a pivot row. A `RelationUnlink` can carry an `occurrence` identifying the particular pivot record when an item occurs more than once.
+
+```php
+use ON\Data\ORM\Hook\RelationHook;
+use ON\Data\ORM\Hook\RelationObservation;
+use ON\Data\ORM\Write\RelationMutationInterface;
+use ON\Data\ORM\Write\RelationUnlink;
+
+$session->forCollection('users')->on(RelationHook::Planned, static function (
+	RelationMutationInterface $mutation,
+	RelationObservation $scope,
+): void {
+	if ($mutation instanceof RelationUnlink && $mutation->getRelation() === 'profile') {
+		$scope->metadata('audit.reason', 'profile removed', subject: $mutation);
+	}
+});
+```
+
+The hook runs once for each local mutation associated with a command. Use `$scope->observe(new RelationUnlink($profile, 'account', $user))` or the corresponding `RelationLink` to notify other planning hooks. The session groups observations by owner, skips duplicate and explicitly submitted links, and sends frozen `Origin::Inferred` change sets to `PlanHook::Plan`. Observations do not issue writes, authorize commands or start another round of relation planning. Check the outcome to find out whether a write applied.
+
+### Hook execution and continuations
+
+`HookDispatcher` calls each handler with `($subject, $scope)`. Return a closure to continue at the same hook point with the same arguments. Returning `null` or finishing without a return value completes the handler. The scope expires after dispatch, including when a handler throws.
+
+A completed handler, a changed metadata value or a change detected during command enrichment lets pending handlers run another round. Use `$scope->reportProgress()` when a dependency has advanced outside that state. Reporting progress unconditionally can keep a continuation running indefinitely. If a round makes no progress, the dispatcher offers one final round with `$scope->isStalled()` set to `true`. During enrichment, use `$scope->retry($handler, $reason)` to raise the supplied exception if the dependency remains unresolved.
+
+### Sharing metadata between hooks
+
+Each hook point gets its own `HookScope`. The scopes share one `Metadata` object for the duration of the flush, including scheduled rounds and hooks on other collections. A retry starts with a new object.
+
+`HookScope` needs only metadata. Before flush, after synchronization and after commit, handlers can exchange messages without access to the persistence attempt. Hooks that work with records or commands receive a `FlushScope` subclass such as `Planning` or `AfterExecution`. Status handlers receive `FlushStatus` with the error, stage and outcomes.
+
+Call `metadata($key, $value)` to write a value for the attempt and `getMetadata($key, $default)` to read it. For example, a hook receiving a timestamp can send a request ID to a hook receiving a boolean. Neither handler needs to keep a reference to an earlier object.
+
+```php
+use ON\Data\Hook\HookScope;
+use ON\Data\ORM\Hook\FinishHook;
+use ON\Data\ORM\Hook\FlushHook;
+
+$session->on(FlushHook::Before, static function (DateTimeImmutable $now, HookScope $scope) use ($requestId): void {
+	$scope->metadata('audit.request', $requestId);
+});
+
+$session->on(FinishHook::Finished, static function (bool $committed, HookScope $scope) use ($audit): void {
+	$audit->finish($scope->getMetadata('audit.request'), $committed);
+});
+```
+
+Pass `subject:` to associate a value with a specific object, such as a change set, relation mutation, command or outcome. These entries are separate from attempt-wide values, even when they use the same key. The next example reads the reason attached to the mutation above.
+
+```php
+use ON\Data\ORM\Execution\Outcome;
+use ON\Data\ORM\Hook\AfterExecution;
+use ON\Data\ORM\Hook\ExecutionHook;
+
+$session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $scope) use ($audit): void {
+	if ($outcome->applied()) {
+		foreach ($scope->getMutations($outcome->command) as $mutation) {
+			$reason = $scope->getMetadata('audit.reason', subject: $mutation);
+			if ($reason !== null) {
+				$audit->record($reason);
+			}
+		}
+	}
+});
+```
+
+Keys are literal strings. Use a package-specific prefix. A stored `null` is distinct from a missing key. Subject-specific metadata follows object identity. A replacement command inherits the previous command's entries, with its own entries taking precedence. Shared values can be changed by other hooks, so keep authorization checks and trusted state private. The `After` hook still runs inside the transaction. Use a transactional audit sink or defer external work until commit.
+
 ## Existing links and generated fields
 
 Ordinary creates are strict. When replacing a relation, the executor checks each requested membership against the transaction store after preceding writes. Calling `identify()` alone does not confirm a row exists. For a unique pair of endpoints, the database can confirm an existing link without updating its attributes. An unrelated unique conflict or ambiguous match fails the flush.
@@ -165,7 +238,9 @@ Use `$outcome->wasInserted()` and `$outcome->wasRecovered()` to distinguish the 
 
 ### What a successful flush means
 
-The session returns `true` on success, including when synchronization produced no changes. In that empty case the session skips the transaction, calls `Finished(false, null, [])` and skips both `BeforeCommit` and `Committed`. Code that must run on every attempt belongs in `FinishHook::Finished`. A forced rollback after execution returns `false` when the rollback is confirmed. A veto or a database error raises an exception.
+The session returns `true` on success, including when synchronization produced no changes. In that empty case the session skips the transaction, calls `Finished(false, $scope)` with no error and no outcomes and skips both `BeforeCommit` and `Committed`. Code that must run on every attempt belongs in `FinishHook::Finished`. A forced rollback after execution returns `false` when the rollback is confirmed. A veto or a database error raises an exception.
+
+`OutcomeHook::RolledBack`, `OutcomeHook::Indeterminate` and `FailureHook::Failed` receive the exception as their first argument. `FinishHook::Finished` receives a boolean indicating whether the database committed. All four receive a `FlushStatus` scope as the second argument. Use `getStage()`, `getError()` and `getOutcomes()` for the failure stage, original exception and outcomes so far. The stage and error are `null` on success. A post-commit failure can have both a confirmed commit and an error.
 
 Use `ReportHook::BeforeCommit` for a check that can still veto the writes. After commit and successful reconciliation, independent `AfterReconciliation` and `Committed` observers all get a chance to run, even if an earlier observer throws. A failed cache invalidation, for example, must not prevent a second observer from receiving confirmation. The caller receives a `PostCommitException` with the first hook error as its cause. If reconciliation itself fails, the session skips both points and reports `reconciled === false`. Discard that session. In either case the database has already committed.
 
@@ -306,8 +381,8 @@ A transfer requires permission to update the child. Removing an exclusive child 
 Use the [relation metadata keys](../definition-extension-guide.md#relation-loaders-and-planners) to override a handler. Query and ORM share the registry owned by the relation's collection.
 
 - `Session::query()` and `Session::loadRelation()` use the same `ON\Data\Query\Relation\Loader\LoaderInterface` and session container. A standalone query uses `SimpleContainer` to construct loaders without required arguments when no container is supplied. The [session tests](../../tests/ORM/Relation/SessionRelationMetadataTest.php) cover custom factories, explicit loads, copies and related queries.
-- `Session::navigate()` and reconciliation use the same read-only record index. A loader implementing `MatchesByKeyInterface` permits navigation through `RelationPath::navigationPath()` without constructing a service. A single unrestricted link also permits inverse inference. For a custom rule, implement `ON\Data\Record\RecordNavigatorInterface` on the loader. The session resolves it through the same services and passes a `RecordIndexInterface`. Navigation must use confirmed records only and must issue no SQL. A custom navigator alone grants no inverse inference. Without either guarantee navigation returns unknown coverage.
-- Implement `ON\Data\ORM\Relation\Planning\RelationPlannerInterface::plan($relation, $mutation, $planning)`. The `Planning` scope expires when the planner returns. Use `getRecords()` for read-only navigation, `addCommand()` for a new command, and `assign()` to merge inferred assignments with a primary command. The scope associates these commands with the mutation automatically.
+- `Session::navigate()` and reconciliation use the same read-only record index. A loader implementing `MatchesByKeyInterface` permits navigation through `RelationPath::navigationPath()` without constructing a service. A single unrestricted link also permits [inverse observations](../behaviors.md#inverse-relation-observations). For a custom rule, implement `ON\Data\Record\RecordNavigatorInterface` on the loader. The session resolves it through the same services and passes a `RecordIndexInterface`. Navigation must use confirmed records only and must issue no SQL. A custom navigator alone grants no inverse inference. Without either guarantee navigation returns unknown coverage.
+- Implement `ON\Data\ORM\Relation\Planning\RelationPlannerInterface::plan($relation, $mutation, $planning)`. The `Planning` scope expires when the planner returns. Use `getRecords()` for read-only navigation, `addCommand()` for a new command, and `assign()` to merge inferred assignments with a primary command. The scope associates these commands with the submitted `RelationMutationInterface` automatically. Use `$planning->getCurrent($record)` for the current attempt's version of an endpoint. In a replacement, wrap each individual target write in `$planning->link($target, $callback)`. The callback receives the individual `RelationLink`. Use `unlink()` for individual removals. [Observers](#observing-planned-relations) receive these local operations while authorization and ordering retain the original submission.
 - Use `$planning->upsert($collection, $values)` to reuse a pending or existing row by a complete declared unique key. It returns a command or `null` when no write is needed. Two references to the same pending target and field match before key generation. A missing or null key component alone cannot establish identity.
 
 ## Atomic record operations

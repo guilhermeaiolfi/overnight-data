@@ -13,6 +13,7 @@ use ON\Data\Behavior\BuiltinBehaviors;
 use ON\Data\Behavior\DefaultBehaviors;
 use ON\Data\Behavior\FieldGenerators;
 use ON\Data\Behavior\FlushBehaviorInterface;
+use ON\Data\Behavior\InverseRelations;
 use ON\Data\Behavior\SoftDeletes;
 use ON\Data\Behavior\TenantResolverInterface;
 use ON\Data\Behavior\TenantScoped;
@@ -59,6 +60,7 @@ final class BehaviorSetTest extends TestCase
 			return match ($id) {
 				ChannelBehavior::class => new ChannelBehavior('public'),
 				FieldGenerators::class => new FieldGenerators(),
+				InverseRelations::class => new InverseRelations(),
 			};
 		});
 		$registry = Registry::fromArray($definitions->build()->toArray());

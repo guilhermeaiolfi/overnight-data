@@ -7,8 +7,15 @@ namespace Tests\ON\Data\ORM\Relation;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Exception\RelationPersistenceException;
+use ON\Data\ORM\Hook\PlanHook;
+use ON\Data\ORM\Hook\RelationHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
+use ON\Data\ORM\Write\ChangeSet;
+use ON\Data\ORM\Write\Origin;
+use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
+use ON\Data\ORM\Write\RelationUnlink;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
@@ -24,6 +31,42 @@ use UnexpectedValueException;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class TransactionalHasOneTest extends TestCase
 {
+	#[TestWith(['set'])]
+	#[TestWith(['replace'])]
+	#[TestWith(['clear'])]
+	public function testPlannedMutationsIdentifyTheDisplacedProfile(string $action): void
+	{
+		[$database, $registry] = $this->fixture();
+		$users = $registry->getCollection('users');
+		$session = new Session($database, $registry);
+		$owner = $session->load($users, ['id' => 10]);
+		$session->loadRelation($users->getRelation('profile'), [10]);
+		$profile = $session->relation($owner, 'profile');
+		match ($action) {
+			'set' => $profile->set(2),
+			'replace' => $profile->replace([2]),
+			'clear' => $profile->clear(),
+		};
+		$planned = [];
+		$session->forCollection('users')->on(RelationHook::Planned, static function (RelationMutationInterface $mutation) use (&$planned): void {
+			$planned[] = [$mutation::class, $mutation->getTargets()[0]->getKey()->getValue()];
+		});
+		$inverse = [];
+		$session->forCollection('profiles')->on(PlanHook::Plan, static function (ChangeSet $change) use (&$inverse): void {
+			if ($change->origin === Origin::Inferred) {
+				$inverse[] = [$change->getRelations()[0]::class, $change->getRecord()->getKey()->getValue()];
+			}
+		});
+
+		self::assertTrue($session->flush());
+		$expected = [[RelationUnlink::class, 1]];
+		if ($action !== 'clear') {
+			$expected[] = [RelationLink::class, 2];
+		}
+		self::assertSame($expected, $planned);
+		self::assertSame($expected, $inverse);
+	}
+
 	public function testNativeNavigationReportsLoadedAndEmptySlices(): void
 	{
 		[$database, $registry] = $this->fixture();
@@ -431,6 +474,7 @@ final class TransactionalHasOneTest extends TestCase
 		$profiles->field('user', 'int')->column('user_id')->nullable($nullable);
 		$profiles->field('label', 'string')->nullable(true);
 		$profiles->unique('user');
+		$profiles->belongsTo('account', 'users')->innerKey('user')->outerKey('id')->nullable($nullable);
 
 		$database = Database::sqliteMemory();
 		$database->sql('PRAGMA foreign_keys = ON');

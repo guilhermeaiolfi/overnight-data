@@ -22,6 +22,9 @@ use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
+use ON\Data\ORM\Write\RelationReplace;
+use ON\Data\ORM\Write\RelationUnlink;
 use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
@@ -32,29 +35,29 @@ use RuntimeException;
 /** Stateless M:N Planner: ONLY plan(), zero state, zero clone, zero WeakMap. */
 final readonly class ManyToManyPlanner implements RelationPlannerInterface
 {
-	public function plan(RelationInterface $relation, RelationMutation $mutation, Planning $planning): void
+	public function plan(RelationInterface $relation, RelationMutationInterface $mutation, Planning $planning): void
 	{
 		if (! $relation instanceof M2MRelation) {
 			throw new RuntimeException('ManyToManyPlanner requires M2MRelation.');
 		}
 
 
-		match ($mutation->action) {
-			'link' => $this->planLink($relation, $mutation, $planning, replacement: false),
-			'unlink' => $this->planUnlink($relation, $mutation, $planning),
-			'replace' => $this->planReplace($relation, $mutation, $planning),
+		match (true) {
+			$mutation instanceof RelationLink => $this->planLink($relation, $mutation, $planning, replacement: false),
+			$mutation instanceof RelationUnlink => $this->planUnlink($relation, $mutation, $planning),
+			$mutation instanceof RelationReplace => $this->planReplace($relation, $mutation, $planning),
 		};
 	}
 
 	private function planLink(
 		M2MRelation $relation,
-		RelationMutation $mutation,
+		RelationLink $mutation,
 		Planning $planning,
 		bool $replacement,
 	): void {
 		[$through, $ownerKey, $targetKey] = $this->endpoints($relation);
-		$target = $mutation->targets[0] ?? throw new RuntimeException('M2M link requires a target.');
-		$owner = $mutation->owner;
+		$target = $planning->getCurrent($mutation->target);
+		$owner = $planning->getCurrent($mutation->owner);
 		$ownerUpdate = $planning->primaryCommandFor($owner);
 		$targetUpdate = $planning->primaryCommandFor($target);
 		$ownerPending = ($ownerUpdate?->getUpdatedInputs($ownerKey) ?? []);
@@ -107,14 +110,15 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 
 	private function planUnlink(
 		M2MRelation $relation,
-		RelationMutation $mutation,
+		RelationUnlink $mutation,
 		Planning $planning,
 	): void {
 		[$through, $ownerKey, $targetKey] = $this->endpoints($relation);
-		$target = $mutation->targets[0] ?? throw new RuntimeException('M2M unlink requires a target.');
-		[$joinMap] = $this->mergeEndpointRefs($relation, $mutation->owner, $target, requireConfirmed: true);
+		$owner = $planning->getCurrent($mutation->owner);
+		$target = $planning->getCurrent($mutation->target);
+		[$joinMap] = $this->mergeEndpointRefs($relation, $owner, $target, requireConfirmed: true);
 
-		$pivot = $mutation->source instanceof RelationLink ? $mutation->source->occurrence : null;
+		$pivot = $mutation->occurrence;
 		if ($pivot !== null) {
 			$key = $pivot->getKey();
 			if ($pivot->collection !== $through || $key === null || ($pivot = $planning->getRecords()->find($key)) === null) {
@@ -139,8 +143,8 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		}
 
 		$command = Command::fromChangeSet($cs);
-		$planning->unlink($command, $mutation->owner, $relation->getName(), $target);
-		foreach ([[$mutation->owner, $ownerKey], [$target, $targetKey]] as [$endpoint, $key]) {
+		$planning->unlink($command, $owner, $relation->getName(), $target);
+		foreach ([[$owner, $ownerKey], [$target, $targetKey]] as [$endpoint, $key]) {
 			$update = $planning->primaryCommandFor($endpoint);
 			if ($update !== null && ! $update->isFrozen() && $update->getUpdatedInputs($key) !== []) {
 				$update->after($command);
@@ -150,19 +154,21 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 
 	private function planReplace(
 		M2MRelation $relation,
-		RelationMutation $mutation,
+		RelationReplace $mutation,
 		Planning $planning,
 	): void {
 		[$through, $ownerKey, $targetKey] = $this->endpoints($relation);
+		$owner = $planning->getCurrent($mutation->owner);
+		$targets = array_map($planning->getCurrent(...), $mutation->targets);
 		$nonSharedTarget = array_diff_key($targetKey, $ownerKey);
 		if ($nonSharedTarget === []) {
 			throw new RuntimeException("M2M relation '{$relation->getName()}' has no non-shared target key columns.");
 		}
 
-		$ownerRefs = array_map($mutation->owner->ref(...), $ownerKey);
+		$ownerRefs = array_map($owner->ref(...), $ownerKey);
 		$toLink = [];
-		foreach ($mutation->targets as $target) {
-			[$join] = $this->mergeEndpointRefs($relation, $mutation->owner, $target);
+		foreach ($targets as $target) {
+			[$join] = $this->mergeEndpointRefs($relation, $owner, $target);
 			$unique ??= $this->identifiesMembership($through, $join);
 			$fields = array_keys($join);
 			$values = KeyTuple::extract($fields, $join);
@@ -170,7 +176,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 				// Retain every existing item and its attributes, including unseen siblings.
 				continue;
 			}
-			if (! $unique && ! $planning->isCreating($mutation->owner) && ! $planning->isCreating($target)) {
+			if (! $unique && ! $planning->isCreating($owner) && ! $planning->isCreating($target)) {
 				throw new RuntimeException("Ambiguous replacement on '{$relation->getName()}'. Load the retained items or declare a unique endpoint key on '{$through->getName()}'.");
 			}
 			$toLink[] = $target;
@@ -184,14 +190,14 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		$del = Command::derived(
 			ChangeOperation::Delete,
 			$through,
-			ChangeSet::relational($mutation->owner),
+			ChangeSet::relational($owner),
 			ownerConditions: $ownerConds,
 			expectedRows: ExpectedAffectedRows::any(),
 		);
 
-		if ($mutation->targets !== []) {
+		if ($targets !== []) {
 			$orBranches = [];
-			foreach ($mutation->targets as $t) {
+			foreach ($targets as $t) {
 				$andParts = [];
 				foreach (array_map($t->ref(...), $nonSharedTarget) as $pCol => $v) {
 					$andParts[] = $del->field($pCol)->eq($v);
@@ -205,7 +211,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		$planning->addCommand($del);
 
 		foreach ($toLink as $t) {
-			$this->planLink($relation, RelationMutation::link($mutation->owner, $t, $mutation->payload), $planning, replacement: true);
+			$planning->link($t, fn (RelationLink $link) => $this->planLink($relation, $link, $planning, replacement: true));
 		}
 	}
 

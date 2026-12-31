@@ -1,6 +1,6 @@
 # Built-in behaviors
 
-`DefaultBehaviors` installs `FieldGenerators` for writes, including writes to generated collections. It only registers hooks on collections with a PHP generator. Declare schema-changing behaviors with `Definitions::use()` or `$collection->use()` before building the registry.
+`DefaultBehaviors` installs two write behaviors. `FieldGenerators` runs on collections that declare PHP generators, including generated collections. `InverseRelations` reports changes to matching relations. Declare schema-changing behaviors with `Definitions::use()` or `$collection->use()` before building the registry.
 
 ## One class and one declaration
 
@@ -58,7 +58,7 @@ A schema bundle can group classes such as `Timestamps` and `SoftDeletes`. Pass i
 
 ## Construction and hook lifetimes
 
-Pass any PSR-11 `Psr\Container\ContainerInterface` to `DataRuntime::fromDatabase($database, container: $container)` or call `$runtime->withContainer($container)`. The runtime asks the supplied container for handlers by class name, including default behaviors such as `FieldGenerators`, policies, loaders and planners. Configure those entries in your application if its container does not construct them automatically.
+Pass any PSR-11 `Psr\Container\ContainerInterface` to `DataRuntime::fromDatabase($database, container: $container)` or call `$runtime->withContainer($container)`. The runtime asks the supplied container for handlers by class name, including `FieldGenerators`, `InverseRelations`, policies, loaders and planners. Configure those entries in your application if its container does not construct them automatically.
 
 Without an application container the runtime creates a `SimpleContainer`. It constructs classes with no required arguments. For built-ins with dependencies, `BuiltinBehaviors::container()` returns a `SimpleContainer` with factories already configured. Tenant-scoped operations need a `TenantResolverInterface` at runtime. You can build and cache the registry before configuring any services.
 
@@ -69,6 +69,7 @@ Use `WriteBehaviorInterface::register()` for hooks scoped to each participating 
 | Behavior | Fields and services | Contract |
 |---|---|---|
 | `FieldGenerators` | Fields with PHP generators | Generates missing insert values and recomputes configured fields on update. |
+| `InverseRelations` | Matching key-based relations | Reports known changes on the other side to planning hooks without loading rows. |
 | `Timestamps` | `created_at`, `updated_at`, `Clock` | Enrichment sets both on insert and only the update stamp on subsequent updates. |
 | `Blameable` | `created_by`, `updated_by`, `ActorId` | Same rules for the actor. Guest IDs are nullable. The default field type is `int`. |
 | `SoftDeletes` | `deleted_at` or configured `field`, `Clock` | Planning turns an ordinary delete into a timestamp update. The logical action remains delete. |
@@ -83,6 +84,23 @@ Creation stamps are server-owned. Updates that submit them are denied. Soft dele
 Declare a PHP generator with `$field->generator(MyGenerator::class)`. An explicit non-null insert value wins. A generator that needs another field can implement [DependentFieldGeneratorInterface](../src/ORM/Behavior/DependentFieldGeneratorInterface.php) and return its logical name in `dependencies()`. For example, a label can depend on a slug produced by another behavior. If no hook can supply a required input, the flush fails before executing that command.
 
 Trusted maintenance code can disable PHP generation with `$runtime->withoutBehaviors(FieldGenerators::class)`. Database defaults, identity values and trigger-generated fields still use the collection metadata for readback.
+
+## Inverse relation observations
+
+Moving a user from company 5 to company 6 through `$session->relation($user, 'company')->set(6)` changes one foreign key. When both collections declare matching relations, `InverseRelations` also reports an unlink on company 5's `users` relation and a link on company 6's. A `PlanHook::Plan` handler on companies receives a frozen `ChangeSet` with `Origin::Inferred` for each affected company.
+
+Both relations must describe the same foreign key through a single unrestricted step with a loader that implements `MatchesByKeyInterface`. The behavior can identify a previous owner from a known record or a complete primary key. For a collective replacement it reports removals only for known members. It issues no queries.
+
+A trusted session can replace the default with a custom `WriteBehaviorInterface` implementation. The original runtime keeps its defaults.
+
+```php
+use ON\Data\Behavior\InverseRelations;
+
+$behaviors = $runtime->getBehaviors()->replace(InverseRelations::class, CustomObservations::class);
+$session = $runtime->session($registry, behaviors: $behaviors);
+```
+
+Use `$runtime->getBehaviors()->without(InverseRelations::class)` to omit the registration from a set. Trusted code can also disable this behavior with `$runtime->withoutBehaviors(InverseRelations::class)`. Calling `withoutBehaviors()` disables it along with all other behaviors. Relation writes, authorization and reconciliation still run. Application hooks can use [the same observation API](orm/session.md#observing-planned-relations) independently.
 
 ## Scopes and permissions
 

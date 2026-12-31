@@ -18,7 +18,7 @@ use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\Origin;
-use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
@@ -27,6 +27,7 @@ use ON\Database\Query\Condition\ConditionList;
 use ON\Database\Query\Expression\ColumnExpr;
 use ON\Database\Query\Tag\TagSet;
 use RuntimeException;
+use function spl_object_id;
 use function sprintf;
 use UnitEnum;
 
@@ -66,7 +67,7 @@ final class Command
 	/** @var list<Command> Commands that must execute before this one (deduplicated by identity). */
 	private array $after = [];
 
-	/** @var list<ChangeSet|RelationLink> */
+	/** @var array<int, ChangeSet|RelationMutationInterface> */
 	private array $observes = [];
 
 	/** @var list<string> Logical endpoints of a requested membership. */
@@ -284,21 +285,19 @@ final class Command
 		return $this->after;
 	}
 
-	/** @internal Records inverse observations for a relation effect this command realizes. */
-	public function observes(ChangeSet $change, RelationLink $link): void
+	/** @internal Observations are notifications only and never authorize a mutation. */
+	public function observes(ChangeSet|RelationMutationInterface ...$items): void
 	{
 		$this->assertMutable();
-		foreach ([$change, $link] as $item) {
-			if (! in_array($item, $this->observes, true)) {
-				$this->observes[] = $item;
-			}
+		foreach ($items as $item) {
+			$this->observes[spl_object_id($item)] = $item;
 		}
 	}
 
-	/** @return list<ChangeSet|RelationLink> */
+	/** @return list<ChangeSet|RelationMutationInterface> */
 	public function getObservedItems(): array
 	{
-		return $this->observes;
+		return array_values($this->observes);
 	}
 
 	/**

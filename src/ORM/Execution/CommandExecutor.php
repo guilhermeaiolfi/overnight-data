@@ -17,6 +17,7 @@ use LogicException;
 use ON\Data\Database\StorageValues;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\When;
+use ON\Data\Hook\HookDispatcher;
 use ON\Data\Key;
 use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\BeforeExecution;
@@ -140,7 +141,7 @@ final class CommandExecutor
 		$verifyMatch = ! $cmd->getExpectedRows()->accepts(0)
 			&& ($cmd->permission !== null || ($scope !== null && $this->access->hidesWriteTarget($col, $scope)));
 		if ($before && $conditions !== null) {
-			BeforeExecution::dispatch($before, $cmd, $this->attempt);
+			HookDispatcher::dispatch($before, $cmd, new BeforeExecution($this->attempt));
 		}
 
 		return match ($cmd->kind) {
@@ -160,7 +161,7 @@ final class CommandExecutor
 		$col = $record->collection;
 		$table = $col->getTable();
 		if ($creation === null && $before !== []) {
-			BeforeExecution::dispatch($before, $cmd, $this->attempt);
+			HookDispatcher::dispatch($before, $cmd, new BeforeExecution($this->attempt));
 		}
 		$resolved = $this->resolveValues($cmd->values->getAll());
 		$this->assertAgreements($col, $resolved, $cmd->getAgreements());
@@ -179,7 +180,7 @@ final class CommandExecutor
 			}
 			$nested = $access->forNestedCreate($cmd, $creation, $this->attempt, $payloads, $resolved);
 			if ($before !== []) {
-				BeforeExecution::dispatch($before, $cmd, $this->attempt);
+				HookDispatcher::dispatch($before, $cmd, new BeforeExecution($this->attempt));
 			}
 		}
 
@@ -581,7 +582,7 @@ final class CommandExecutor
 			}
 		}
 		foreach ($views as [$handler, $fields]) {
-			AfterExecution::dispatch([$handler], $project($fields), $this->attempt);
+			HookDispatcher::dispatch([$handler], $project($fields), new AfterExecution($this->attempt));
 		}
 
 		return $outcome;

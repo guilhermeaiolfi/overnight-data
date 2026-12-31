@@ -11,6 +11,7 @@ use ON\Data\ORM\Execution\PostCommitException;
 use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\FlushHook;
+use ON\Data\ORM\Hook\FlushStatus;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
@@ -20,7 +21,6 @@ use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
-use Throwable;
 
 #[RequiresPhpExtension('pdo_sqlite')]
 final class TransactionalSessionTest extends TestCase
@@ -62,8 +62,8 @@ final class TransactionalSessionTest extends TestCase
 		$session->on(ReportHook::Committed, static function () use (&$events): void {
 			$events[] = 'committed';
 		});
-		$session->on(FinishHook::Finished, static function (bool $committed, ?Throwable $error, array $outcomes) use (&$events): void {
-			$events[] = [$committed, $error, count($outcomes)];
+		$session->on(FinishHook::Finished, static function (bool $committed, FlushStatus $status) use (&$events): void {
+			$events[] = [$committed, $status->getError(), count($status->getOutcomes())];
 		});
 
 		self::assertTrue($session->flush());

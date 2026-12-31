@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use LogicException;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
+use ON\Data\Hook\HookDispatcher;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\CommandHook;
@@ -126,9 +127,9 @@ final class ProvisionalFieldTest extends TestCase
 		$latest->freeze();
 		$outcome = new Outcome($latest, 1, rows: [['id' => 1]]);
 		$attempt->recordOutcome($outcome);
-		AfterExecution::dispatch([static function (Outcome $outcome, AfterExecution $scope) use ($reference): void {
+		HookDispatcher::dispatch([static function (Outcome $outcome, AfterExecution $scope) use ($reference): void {
 			self::assertSame($reference, $scope->resolve($reference));
-		}], $outcome, $attempt);
+		}], $outcome, new AfterExecution($attempt));
 		$new = $attempt->upsert($links, ['code' => $reference]);
 		self::assertFalse($new->getRecord()->hasKey());
 		self::assertNull($attempt->upsert($links, ['code' => 'stored']));

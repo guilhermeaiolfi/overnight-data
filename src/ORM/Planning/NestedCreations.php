@@ -49,7 +49,7 @@ final class NestedCreations
 		foreach ($changes as $owner) {
 			foreach ($owner->getRelations() as $delta) {
 				if (! $delta instanceof RelationLink) {
-					foreach ($delta->targets as $member) {
+					foreach ($delta->getTargets() as $member) {
 						$unsupported[$member] = true;
 					}
 
@@ -124,7 +124,7 @@ final class NestedCreations
 	private function boundIdentityColumns(ChangeSet $owner, RelationLink $link): array
 	{
 		$parent = $owner->getRecord();
-		if ($link->action !== 'link' || $link->origin !== Origin::Inferred || $parent === null
+		if ($link->origin !== Origin::Inferred || $parent === null
 			|| $parent === $link->target || $owner->operation === ChangeOperation::Delete
 		) {
 			return [];

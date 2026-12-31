@@ -58,6 +58,9 @@ final class DependencyTest extends TestCase
 			$rules['Keep runtime containers outside shared models'] = '~^(Psr/Container|ON/Data/Support/SimpleContainer)(/|$)~i';
 			$rules['Query execution stays outside shared models'] = '~^ON/Data/Query(/|$)~i';
 		}
+		if ($module === 'Hook') {
+			$rules['Hooks run independently of persistence'] = '~^ON/Data/ORM(/|$)~i';
+		}
 		if ($module === 'Support') {
 			$rules['Support stays free of domain modules'] = '~^ON/Data/(Definition|Mapper|Schema|Record|Query|ORM|Database|Behavior|Operation|Policy)(/|$)~i';
 		}
@@ -81,7 +84,7 @@ final class DependencyTest extends TestCase
 			$rules['Domain code uses logical fields'] = '~(^|/)(getColumnValues|getColumn|getPrimaryKeyColumns|getUniqueKeyColumns|getFieldNameByColumn|mapRowFromColumns|hasColumn|collectionFieldColumn|commandColumn|recordColumns|mapFieldsToColumns)$~i';
 		}
 
-		$builtIns = '(Auditable|Blameable|BuiltinBehaviors|FieldGenerators|Slug|SoftDeletePermission|SoftDeletes|TenantScoped|Timestamps)';
+		$builtIns = '(Auditable|Blameable|BuiltinBehaviors|FieldGenerators|InverseRelations|Slug|SoftDeletePermission|SoftDeletes|TenantScoped|Timestamps)';
 		if (in_array($module, ['Definition', 'Operation', 'Policy', 'Support'], true)) {
 			$rules['Core code depends on behavior contracts'] = "~^ON/Data/Behavior/{$builtIns}$~i";
 		}

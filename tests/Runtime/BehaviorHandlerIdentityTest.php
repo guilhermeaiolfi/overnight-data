@@ -11,6 +11,7 @@ use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\ExecutionHook;
 use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\FlushHook;
+use ON\Data\ORM\Hook\FlushStatus;
 use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\Support\SimpleContainer;
@@ -18,7 +19,6 @@ use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
-use Throwable;
 
 final class BehaviorHandlerIdentityTest extends TestCase
 {
@@ -74,7 +74,8 @@ final class AttemptTraceBehavior implements FlushBehaviorInterface
 			TestCase::assertCount(2, $outcomes);
 			TestCase::assertSame(['posts' => $token, 'comments' => $token], $seen);
 		});
-		$hooks->on(FinishHook::Finished, function (bool $committed, ?Throwable $error) use (&$token): void {
+		$hooks->on(FinishHook::Finished, function (bool $committed, FlushStatus $status) use (&$token): void {
+			$error = $status->getError();
 			TestCase::assertInstanceOf(stdClass::class, $token);
 			if ($committed) {
 				TestCase::assertNull($error);

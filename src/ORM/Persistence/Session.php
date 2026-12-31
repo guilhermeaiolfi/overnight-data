@@ -10,7 +10,6 @@ use Closure;
 use function count;
 use DateTimeImmutable;
 use InvalidArgumentException;
-use function is_array;
 use function is_object;
 use LogicException;
 use ON\Data\Database\Query\SelectExecutor;
@@ -22,6 +21,8 @@ use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
+use ON\Data\Hook\HookDispatcher;
+use ON\Data\Hook\HookScope;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\PropertySnapshot;
@@ -31,7 +32,6 @@ use ON\Data\ORM\Hook\CollectionHooks;
 use ON\Data\ORM\Hook\FailureHook;
 use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\FlushHook;
-use ON\Data\ORM\Hook\HookDispatcher;
 use ON\Data\ORM\Hook\HookPointInterface;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\HooksInterface;
@@ -55,10 +55,11 @@ use ON\Data\ORM\Write\BulkBuilder;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\EntityRef;
-use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationHandle;
 use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
+use ON\Data\ORM\Write\RelationUnlink;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
@@ -111,9 +112,9 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	 * - WriteIntent (create/update)
 	 * - PendingBulkWrite (bulk update/delete)
 	 * - Record (individual delete)
-	 * - PendingReplacement|array{owner: Record, change: RelationLink} (explicit relation)
+	 * - PendingReplacement|RelationMutationInterface (explicit relation)
 	 *
-	 * @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}>
+	 * @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|RelationMutationInterface>
 	 */
 	private array $pending = [];
 
@@ -480,7 +481,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 					return ! $item->references($canceledCreatedRecord);
 				}
 
-				return ! is_array($item) || ($item['owner'] !== $canceledCreatedRecord && $item['change']->target !== $canceledCreatedRecord);
+				return ! $item instanceof RelationMutationInterface || ($item->getOwner() !== $canceledCreatedRecord && ! in_array($canceledCreatedRecord, $item->getTargets(), true));
 			},
 		));
 	}
@@ -672,7 +673,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$resolved[] = $this->resolveRelationTarget($relDef, $target);
 		}
 		foreach ($resolved as $targetRec) {
-			$this->pending[] = ['owner' => $ownerRec, 'change' => new RelationLink($relation, 'link', $targetRec, Origin::User)];
+			$this->pending[] = new RelationLink($ownerRec, $relation, $targetRec);
 		}
 
 		return $this;
@@ -697,10 +698,10 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		foreach ($targets as $target) {
 			$record = $this->resolveRelationTarget($relDef, $target);
 			$occurrence = is_object($target) ? $this->representations->getRepresentation($target)?->getOccurrence() : null;
-			$resolved[] = new RelationLink($relation, 'unlink', $record, Origin::User, $occurrence);
+			$resolved[] = new RelationUnlink($ownerRec, $relation, $record, occurrence: $occurrence);
 		}
 		foreach ($resolved as $change) {
-			$this->pending[] = ['owner' => $ownerRec, 'change' => $change];
+			$this->pending[] = $change;
 		}
 
 		return $this;
@@ -745,7 +746,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			throw new InvalidArgumentException("RelationHandle::set() is only valid for singular relations; '{$relation}' is to-many.");
 		}
 		$targetRec = $this->resolveRelationTarget($relDef, $target);
-		$this->pending[] = ['owner' => $ownerRec, 'change' => new RelationLink($relation, 'link', $targetRec, Origin::User)];
+		$this->pending[] = new RelationLink($ownerRec, $relation, $targetRec);
 	}
 
 	/** @internal Usado por RelationHandle::clear(). */
@@ -760,10 +761,9 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 				$this->pending,
 				static fn ($item): bool => $item instanceof PendingReplacement
 					? $ownerRec->getIdentity() !== $item->owner->getIdentity() || $item->relation !== $definition
-					: ! is_array($item)
-						|| $ownerRec->getIdentity() !== $item['owner']->getIdentity()
-						|| $item['change']->relation !== $relation
-						|| $item['change']->action === 'unlink',
+					: ! $item instanceof RelationLink
+						|| $ownerRec->getIdentity() !== $item->owner->getIdentity()
+						|| $item->relation !== $relation,
 			));
 			if (! $ownerRec->hasKey()) {
 				return;
@@ -828,7 +828,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 		$hooks = $this->hooks;
 		$stage = 'execution';
-		/** @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}> $batch */
+		/** @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|RelationMutationInterface> $batch */
 		$batch = [];
 		$evidence = new SyncObservationSnapshot();
 		$sync = new Synchronizer(resolveReference: $attempt->reference(...), gateway: $this->gateway);
@@ -849,7 +849,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			);
 
 			$beforeHandlers = $hooks->handlersFor(FlushHook::Before);
-			HookDispatcher::dispatch($beforeHandlers, [$attempt->getNow()], $attempt);
+			HookDispatcher::dispatch($beforeHandlers, $attempt->getNow(), new HookScope($attempt->metadata));
 
 			$stage = 'sync';
 			// Single atomic capture of this attempt's batch, isolating any later writes.
@@ -884,7 +884,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 				$hooks->installFor($name);
 			}
 			$syncHandlers = $hooks->handlersForAttempt(SyncHook::After, $syncCollections);
-			HookDispatcher::dispatch($syncHandlers, [$changeSets], $attempt);
+			HookDispatcher::dispatch($syncHandlers, $changeSets, new HookScope($attempt->metadata));
 
 			if ($changeSets === []) {
 				$evidence->acceptEquivalent($this->representations);
@@ -893,8 +893,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 						$item->markCommitted();
 					}
 				}
-				$finishHandlers = $hooks->handlersForAttempt(FinishHook::Finished, $attempt->participatingCollections());
-				HookDispatcher::dispatchBestEffort($finishHandlers, [false, null, $attempt->getOutcomes()], $attempt);
+				$hooks->notify(FinishHook::Finished, false, $attempt);
 
 				return true;
 			}
@@ -906,9 +905,8 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			if ($this->batchCaptured) {
 				$this->releasePendingBatch($batch);
 			}
-			$cols = $attempt->participatingCollections();
-			HookDispatcher::dispatchBestEffort($hooks->handlersForAttempt(FailureHook::Failed, $cols), [$e, $stage, $attempt->getOutcomes()], $attempt);
-			HookDispatcher::dispatchBestEffort($hooks->handlersForAttempt(FinishHook::Finished, $cols), [false, $e, $attempt->getOutcomes()], $attempt);
+			$hooks->notify(FailureHook::Failed, $e, $attempt, $stage);
+			$hooks->notify(FinishHook::Finished, false, $attempt, $stage, $e);
 
 			throw $e;
 		}
@@ -943,7 +941,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	}
 
 	/**
-	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}> $batch
+	 * @param list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|RelationMutationInterface> $batch
 	 */
 	private function releasePendingBatch(array $batch): void
 	{

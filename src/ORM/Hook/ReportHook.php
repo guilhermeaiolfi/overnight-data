@@ -5,9 +5,10 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Hook;
 
 use Closure;
+use ON\Data\Hook\HookScope;
 use ON\Data\ORM\Execution\Outcome;
 
-/** @implements HookPointInterface<Closure(list<Outcome>): (Closure|null|void)> */
+/** @implements HookPointInterface<Closure(list<Outcome>, HookScope): (Closure|null|void)> */
 enum ReportHook implements HookPointInterface
 {
 	/** After all work is exhausted (including items scheduled in After), before COMMIT. */

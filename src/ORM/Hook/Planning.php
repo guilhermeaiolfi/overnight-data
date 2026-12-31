@@ -4,33 +4,36 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Hook;
 
+use Closure;
+use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
-use ON\Data\ORM\Relation\Planning\RelationMutation;
 use ON\Data\ORM\Relation\Planning\RelationPlannerInterface;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
+use ON\Data\ORM\Write\RelationLink;
+use ON\Data\ORM\Write\RelationMutationInterface;
 use ON\Data\ORM\Write\RelationReplace;
+use ON\Data\ORM\Write\RelationUnlink;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordStore;
 use ON\Database\Query\SelectBuilder;
 
-final class Planning
+final class Planning extends FlushScope
 {
-	use HookScope;
-
-	private ?RelationMutation $mutation = null;
+	private ?RelationMutationInterface $mutation = null;
+	private ?RelationLink $link = null;
 	private ?RecordIndexInterface $records = null;
 
 	/** @internal Run a relation planner with the same scoped capabilities as a planning hook. */
 	public static function relation(
 		RelationPlannerInterface $planner,
 		RelationInterface $relation,
-		RelationMutation $mutation,
+		RelationMutationInterface $mutation,
 		RecordIndexInterface $records,
 		Attempt $attempt,
 	): void {
@@ -41,7 +44,7 @@ final class Planning
 		try {
 			$planner->plan($relation, $mutation, $scope);
 		} finally {
-			$scope->attempt = null;
+			$scope->expire();
 			$scope->records = null;
 			$scope->mutation = null;
 		}
@@ -80,7 +83,7 @@ final class Planning
 	public function canMerge(Command $command): bool
 	{
 		$this->active();
-		$intent = $this->mutation?->source;
+		$intent = $this->mutation;
 		if (! $intent instanceof RelationReplace || $intent->submissionPhase === null) {
 			return true;
 		}
@@ -88,8 +91,7 @@ final class Planning
 		if ($command->kind !== ChangeOperation::Create) {
 			return false;
 		}
-		foreach ($this->active()->plan->getMutations($command) as $mutation) {
-			$item = $mutation->source;
+		foreach ($this->active()->plan->getSubmittedMutations($command) as $item) {
 			if ($item instanceof RelationReplace && $item->submissionPhase !== null) {
 				return false;
 			}
@@ -113,6 +115,23 @@ final class Planning
 		$this->bind($command);
 	}
 
+	/** Plan one retained target of a replacement, including any merged writes. */
+	public function link(Record $target, Closure $plan): mixed
+	{
+		$this->active();
+		$replace = $this->mutation;
+		if (! $replace instanceof RelationReplace || $this->link !== null) {
+			throw new LogicException('A target can only be planned within a replacement.');
+		}
+		$this->link = new RelationLink($replace->owner, $replace->relation, $target, $replace->origin);
+
+		try {
+			return $plan($this->link);
+		} finally {
+			$this->link = null;
+		}
+	}
+
 	public function reuseUnlink(Record $owner, string $name, Record $target): ?Command
 	{
 		$command = $this->active()->unlinkCommandFor($owner, $name, $target);
@@ -122,7 +141,9 @@ final class Planning
 
 	public function unlink(Command $command, Record $owner, string $name, Record $target): void
 	{
-		$this->active()->addUnlinkCommand($command, $owner, $name, $target);
+		$unlink = $this->mutation instanceof RelationUnlink ? $this->mutation
+			: new RelationUnlink($owner, $name, $target, $this->mutation?->getOrigin() ?? Origin::Inferred);
+		$this->active()->addUnlinkCommand($command, $unlink);
 		$this->bind($command);
 	}
 
@@ -140,7 +161,8 @@ final class Planning
 	private function bind(?Command $command): ?Command
 	{
 		if ($command !== null && $this->mutation !== null) {
-			$this->active()->plan->bind($command, $this->mutation);
+			$attempt = $this->active();
+			$attempt->plan->bind($command, $this->mutation, $this->link ?? $attempt->getUnlink($command));
 		}
 
 		return $command;
@@ -149,6 +171,7 @@ final class Planning
 	public function replacePrimaryCommand(ChangeSet $source, Command $replacement): void
 	{
 		$this->active()->replacePrimaryCommand($source, $replacement);
+		$this->reportProgress();
 		$this->bind($replacement);
 	}
 }

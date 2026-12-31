@@ -8,6 +8,7 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Definitions;
 use ON\Data\ORM\Execution\PostCommitException;
 use ON\Data\ORM\Hook\FinishHook;
+use ON\Data\ORM\Hook\FlushStatus;
 use ON\Data\ORM\Hook\OutcomeHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Database\Database;
@@ -32,18 +33,18 @@ final class PostCommitHookFailureTest extends TestCase
 		$primary = new RuntimeException('Primary failure');
 		$events = [];
 		$session->on($failBeforeCommit ? ReportHook::BeforeCommit : ReportHook::Committed, static fn () => throw $primary);
-		$session->forCollection($posts)->on(OutcomeHook::RolledBack, static function (Throwable $error, array $outcomes) use ($database, $primary, &$events): void {
+		$session->forCollection($posts)->on(OutcomeHook::RolledBack, static function (Throwable $error, FlushStatus $status) use ($database, $primary, &$events): void {
 			self::assertSame($primary, $error);
-			self::assertCount(1, $outcomes);
+			self::assertCount(1, $status->getOutcomes());
 			self::assertSame([], $database->fetchAll('SELECT id FROM posts'));
 			$events[] = 'collection rollback';
 		});
 		$session->on(OutcomeHook::RolledBack, static function () use (&$events): void {
 			$events[] = 'session rollback';
 		});
-		$session->on(FinishHook::Finished, static function (bool $committed, ?Throwable $error) use ($failBeforeCommit, $primary, &$events): never {
+		$session->on(FinishHook::Finished, static function (bool $committed, FlushStatus $status) use ($failBeforeCommit, $primary, &$events): never {
 			self::assertSame(! $failBeforeCommit, $committed);
-			self::assertSame($primary, $error);
+			self::assertSame($primary, $status->getError());
 			$events[] = 'finished';
 
 			throw new RuntimeException('Secondary cleanup failure');
@@ -83,10 +84,10 @@ final class PostCommitHookFailureTest extends TestCase
 		$session->on(OutcomeHook::RolledBack, static function () use (&$events): void {
 			$events[] = 'rollback';
 		});
-		$session->forCollection($posts)->on(FinishHook::Finished, static function (bool $committed, ?Throwable $error, array $outcomes) use (&$events): never {
+		$session->forCollection($posts)->on(FinishHook::Finished, static function (bool $committed, FlushStatus $status) use (&$events): never {
 			self::assertTrue($committed);
-			self::assertNull($error);
-			self::assertCount(1, $outcomes);
+			self::assertNull($status->getError());
+			self::assertCount(1, $status->getOutcomes());
 			$events[] = 'finish';
 
 			throw new RuntimeException('Finish failed after commit');

@@ -4,21 +4,37 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Write;
 
-use InvalidArgumentException;
 use ON\Data\Record\Record;
 
-/** Individual relation mutation (Link/Unlink) within a ChangeSet. */
-final readonly class RelationLink
+final readonly class RelationLink implements RelationMutationInterface
 {
+	/** @param array<string, mixed> $payload */
 	public function __construct(
+		public Record $owner,
 		public string $relation,
-		public string $action, // 'link' | 'unlink'
 		public Record $target,
 		public Origin $origin = Origin::User,
-		public ?Record $occurrence = null,
+		public array $payload = [],
 	) {
-		if ($action !== 'link' && $action !== 'unlink') {
-			throw new InvalidArgumentException("RelationLink action must be 'link' or 'unlink'.");
-		}
+	}
+
+	public function getOwner(): Record
+	{
+		return $this->owner;
+	}
+
+	public function getRelation(): string
+	{
+		return $this->relation;
+	}
+
+	public function getOrigin(): Origin
+	{
+		return $this->origin;
+	}
+
+	public function getTargets(): array
+	{
+		return [$this->target];
 	}
 }

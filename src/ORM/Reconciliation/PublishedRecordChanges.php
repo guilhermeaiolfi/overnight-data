@@ -15,6 +15,8 @@ use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Relation\RelationNavigator;
 use ON\Data\ORM\Relation\RelationSliceReconciler;
 use ON\Data\ORM\Sync\SyncObservationSnapshot;
+use ON\Data\ORM\Write\RelationReplace;
+use ON\Data\ORM\Write\RelationUnlink;
 use ON\Data\Query\Exception\RelationLoaderException;
 use function ON\Data\Query\x;
 use ON\Data\Record\Record;
@@ -51,16 +53,16 @@ final readonly class PublishedRecordChanges
 		$uncertain = [];
 		foreach ($attempt->getOutcomes() as $outcome) {
 			$command = $outcome->command;
-			$mutations = $attempt->plan->getMutations($command);
+			$mutations = $attempt->plan->getSubmittedMutations($command);
 			if ($mutations === [] && ! $command->getCollection()->hasPrimaryKey()) {
 				$uncertain[spl_object_id($command->getCollection())] = true;
 			}
 			foreach ($mutations as $mutation) {
-				$name = $mutation->source?->relation;
-				if ($name === null || $mutation->action === 'unlink') {
+				$name = $mutation->getRelation();
+				if ($mutation instanceof RelationUnlink) {
 					continue;
 				}
-				$owner = $attempt->getResult($mutation->owner);
+				$owner = $attempt->getResult($mutation->getOwner());
 				$key = $owner->getKey();
 				if ($key === null || $store->isDeleted($owner)) {
 					continue;
@@ -76,7 +78,7 @@ final readonly class PublishedRecordChanges
 					$links = [];
 				}
 				$singular = count($links) === 1 && $links[0]->cardinality->isSingle() && $links[0]->referenceSide === ReferenceSide::TARGET;
-				if (! $keyless && ! $singular && $mutation->action !== 'replace') {
+				if (! $keyless && ! $singular && ! $mutation instanceof RelationReplace) {
 					continue;
 				}
 				$id = spl_object_id($relation);
@@ -88,7 +90,7 @@ final readonly class PublishedRecordChanges
 					continue;
 				}
 				// A singular inverse needs a complete baseline before its next mutation.
-				if (! $singular && ! $observations?->observes($mutation->owner, $name) && ! $observations?->observes($owner, $name)) {
+				if (! $singular && ! $observations?->observes($mutation->getOwner(), $name) && ! $observations?->observes($owner, $name)) {
 					continue;
 				}
 				$batches[$id] ??= ['relation' => $relation, 'keys' => []];
