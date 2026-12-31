@@ -2,7 +2,7 @@
 
 ## Installation
 
-This package depends on `guilhermeaiolfi/overnight-database:dev-main`. In a consuming application, register the Git repository and allow the development dependency. Composer reads repository declarations from the root project.
+Composer installs `psr/container:^2.0` for the PSR-11 interfaces and `guilhermeaiolfi/overnight-database:dev-main` for database access. In a consuming application, register the Git repository and allow the development dependency. Composer reads repository declarations from the root project.
 
 ```sh
 composer config repositories.overnight-database git https://github.com/guilhermeaiolfi/overnight-database.git
@@ -25,9 +25,9 @@ if ($article !== null) {
 }
 ```
 
-A `SqlRuntimeFactory` instance accepts `create($pdo)` or `connect($config)`. The static `SqlRuntimeFactory::fromDatabase($database)` delegates to `DataRuntime::fromDatabase()`. Reads and writes share the same ON\Database instance, conversion gateway, scopes, service resolver and request authorization. Calling `session()` creates a fresh `ORM\Persistence\Session` each time. Pass a registry to pin it immediately or let the first collection bind it. Reuse that session for all editable projections in one unit of work. Choose the actor first. `forUser(null)` enforces guest permissions, while the base runtime is trusted.
+A `SqlRuntimeFactory` instance accepts `create($pdo)` or `connect($config)`. The static `SqlRuntimeFactory::fromDatabase($database)` delegates to `DataRuntime::fromDatabase()`. Reads and writes share the same ON\Database instance, conversion gateway, scopes, PSR-11 container and request authorization. Calling `session()` creates a fresh `ORM\Persistence\Session` each time. Pass a registry to pin it immediately or let the first collection bind it. Reuse that session for all editable projections in one unit of work. Choose the actor first. `forUser(null)` enforces guest permissions, while the base runtime is trusted.
 
-The [built-in behaviors](../behaviors.md) register session hooks. Use `WriteBehaviorInterface` for custom write hooks. Disabling behaviors can remove tenant and ownership checks.
+Use [behavior sets and bundles](../behaviors.md#composing-behaviors) to configure a runtime or one session before it starts. Use `WriteBehaviorInterface` for custom write hooks. Disabling behaviors can remove tenant and ownership checks.
 
 ### Record identity
 
@@ -105,6 +105,15 @@ $session->flush();
 ~~~
 
 The record stores only `firstName`. A field alias preserves the field's write permissions. Aliased expressions such as `x()->concat(...)->as('fullName')` remain read-only.
+
+For a grouped projection, use the same nested shape in an array write as in the query result. A group edits fields on the same record. You can omit children to leave them unchanged or pass `null` for a nullable field. The session rejects a flattened key such as `'card.name'` and unknown children inside the group.
+
+~~~php
+$users = $session->query($collection);
+$users->select('id', $users->firstName->as('card.name'));
+$session->update(['id' => 7, 'card' => ['name' => 'Grace']], $users->getRepresentationSchema());
+$session->flush();
+~~~
 
 ### Choosing a write operation
 
@@ -369,7 +378,7 @@ A transfer requires permission to update the child. Removing an exclusive child 
 
 Use the [relation metadata keys](../definition-extension-guide.md#relation-loaders-and-planners) to override a handler. Query and ORM share the registry owned by the relation's collection.
 
-- `Session::query()` and `Session::loadRelation()` use the same `ON\Data\Query\Relation\Loader\LoaderInterface` and session service resolver. A standalone query without a resolver constructs loaders without arguments. The [session tests](../../tests/ORM/Relation/SessionRelationMetadataTest.php) cover custom factories, explicit loads, copies and related queries.
+- `Session::query()` and `Session::loadRelation()` use the same `ON\Data\Query\Relation\Loader\LoaderInterface` and session container. A standalone query uses `SimpleContainer` to construct loaders without required arguments when no container is supplied. The [session tests](../../tests/ORM/Relation/SessionRelationMetadataTest.php) cover custom factories, explicit loads, copies and related queries.
 - `Session::navigate()` and reconciliation use the same read-only record index. A loader implementing `MatchesByKeyInterface` permits navigation through `RelationPath::navigationPath()` without constructing a service. A single unrestricted link also permits [inverse observations](../behaviors.md#inverse-relation-observations). For a custom rule, implement `ON\Data\Record\RecordNavigatorInterface` on the loader. The session resolves it through the same services and passes a `RecordIndexInterface`. Navigation must use confirmed records only and must issue no SQL. A custom navigator alone grants no inverse inference. Without either guarantee navigation returns unknown coverage.
 - Implement `ON\Data\ORM\Relation\Planning\RelationPlannerInterface::plan($relation, $mutation, $planning)`. The `Planning` scope expires when the planner returns. Use `getRecords()` for read-only navigation, `addCommand()` for a new command, and `assign()` to merge inferred assignments with a primary command. The scope associates these commands with the submitted `RelationMutationInterface` automatically. Use `$planning->getCurrent($record)` for the current attempt's version of an endpoint. In a replacement, wrap each individual target write in `$planning->link($target, $callback)`. The callback receives the individual `RelationLink`. Use `unlink()` for individual removals. [Observers](#observing-planned-relations) receive these local operations while authorization and ordering retain the original submission.
 - Use `$planning->upsert($collection, $values)` to reuse a pending or existing row by a complete declared unique key. It returns a command or `null` when no write is needed. Two references to the same pending target and field match before key generation. A missing or null key component alone cannot establish identity.

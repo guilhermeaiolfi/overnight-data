@@ -45,15 +45,15 @@ final class BulkUpdateReadbackTest extends TestCase
 		$items->field('id', 'int');
 		$items->field('label', 'string');
 		$definitions->use(TenantScoped::class);
-		$services = BuiltinBehaviors::resolver(runtime: $runtime, tenants: new class () implements TenantResolverInterface {
+		$container = BuiltinBehaviors::container(runtime: $runtime, tenants: new class () implements TenantResolverInterface {
 			public function resolve(mixed $user): int|string|null
 			{
 				return 7;
 			}
 		});
-		$registry = $definitions->build($services);
+		$registry = $definitions->build();
 		$this->items = $registry->getCollection($this->table);
-		$this->session = $runtime->withServices($services)->forUser((object) ['id' => 1])->session($registry);
+		$this->session = $runtime->withContainer($container)->forUser((object) ['id' => 1])->session($registry);
 	}
 
 	protected function tearDown(): void

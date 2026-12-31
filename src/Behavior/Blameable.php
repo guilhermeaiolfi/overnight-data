@@ -22,7 +22,7 @@ final class Blameable extends Behavior implements WriteBehaviorInterface
 	{
 	}
 
-	public function define(Collection $collection, array $options): void
+	public static function define(Collection $collection, array $options): void
 	{
 		$type = $options['type'] ?? 'int';
 		if (! is_string($type) || trim($type) === '') {

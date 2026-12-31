@@ -113,12 +113,12 @@ final class SchemaQualifiedTableTest extends TestCase
 		$mainPosts = $definitions->collection('mainPosts')->table('main.posts')->primaryKey('id');
 		$mainPosts->field('id', 'int');
 		$mainPosts->field('title', 'string')->column('post_title');
-		$services = BuiltinBehaviors::resolver();
-		$registry = $definitions->build($services);
+		$container = BuiltinBehaviors::container();
+		$registry = $definitions->build();
 		$this->posts = $registry->getCollection('posts');
 		$this->mainPosts = $registry->getCollection('mainPosts');
 		$scope = new Scope('policy.visible', static fn (SelectQuery $query) => $query->field('id')->eq(1), required: true);
 		$scopes = ScopeSet::empty()->with($this->posts, $scope);
-		$this->session = new Session($this->database, $registry, services: $services, scopeContext: new ScopeContext($scopes));
+		$this->session = new Session($this->database, $registry, container: $container, scopeContext: new ScopeContext($scopes));
 	}
 }

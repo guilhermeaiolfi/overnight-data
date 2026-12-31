@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Hook;
 
 use Closure;
-use ON\Data\ORM\Behavior\BehaviorInterface;
 use ON\Data\ORM\Execution\Outcome;
 
 /**
@@ -28,13 +27,6 @@ final class CollectionHooks implements HooksInterface
 	public function on(HookPointInterface $point, Closure $handler): static
 	{
 		$this->registry->addCollectionHandler($this->collectionName, $point, $handler);
-
-		return $this;
-	}
-
-	public function use(BehaviorInterface $behavior): static
-	{
-		$behavior->register($this);
 
 		return $this;
 	}

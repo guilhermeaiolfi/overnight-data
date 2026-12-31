@@ -15,7 +15,6 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use function ON\Data\Query\x;
-use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
 
@@ -23,7 +22,6 @@ final class SourceAwareScopePlanningTest extends TestCase
 {
 	private Database $db;
 	private Registry $registry;
-	private SimpleServiceResolver $services;
 
 	protected function setUp(): void
 	{
@@ -49,7 +47,6 @@ final class SourceAwareScopePlanningTest extends TestCase
 			PRIMARY KEY (tenant_id, code)
 		)');
 
-		$this->services = new SimpleServiceResolver();
 		$definitions = new Definitions();
 		$definitions->collection('nodes')
 			->policy(AllowAllPolicy::class)
@@ -81,7 +78,7 @@ final class SourceAwareScopePlanningTest extends TestCase
 			->field('parent_code', 'string')->nullable(true)->end()
 			->field('status', 'string')->end();
 
-		$this->registry = $definitions->build($this->services);
+		$this->registry = $definitions->build();
 
 		// Seed tenant 1 & tenant 2 nodes with mixed draft/published statuses.
 		// 1: published parent (tenant 1)

@@ -259,14 +259,14 @@ final class MorphToTest extends TestCase
 		$comments->relation('subject', MorphToRelation::class)->discriminator('kind')->innerKey('subjectId')->targets(['post' => 'posts']);
 		$defs->collection('posts')->primaryKey('id')->field('id', 'int');
 		$defs->use(SoftDeletes::class);
-		$services = BuiltinBehaviors::resolver();
-		$registry = $defs->build($services);
+		$container = BuiltinBehaviors::container();
+		$registry = $defs->build();
 		$db = Database::sqliteMemory();
 		$db->sql('CREATE TABLE comments (id INTEGER PRIMARY KEY, kind TEXT, subjectId INTEGER, deleted_at TEXT)');
 		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, deleted_at TEXT)');
 		$db->sql("INSERT INTO comments VALUES (1, 'post', 7, NULL)");
 		$db->sql("INSERT INTO posts VALUES (7, '2026-01-01')");
-		$query = DataRuntime::fromDatabase($db, services: $services)->query($registry->getCollection('comments'));
+		$query = DataRuntime::fromDatabase($db, container: $container)->query($registry->getCollection('comments'));
 		$query->select($query->id, $query->subject);
 		self::assertSame(['id' => 1, 'subject' => null], $query->fetchOne(1));
 	}

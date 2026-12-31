@@ -24,6 +24,7 @@ use ON\Database\Database;
 use PDO;
 use PDOStatement;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
@@ -248,7 +249,9 @@ final class WritableComputedTest extends TestCase
 		self::assertSame(['amount' => 2800], $db->fetchOne('SELECT amount FROM invoices WHERE id = 1'));
 	}
 
-	public function testGroupedComputedIdentityIsUsedForUpdateAndConflictDetection(): void
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testGroupedComputedIdentityIsUsedForUpdateAndConflictDetection(bool $asArray): void
 	{
 		[$db, $registry] = $this->makeInvoicesDatabase();
 		$session = new Session($db, $registry);
@@ -274,14 +277,15 @@ final class WritableComputedTest extends TestCase
 			}
 		};
 		$schema = new RepresentationSchema($registry->getCollection('invoices'), ['amount', new ObjectSelection('card', $number)]);
-		$dto = (object) ['amount' => 2700, 'card' => ['number' => 1]];
-		$session->update($dto, $schema);
+		$data = ['amount' => 2700, 'card' => ['number' => 1]];
+		$input = $asArray ? $data : (object) $data;
+		$session->update($input, $schema);
 		self::assertTrue($session->flush());
 		self::assertSame(['amount' => 2700], $db->fetchOne('SELECT amount FROM invoices WHERE id = 1'));
 
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage('Conflicting identity');
-		$session->update($dto, $schema)->identity(2);
+		$session->update($input, $schema)->identity(2);
 	}
 
 	public function testManualLoadAttachmentPathUsesConfirmedRowBaseline(): void

@@ -35,7 +35,7 @@ use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\Policy\AbstractPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Record\Record;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\ConnectionInterface;
 use ON\Database\Database;
 use ON\Database\Exception\TransactionException;
@@ -360,7 +360,7 @@ final class FlushTransactionTest extends TestCase
 		$collection = $registry->getCollection('posts');
 		$database = Database::sqliteMemory();
 		$database->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT NOT NULL)');
-		$execution = new Execution(new SimpleServiceResolver(), authorize: true);
+		$execution = new Execution(new SimpleContainer(), authorize: true);
 		$session = new Session($database, $registry, execution: $execution);
 		$intent = $session->create(['title' => 'allowed'], $collection);
 		$scheduled = new Record($collection);

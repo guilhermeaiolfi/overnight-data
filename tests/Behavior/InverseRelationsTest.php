@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Behavior;
 
 use ON\Data\Behavior\InverseRelations;
+use ON\Data\Behavior\WriteBehaviorInterface;
 use ON\Data\DataRuntime;
+use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
+use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\RelationHook;
 use ON\Data\ORM\Hook\RelationObservation;
@@ -68,6 +71,30 @@ final class InverseRelationsTest extends TestCase
 		self::assertSame([['company_id' => 6]], $this->database->fetchAll('SELECT company_id FROM users WHERE id = 1'));
 	}
 
+	public function testSessionsCanOmitOrReplaceInverseObservationsWithoutChangingRuntimeDefaults(): void
+	{
+		$defaults = $this->runtime->getBehaviors();
+		$cases = [
+			[$defaults->without(InverseRelations::class), []],
+			[$defaults->replace(InverseRelations::class, DestinationOnly::class), [6]],
+			[null, [5, 6]],
+		];
+
+		foreach ($cases as $index => [$behaviors, $expected]) {
+			$session = $this->runtime->session($this->registry, behaviors: $behaviors);
+			$user = $session->load($this->registry->getCollection('users'), ['id' => $index + 1, 'companyId' => 5]);
+			$session->relation($user, 'company')->set(6);
+			$owners = [];
+			$session->forCollection('companies')->on(PlanHook::Plan, static function (ChangeSet $change) use (&$owners): void {
+				$owners[] = $change->getRecord()->getKey()->getValue();
+			});
+
+			self::assertTrue($session->flush());
+			self::assertSame($expected, $owners);
+			self::assertSame(6, $session->recordStore->getCurrent($user)->get('companyId'));
+		}
+	}
+
 	public function testCustomObserverStillRunsWhenTheDefaultIsDisabled(): void
 	{
 		$session = $this->runtime->withoutBehaviors(InverseRelations::class)->session($this->registry);
@@ -84,5 +111,17 @@ final class InverseRelationsTest extends TestCase
 
 		self::assertTrue($session->flush());
 		self::assertSame([6], $owners);
+	}
+}
+
+final class DestinationOnly implements WriteBehaviorInterface
+{
+	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
+	{
+		if ($collection->getName() === 'users') {
+			$hooks->on(RelationHook::Planned, static function (RelationMutationInterface $mutation, RelationObservation $scope): void {
+				$scope->observe(new RelationLink($mutation->getTargets()[0], 'users', $mutation->getOwner()));
+			});
+		}
 	}
 }

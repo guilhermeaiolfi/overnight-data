@@ -32,7 +32,7 @@ use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
 use ON\Data\Record\Record;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -43,7 +43,7 @@ final class DataRuntimeTest extends TestCase
 {
 	private Database $db;
 	private Registry $registry;
-	private SimpleServiceResolver $services;
+	private SimpleContainer $container;
 	private DataRuntime $runtime;
 	private RepoPostPolicy $postPolicy;
 	private RepoUser $user;
@@ -61,7 +61,7 @@ final class DataRuntimeTest extends TestCase
 		$this->db->sql('CREATE TABLE audit_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL)');
 
 		$this->postPolicy = new RepoPostPolicy();
-		$this->services = new SimpleServiceResolver([RepoPostPolicy::class => $this->postPolicy]);
+		$this->container = new SimpleContainer([RepoPostPolicy::class => $this->postPolicy]);
 		$definitions = new Definitions();
 		$definitions->collection('posts')->policy(RepoPostPolicy::class);
 		$definitions->collection('comments')->policy(RepoCommentPolicy::class);
@@ -97,7 +97,7 @@ final class DataRuntimeTest extends TestCase
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('label', 'string')->end();
 
-		$this->registry = $definitions->build($this->services);
+		$this->registry = $definitions->build();
 		$scopes = ScopeSet::empty();
 		foreach (['posts', 'comments', 'membership'] as $name) {
 			$scopes = $scopes->with($this->registry->getCollection($name), new Scope(
@@ -105,7 +105,7 @@ final class DataRuntimeTest extends TestCase
 				static fn (FieldSourceInterface $source) => $source->field('active')->eq(1),
 			));
 		}
-		$this->runtime = DataRuntime::fromDatabase($this->db)->withServices($this->services)->withScopes($scopes);
+		$this->runtime = DataRuntime::fromDatabase($this->db)->withContainer($this->container)->withScopes($scopes);
 		$this->user = new RepoUser(7);
 		$this->other = new RepoUser(8);
 	}

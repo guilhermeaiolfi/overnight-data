@@ -22,7 +22,7 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 
 /** Notify the other side of a planned, key-based relationship change without loading rows. */
-final class InverseRelations extends Behavior implements WriteBehaviorInterface
+final class InverseRelations implements WriteBehaviorInterface
 {
 	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{

@@ -20,7 +20,7 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\ConnectionConfig;
 use ON\Database\Database;
 use ON\Database\Exception\UnsupportedOperationException;
@@ -326,7 +326,7 @@ final class ScopedIdentityUpdateTest extends TestCase
 
 	public function testVisibleIdentityStillRequiresPolicyAuthorization(): void
 	{
-		$execution = new Execution(new SimpleServiceResolver(), authorize: true);
+		$execution = new Execution(new SimpleContainer(), authorize: true);
 		[$session, $notes] = $this->fixture(true, $execution);
 		$session->update(['title' => 'Published'], $notes)->identity(1);
 

@@ -1,8 +1,68 @@
 # Built-in behaviors
 
-The built-in behaviors in `ON\Data\Behavior` work with [sessions](orm/session.md#public-runtime). Sessions enable `FieldGenerators` and `InverseRelations` by default.
+`DefaultBehaviors` installs two write behaviors. `FieldGenerators` runs on collections that declare PHP generators, including generated collections. `InverseRelations` reports changes to matching relations. Declare schema-changing behaviors with `Definitions::use()` or `$collection->use()` before building the registry.
 
-Registering a service with `BuiltinBehaviors::resolver()` makes it available for use. It does not enable the behavior. Declare other behaviors on the collection or via `Definitions::use()` before building the registry. Use the same service resolver at build time and when creating the runtime. The build can run offline. Supply a tenant resolver when running tenant-scoped operations.
+## One class and one declaration
+
+Use `use()` once on a collection or on `Definitions`. A single class can declare fields, scope queries and install write hooks. For example, `TenantScoped` handles all three.
+
+```php
+$posts = $definitions->collection('posts')->primaryKey('id');
+$posts->field('id', 'int');
+$posts->use(TenantScoped::class);
+
+$registry = $definitions->build();
+$container = BuiltinBehaviors::container(tenants: $tenantResolver);
+$runtime = DataRuntime::fromDatabase($database, container: $container);
+$session = $runtime->forUser($user)->session($registry);
+```
+
+The declaration adds `tenant_id` when the registry builds and activates tenant filtering and write checks for sessions using that registry. The container supplies the constructor dependency. No additional behavior registration is needed, including when restoring a cached registry.
+
+For a custom behavior, extend `Behavior` and implement `WriteBehaviorInterface` on the same class. Put [build hooks](definition-api.md#services-and-operation-lifetimes) in static `define()` and `validate()` methods, with runtime logic in instance methods such as `scope()` and `register()`. See [ChannelBehavior and its single-declaration test](../tests/Behavior/BehaviorSetTest.php).
+
+## Composing behaviors
+
+`BehaviorSet` is immutable. Each operation returns a new set. A package can group registrations in a `BehaviorBundleInterface`. A bundle receives the current set and returns the configuration it wants to contribute.
+
+```php
+use ON\Data\Behavior\BehaviorBundleInterface;
+use ON\Data\Behavior\BehaviorSet;
+use ON\Data\Behavior\FieldGenerators;
+use ON\Data\DataRuntime;
+
+final class ApplicationWrites implements BehaviorBundleInterface
+{
+    public function compose(BehaviorSet $behaviors): BehaviorSet
+    {
+        return $behaviors
+            ->replace(FieldGenerators::class, ApplicationGenerators::class)
+            ->forCollection('posts', RecordRevisions::class);
+    }
+}
+
+$runtime = DataRuntime::fromDatabase($database);
+$application = $runtime->withBehaviors(new ApplicationWrites());
+$session = $application->session($registry);
+$instrumented = $application->session($registry, behaviors: new RequestMetrics());
+```
+
+Here `ApplicationGenerators` and `RecordRevisions` implement `WriteBehaviorInterface`. `RequestMetrics` is another bundle. Its changes apply only to `$instrumented`. Pass a bundle to `fromDatabase()` to extend the library defaults. Passing a complete `BehaviorSet` instead supplies the entire runtime configuration. Start from `$runtime->getBehaviors()` to edit the current set, or `BehaviorSet::empty()` for an explicit empty configuration.
+
+- `with()` accepts a behavior class with options or a nested bundle. Repeating a class updates its options in place. A bundle cycle raises `LogicException`.
+- `replace()` preserves the position of a global registration. It rejects a missing original or a collision with another entry. `without()` removes a global entry. Neither changes the sealed registry.
+- `forCollection()` targets one collection. Local runtime options override compiled options on trusted runtimes. Compiled collection options take precedence over global defaults.
+- Configure replacements before `forUser()`. Authorized runtimes allow additions only and keep compiled behavior options. Trusted maintenance code can use `withoutBehaviors()` to suppress all handlers or pass individual classes to disable, including those contributed by bundles.
+
+A schema bundle can group classes such as `Timestamps` and `SoftDeletes`. Pass it to `$definitions->use($bundle, only: ['posts'])` or `$collection->use($bundle)`. Each declaration expands into plain class names and options before caching. Set options inside the bundle and select collections on the definition. Runtime-only hooks cannot contribute schema.
+
+## Construction and hook lifetimes
+
+Pass any PSR-11 `Psr\Container\ContainerInterface` to `DataRuntime::fromDatabase($database, container: $container)` or call `$runtime->withContainer($container)`. The runtime asks the supplied container for handlers by class name, including `FieldGenerators`, `InverseRelations`, policies, loaders and planners. Configure those entries in your application if its container does not construct them automatically.
+
+Without an application container the runtime creates a `SimpleContainer`. It constructs classes with no required arguments. For built-ins with dependencies, `BuiltinBehaviors::container()` returns a `SimpleContainer` with factories already configured. Tenant-scoped operations need a `TenantResolverInterface` at runtime. You can build and cache the registry before configuring any services.
+
+Use `WriteBehaviorInterface::register()` for hooks scoped to each participating collection. Implement `FlushBehaviorInterface::registerFlush()` for hooks that run once per attempt, including `FlushHook::Before`. Register that class globally via `with()`. A retry installs hooks again. For one-off callbacks use `$session->on()` or `$session->forCollection($name)->on()`.
 
 ## What happens during a flush
 
@@ -31,7 +91,16 @@ Moving a user from company 5 to company 6 through `$session->relation($user, 'co
 
 Both relations must describe the same foreign key through a single unrestricted step with a loader that implements `MatchesByKeyInterface`. The behavior can identify a previous owner from a known record or a complete primary key. For a collective replacement it reports removals only for known members. It issues no queries.
 
-Trusted code can disable this behavior with `$runtime->withoutBehaviors(InverseRelations::class)`. Calling `withoutBehaviors()` disables it along with all other behaviors. Relation writes, authorization and reconciliation still run. Application hooks can use [the same observation API](orm/session.md#observing-planned-relations) independently.
+A trusted session can replace the default with a custom `WriteBehaviorInterface` implementation. The original runtime keeps its defaults.
+
+```php
+use ON\Data\Behavior\InverseRelations;
+
+$behaviors = $runtime->getBehaviors()->replace(InverseRelations::class, CustomObservations::class);
+$session = $runtime->session($registry, behaviors: $behaviors);
+```
+
+Use `$runtime->getBehaviors()->without(InverseRelations::class)` to omit the registration from a set. Trusted code can also disable this behavior with `$runtime->withoutBehaviors(InverseRelations::class)`. Calling `withoutBehaviors()` disables it along with all other behaviors. Relation writes, authorization and reconciliation still run. Application hooks can use [the same observation API](orm/session.md#observing-planned-relations) independently.
 
 ## Scopes and permissions
 
@@ -61,7 +130,7 @@ If the public [lifecycle hooks](orm/session.md#when-hooks-run) can fully impleme
 
 Use `handle()` for read middleware. For writes, implement [WriteBehaviorInterface](../src/Behavior/WriteBehaviorInterface.php) and use `register()` to attach collection hooks once per flush attempt. Keep attempt state in those closures. Use the supplied actor for decisions. The runtime supplied to the hook installer is trusted and shares the connection. Its internal queries skip request policies and behaviors, so apply the relevant constraints explicitly. Scope-only behaviors can continue to use their existing API.
 
-`BuiltinBehaviors::register()` can extend an existing `SimpleServiceResolver`. Explicit registrations take precedence. Provide custom `clock`, `actors` or `tenants` services when needed.
+`BuiltinBehaviors::register()` can extend an existing `SimpleContainer`. Explicit registrations take precedence. Provide custom `clock`, `actors` or `tenants` services when needed.
 
 ## Runnable Standalone Example
 
@@ -148,7 +217,7 @@ $pdo->exec('CREATE TABLE audit_logs (
 	created_at TEXT NOT NULL
 )');
 
-$services = BuiltinBehaviors::resolver(tenants: new AppTenantResolver());
+$container = BuiltinBehaviors::container(tenants: new AppTenantResolver());
 
 $definitions = new Definitions();
 $definitions->collection('articles')
@@ -164,9 +233,9 @@ $definitions->use(Blameable::class);
 $definitions->use(Slug::class, ['uniqueBy' => 'tenant_id']);
 $definitions->use(Auditable::class, ['failSilently' => false]);
 
-$registry = $definitions->build($services);
+$registry = $definitions->build();
 $articles = $registry->getCollection('articles');
-$runtime = DataRuntime::fromDatabase(Database::fromPdo($pdo), services: $services);
+$runtime = DataRuntime::fromDatabase(Database::fromPdo($pdo), container: $container);
 
 $admin = new AppUser(id: 7, tenantId: 1, isAdmin: true);
 $request = $runtime->forUser($admin);

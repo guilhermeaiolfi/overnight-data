@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Relation;
 
-use InvalidArgumentException;
 use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\DefinitionNode;
 use ON\Data\Definition\Definitions;
@@ -91,32 +90,8 @@ class BelongsToRelation extends AbstractRelation implements RelationSchemaResolv
 
 	public function validate(DefinitionBuildContext $context): void
 	{
-		$target = $this->validateRequiredTargetAndKeys($context);
+		$this->validateRequiredTargetAndKeys($context);
 		parent::validate($context);
-
-		$parent = $this->requireCollectionParent(static::class);
-		$outerKeys = $this->rawOuterKeys();
-		foreach ($this->rawInnerKeys() as $index => $innerName) {
-			$outerName = $outerKeys[$index];
-			$innerField = $parent->getField($innerName);
-			$outerField = $target->getField($outerName);
-			if ($innerField === null || $outerField === null) {
-				continue;
-			}
-
-			if ($innerField->getType() !== $outerField->getType()) {
-				throw new InvalidArgumentException(sprintf(
-					'Relation %1$s.%2$s expects %1$s.%3$s (%4$s) to match %5$s.%6$s (%7$s).',
-					$parent->getName(),
-					$this->getName(),
-					$innerName,
-					$innerField->getType(),
-					$target->getName(),
-					$outerName,
-					$outerField->getType(),
-				));
-			}
-		}
 	}
 
 	protected function createSchema(array $sourceValues): RelationSchema
