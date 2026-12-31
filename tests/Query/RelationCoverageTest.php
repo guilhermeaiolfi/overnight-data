@@ -253,6 +253,34 @@ final class RelationCoverageTest extends TestCase
 		$query->fetchRelationByKey('posts', [2]);
 	}
 
+	public function testFilteredAuthorDoesNotHideTheManagedFlatSource(): void
+	{
+		$query = $this->query('posts');
+		$query->select('id', $query->author->name->as('authorName'));
+		$query->author->select('id')->where($query->author->id->eq(999));
+
+		[$post] = $this->fetch($query, 10);
+		self::assertSame('Ada', $post->authorName);
+		self::assertNull($post->author);
+		$view = $this->session->representations->getRepresentation($post);
+		$author = $this->session->recordStore->find($this->registry->getCollection('users')->getKey(1));
+		self::assertNotNull($author);
+		self::assertSame($author, $view->getSourceFor('authorName'));
+		self::assertSame(RelationCoverage::Partial, $view->getRelation('author')->getCoverage());
+		self::assertSame([], $view->getRelation('author')->getMembers());
+	}
+
+	public function testFlatSourceRespectsTheAuthorScopeWhenTheNestedSelectionIsFiltered(): void
+	{
+		$scope = new Scope('visible_authors', static fn ($source) => $source->field('id')->gt(1));
+		$scopes = (new ScopeSet())->with($this->registry->getCollection('users'), $scope);
+		$query = $this->query('posts', ScopeContext::fromSet($scopes));
+		$query->select('id', $query->author->name->as('authorName'), $query->author->name->lower()->as('lowerName'));
+		$query->author->select('id')->where($query->author->id->eq(1));
+
+		self::assertSame(['id' => 10, 'authorName' => null, 'lowerName' => null, 'author' => null], $query->fetchOne(10));
+	}
+
 	/** SQL-002 */
 	public function testFlatRelatedStarResolvesOnTheExecutionCopy(): void
 	{

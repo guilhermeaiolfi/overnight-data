@@ -440,7 +440,7 @@ final class FetchMapping
 			}
 
 			if (! $this->isMapped($branch)) {
-				throw new RelationLoaderException("Flat field '{$path}' requires a loaded to-one relation or a query source.");
+				throw new RelationLoaderException("Flat field '{$path}' requires an unfiltered, unpaginated to-one path or a query source.");
 			}
 			$key = $field->getSourcePathKey();
 			$this->sources[spl_object_id($branch)][$key] ??= $this->resolveFlatSource($branch, $sourcePath);
@@ -523,7 +523,7 @@ final class FetchMapping
 	}
 
 	/**
-	 * Loaded to-one child destination matching a relative source path, or null.
+	 * A flat field can reuse a loaded path only if every step preserves membership.
 	 *
 	 * @param list<string> $relativePath
 	 */
@@ -539,9 +539,11 @@ final class FetchMapping
 			$next = null;
 
 			foreach ($current->getChildren() as $child) {
+				$selection = $child->getSelection();
 				if (
-					$child->getSelection()->getName() === $segment
-					&& $child->getSelection()->isSelected()
+					$selection->getName() === $segment
+					&& $selection->isSelected()
+					&& ! $selection->hasMembershipConstraints()
 				) {
 					$next = $child->getResult();
 

@@ -168,6 +168,54 @@ final class RepresentationBuilderTest extends TestCase
 		}
 	}
 
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testFlatFieldsAndExpressionsStayIndependentOfNestedFilters(bool $separate): void
+	{
+		$query = $this->query('users');
+		$query->select('id', $query->company->name->as('companyName'), $query->company->name->lower()->as('lowerName'));
+		$flat = ['id' => 1, 'companyName' => 'Acme', 'lowerName' => 'acme'];
+		self::assertSame($flat, $query->fetchOne(1));
+
+		$company = $query->company->select('id');
+		if ($separate) {
+			$company->separate();
+		}
+		self::assertSame($flat + ['company' => ['id' => 100]], $query->fetchOne(1));
+		$company->where($company->id->eq(100));
+		self::assertSame($flat + ['company' => ['id' => 100]], $query->fetchOne(1));
+		$company->where($company->name->eq('Other'));
+		self::assertSame($flat + ['company' => null], $query->fetchOne(1));
+		self::assertSame(['id' => 2, 'companyName' => null, 'lowerName' => null, 'company' => null], $query->fetchOne(2));
+	}
+
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testFlatSourceCannotReuseAPathWithAnyFilteredStep(bool $filterAuthor): void
+	{
+		$query = $this->query('comments');
+		$query->select($query->author->company->name->as('companyName'));
+		$author = $query->author->select('id');
+		$company = $author->company->select('id');
+		$filtered = $filterAuthor ? $author : $company;
+		$filtered->where($filtered->id->eq(999));
+
+		self::assertSame([
+			'companyName' => 'Acme',
+			'author' => $filterAuthor ? null : ['id' => 1, 'company' => null],
+		], $query->fetchOne(1000));
+	}
+
+	public function testFilteredCompanyAndItsUnfilteredAliasHaveIndependentMembership(): void
+	{
+		$query = $this->query('users');
+		$query->select($query->company->name->as('companyName'));
+		$query->company->select('id')->where($query->company->id->eq(999));
+		$query->relation('company', as: 'employer')->select('id');
+
+		self::assertSame(['companyName' => 'Acme', 'company' => null, 'employer' => ['id' => 100]], $query->fetchOne(1));
+	}
+
 	public function testSparseOmittedColumnsStayDistinctFromExplicitNullAcrossModes(): void
 	{
 		$executor = new class () implements QueryExecutorInterface {

@@ -213,6 +213,16 @@ final class ComposableSelectionTest extends TestCase
 		self::assertSame(['label' => 'Jane'], (array) $post);
 	}
 
+	public function testComputedFlatInputIsIndependentOfTheNestedAuthorFilter(): void
+	{
+		[$db, $registry] = $this->makePostsDatabase();
+		$query = DataRuntime::fromDatabase($db)->query($registry->getCollection('posts'));
+		$query->select('id', new Byline());
+		$query->author->select('id')->where($query->author->id->eq(999));
+
+		self::assertSame(['id' => 10, 'byline' => 'Hello by Ada', 'author' => null], $query->fetchOne(10));
+	}
+
 	public function testComputedFlatToOneDependencyDistinguishesNullAndRequiresReadPermission(): void
 	{
 		[$db, $registry] = $this->makePostsDatabase();
