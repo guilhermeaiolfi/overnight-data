@@ -161,14 +161,16 @@ The hook runs once for each local mutation associated with a command. Use `$scop
 
 ### Sharing metadata between hooks
 
-Every flush hook receives `($subject, $scope)`. The scope is a `HookScope` or a subclass such as `Planning`, `AfterExecution` or `FlushStatus`. Each hook point gets a fresh scope backed by the same flush attempt. This lets hooks with unrelated subjects exchange messages, even across collections and scheduled rounds.
+Every flush hook receives `($subject, $scope)`. Each hook point gets its own `HookScope`. The scopes share one `Metadata` object for the duration of the flush, including scheduled rounds and hooks on other collections. A retry starts with a new object.
+
+`HookScope` needs only metadata. Before flush, after synchronization and after commit, handlers can exchange messages without access to the persistence attempt. Hooks that work with records or commands receive a `FlushScope` subclass such as `Planning` or `AfterExecution`. Status handlers receive `FlushStatus` with the error, stage and outcomes.
 
 Call `metadata($key, $value)` to write a value for the attempt and `getMetadata($key, $default)` to read it. For example, a hook receiving a timestamp can send a request ID to a hook receiving a boolean. Neither handler needs to keep a reference to an earlier object.
 
 ```php
+use ON\Data\Hook\HookScope;
 use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\FlushHook;
-use ON\Data\ORM\Hook\HookScope;
 
 $session->on(FlushHook::Before, static function (DateTimeImmutable $now, HookScope $scope) use ($requestId): void {
 	$scope->metadata('audit.request', $requestId);
@@ -179,7 +181,7 @@ $session->on(FinishHook::Finished, static function (bool $committed, HookScope $
 });
 ```
 
-Pass `subject:` to associate a value with one change set, relation mutation, command or outcome. These entries are separate from attempt-wide values, even when they use the same key. The next example reads the reason attached to the mutation above.
+Pass `subject:` to associate a value with a specific object, such as a change set, relation mutation, command or outcome. These entries are separate from attempt-wide values, even when they use the same key. The next example reads the reason attached to the mutation above.
 
 ```php
 use ON\Data\ORM\Execution\Outcome;
@@ -198,7 +200,7 @@ $session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecu
 });
 ```
 
-Keys are literal strings. Use a package-specific prefix. A stored `null` is distinct from a missing key. Subject-specific metadata follows object identity. A replacement command inherits the previous command's entries, with its own entries taking precedence. Retries start with empty metadata. Scopes expire when the hook and its continuations finish. Shared values can be changed by other hooks, so keep authorization checks and trusted state private. The `After` hook still runs inside the transaction. Use a transactional audit sink or defer external work until commit.
+Keys are literal strings. Use a package-specific prefix. A stored `null` is distinct from a missing key. Subject-specific metadata follows object identity. A replacement command inherits the previous command's entries, with its own entries taking precedence. Scopes expire when the hook and its continuations finish. Shared values can be changed by other hooks, so keep authorization checks and trusted state private. The `After` hook still runs inside the transaction. Use a transactional audit sink or defer external work until commit.
 
 ## Existing links and generated fields
 

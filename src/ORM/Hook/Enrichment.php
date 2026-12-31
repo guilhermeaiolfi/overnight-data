@@ -8,12 +8,12 @@ use Closure;
 use ON\Data\Record\Record;
 use Throwable;
 
-final class Enrichment extends HookScope
+final class Enrichment extends FlushScope
 {
 	/** Retry while any handler can still make progress. Fail only on a confirmed stall. */
 	public function retry(Closure $handler, Throwable $reason): Closure
 	{
-		$this->active()->onStall($reason);
+		$this->onStall($reason);
 
 		return $handler;
 	}

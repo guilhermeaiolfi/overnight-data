@@ -22,6 +22,7 @@ use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
+use ON\Data\Hook\HookScope;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\Mapper\PropertySnapshot;
@@ -35,7 +36,6 @@ use ON\Data\ORM\Hook\FlushHook;
 use ON\Data\ORM\Hook\FlushStatus;
 use ON\Data\ORM\Hook\HookPointInterface;
 use ON\Data\ORM\Hook\HookRegistry;
-use ON\Data\ORM\Hook\HookScope;
 use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Hook\TransactionQueryExecutor;
@@ -861,7 +861,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 			$stage = 'before_flush';
 			$beforeHandlers = $hooks->handlersFor(FlushHook::Before);
-			HookScope::dispatch($beforeHandlers, $attempt->getNow(), $attempt);
+			(new HookScope($attempt->metadata))->dispatch($beforeHandlers, $attempt->getNow());
 
 			$stage = 'sync';
 			// Single atomic capture of this attempt's batch, isolating any later writes.
@@ -896,7 +896,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 				$hooks->installFor($name);
 			}
 			$syncHandlers = $hooks->handlersForAttempt(SyncHook::After, $syncCollections);
-			HookScope::dispatch($syncHandlers, $changeSets, $attempt);
+			(new HookScope($attempt->metadata))->dispatch($syncHandlers, $changeSets);
 
 			if ($changeSets === []) {
 				$evidence->acceptEquivalent($this->representations);

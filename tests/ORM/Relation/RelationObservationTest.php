@@ -110,13 +110,17 @@ final class RelationObservationTest extends TestCase
 			$primary = $scope->primaryCommandFor($user);
 			$scope->metadata('audit.reason', 'transfer', subject: $primary);
 			$scope->metadata('audit.note', null, subject: $primary->source);
-			$scope->replacePrimaryCommand($primary->source, Command::fromChangeSet($primary->source));
+			$scope->metadata('audit.label', 'old', subject: $primary);
+			$replacement = Command::fromChangeSet($primary->source);
+			$scope->metadata('audit.label', 'new', subject: $replacement);
+			$scope->replacePrimaryCommand($primary->source, $replacement);
 		});
 		$seen = [];
 		$session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $scope) use (&$seen): void {
 			$command = $outcome->command;
 			[$mutation] = $scope->getMutations($command);
 			self::assertSame('transfer', $scope->getMetadata('audit.reason', subject: $command));
+			self::assertSame('new', $scope->getMetadata('audit.label', subject: $command));
 			self::assertNull($scope->getMetadata('audit.note', 'unset', subject: $command->source));
 			$seen[] = $scope->getMetadata('audit.move', subject: $mutation);
 			if (count($seen) === 1) {

@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Hook;
 
 use Closure;
+use ON\Data\Hook\DispatchMode;
+use ON\Data\Hook\HookScope;
+use ON\Data\Hook\Metadata;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Planning\Attempt;
 use Throwable;
@@ -12,8 +15,15 @@ use Throwable;
 /** Details shared by rollback, indeterminate, failure and finish handlers. */
 final class FlushStatus extends HookScope
 {
-	private ?Throwable $error;
-	private ?string $stage;
+	/** @param list<Outcome> $outcomes */
+	private function __construct(
+		Metadata $metadata,
+		private array $outcomes,
+		private ?Throwable $error,
+		private ?string $stage,
+	) {
+		parent::__construct($metadata);
+	}
 
 	/**
 	 * @internal
@@ -22,16 +32,25 @@ final class FlushStatus extends HookScope
 	 */
 	public static function notify(array $handlers, Throwable|bool $subject, Attempt $attempt, ?string $stage = null, ?Throwable $error = null): array
 	{
-		$scope = new self($attempt);
-		$scope->error = $subject instanceof Throwable ? $subject : $error;
-		$scope->stage = $scope->error === null ? null : $stage;
+		if ($handlers === []) {
+			return [];
+		}
+		$error = $subject instanceof Throwable ? $subject : $error;
+		$scope = new self($attempt->metadata, $attempt->getOutcomes(), $error, $error === null ? null : $stage);
 
-		return $scope->invoke($handlers, $subject, dispatcher: HookDispatcher::Independent);
+		return $scope->dispatch($handlers, $subject, mode: DispatchMode::Independent);
+	}
+
+	protected function expire(): void
+	{
+		parent::expire();
+		$this->outcomes = [];
+		$this->error = null;
 	}
 
 	public function getError(): ?Throwable
 	{
-		$this->active();
+		$this->getStorage();
 
 		return $this->error;
 	}
@@ -39,7 +58,7 @@ final class FlushStatus extends HookScope
 	/** The stage that failed, or null when no error occurred. */
 	public function getStage(): ?string
 	{
-		$this->active();
+		$this->getStorage();
 
 		return $this->stage;
 	}
@@ -47,6 +66,8 @@ final class FlushStatus extends HookScope
 	/** @return list<Outcome> */
 	public function getOutcomes(): array
 	{
-		return $this->active()->getOutcomes();
+		$this->getStorage();
+
+		return $this->outcomes;
 	}
 }

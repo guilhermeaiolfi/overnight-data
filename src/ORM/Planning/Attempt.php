@@ -16,6 +16,7 @@ use DateTimeImmutable;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Hook\Metadata;
 use ON\Data\Key;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\HookRegistry;
@@ -41,9 +42,7 @@ use ON\Database\Query\SelectBuilder;
 use RuntimeException;
 use function spl_object_id;
 use function sprintf;
-use Throwable;
 use function usort;
-use WeakMap;
 
 /**
  * Disposable state for a single flush() attempt. Everything here is discarded on rollback
@@ -51,7 +50,6 @@ use WeakMap;
  *
  * Minimal responsibilities (relation-agnostic — no M2M, FK, or join knowledge):
  * - Fixed instant per attempt: getNow().
- * - Cooperative hook control at the current point: isStalled() and reportProgress().
  * - Local planning: primaryCommandFor() inspects the primary command and addCommand() registers new ones.
  * - Scheduling additional work in ExecutionHook::After: schedule(ChangeSet) (freezes on schedule).
  * - Provisional state and relation observations derived while executing the attempt.
@@ -66,6 +64,7 @@ final class Attempt
 	private array $scheduled = [];
 
 	public readonly Plan $plan;
+	public readonly Metadata $metadata;
 
 	private ?Command $planningPrimary = null;
 
@@ -128,34 +127,6 @@ final class Attempt
 	/** @var array<string, bool> Collections participating in this attempt. */
 	private array $participatingCollections = [];
 
-	private bool $stalled = false;
-	private ?Throwable $stallReason = null;
-	private int $progressVersion = 0;
-
-	/** @var WeakMap<object, array<string, mixed>>|null */
-	private ?WeakMap $metadata = null;
-
-	/** @internal Shared by hooks within this attempt, including scheduled rounds. */
-	public function metadata(object $subject, string $key, mixed $value): void
-	{
-		$this->metadata ??= new WeakMap();
-		$data = $this->metadata[$subject] ?? [];
-		if (array_key_exists($key, $data) && $data[$key] === $value) {
-			return;
-		}
-		$data[$key] = $value;
-		$this->metadata[$subject] = $data;
-		$this->reportProgress();
-	}
-
-	/** @internal */
-	public function getMetadata(object $subject, string $key, mixed $default = null): mixed
-	{
-		$data = $this->metadata[$subject] ?? [];
-
-		return array_key_exists($key, $data) ? $data[$key] : $default;
-	}
-
 	private array $plannedRelations = [];
 
 	private ?NestedCreations $nestedCreations = null;
@@ -187,6 +158,7 @@ final class Attempt
 		private readonly ?Closure $query = null,
 	) {
 		$this->plan = new Plan();
+		$this->metadata = new Metadata();
 	}
 
 	/**
@@ -393,9 +365,7 @@ final class Attempt
 				unset($this->unlinkCommands[spl_object_id($previous)]);
 				$this->indexUnlink($replacement, $unlink);
 			}
-			if (isset($this->metadata[$previous])) {
-				$this->metadata[$replacement] = ($this->metadata[$replacement] ?? []) + $this->metadata[$previous];
-			}
+			$this->metadata->inherit($previous, $replacement);
 		}
 		if ($this->planningPrimary?->source === $source) {
 			$this->planningPrimary = $replacement;
@@ -403,48 +373,11 @@ final class Attempt
 
 		$this->participate($replacement->getCollection());
 		$this->replacedStrategies[$srcOid] = true;
-		$this->progressVersion++;
 	}
 
 	public function getNow(): DateTimeImmutable
 	{
 		return $this->now;
-	}
-
-	public function isStalled(): bool
-	{
-		return $this->stalled;
-	}
-
-	/** Signal progress outside managed state when needed (e.g. external effect completed). */
-	public function reportProgress(): void
-	{
-		$this->progressVersion++;
-	}
-
-	/** @internal Used by the dispatcher to detect progress at the current hook point. */
-	public function progressVersion(): int
-	{
-		return $this->progressVersion;
-	}
-
-	/** @internal Used by the dispatcher when opening the final stalled round. */
-	public function markStalled(bool $stalled): void
-	{
-		$this->stalled = $stalled;
-		$this->stallReason = null;
-	}
-
-	/** @internal Retain the first unresolved dependency only for this round. */
-	public function onStall(Throwable $reason): void
-	{
-		$this->stallReason ??= $reason;
-	}
-
-	/** @internal */
-	public function getStallReason(): ?Throwable
-	{
-		return $this->stallReason;
 	}
 
 	/** Return the primary Command for $record in this attempt, if any. */
@@ -617,7 +550,7 @@ final class Attempt
 				}
 
 				try {
-					Planning::dispatch($handlers, $change, $this);
+					(new Planning($this))->dispatch($handlers, $change);
 				} finally {
 					$this->planningPrimary = null;
 				}
@@ -663,7 +596,6 @@ final class Attempt
 		$changeSet->freeze();
 		$this->participate($changeSet->getCollection());
 		$this->scheduled[] = $changeSet;
-		$this->progressVersion++;
 	}
 
 	/**
@@ -729,7 +661,6 @@ final class Attempt
 	public function recordOutcome(Outcome $outcome): void
 	{
 		$this->outcomes[spl_object_id($outcome->command)] = $outcome;
-		$this->progressVersion++;
 	}
 
 	/** @return list<Outcome> */

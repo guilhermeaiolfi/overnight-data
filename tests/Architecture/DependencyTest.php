@@ -57,6 +57,9 @@ final class DependencyTest extends TestCase
 		if (in_array($module, ['Schema', 'Definition', 'Record', 'Mapper'], true)) {
 			$rules['Query execution stays outside shared models'] = '~^ON/Data/Query(/|$)~i';
 		}
+		if ($module === 'Hook') {
+			$rules['Hooks run independently of persistence'] = '~^ON/Data/ORM(/|$)~i';
+		}
 		if ($module === 'Support') {
 			$rules['Support stays free of domain modules'] = '~^ON/Data/(Definition|Mapper|Schema|Record|Query|ORM|Database|Behavior|Operation|Policy)(/|$)~i';
 		}

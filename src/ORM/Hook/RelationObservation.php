@@ -22,7 +22,7 @@ use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordStore;
 
 /** Report related links without submitting another write. Valid for one planned mutation and command. */
-final class RelationObservation extends HookScope
+final class RelationObservation extends FlushScope
 {
 	private RelationInterface $relation;
 	private ?Record $record;
@@ -154,7 +154,7 @@ final class RelationObservation extends HookScope
 				$scope = new self($attempt);
 				$scope->relation = $collection->getRelation($mutation->getRelation());
 				$scope->record = $command->getRecord();
-				$scope->invoke($list, $mutation);
+				$scope->dispatch($list, $mutation);
 				foreach ($scope->links as $link) {
 					yield [$command, $link];
 				}

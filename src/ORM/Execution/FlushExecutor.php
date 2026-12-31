@@ -13,6 +13,8 @@ use function json_encode;
 use const JSON_THROW_ON_ERROR;
 use LogicException;
 use ON\Data\Database\StorageValues;
+use ON\Data\Hook\DispatchMode;
+use ON\Data\Hook\HookScope;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\BeforeCommit;
@@ -22,9 +24,7 @@ use ON\Data\ORM\Hook\ExecutionHook;
 use ON\Data\ORM\Hook\FailureHook;
 use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\FlushStatus;
-use ON\Data\ORM\Hook\HookDispatcher;
 use ON\Data\ORM\Hook\HookRegistry;
-use ON\Data\ORM\Hook\HookScope;
 use ON\Data\ORM\Hook\OutcomeHook;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\SessionAccess;
@@ -129,7 +129,7 @@ final class FlushExecutor
 
 						if ($hooks !== null) {
 							$handlers = $hooks->handlersFor(ExecutionHook::After, $command->getCollection()->getName());
-							AfterExecution::dispatch($handlers, $outcome, $attempt);
+							(new AfterExecution($attempt))->dispatch($handlers, $outcome);
 						}
 					}
 
@@ -144,7 +144,7 @@ final class FlushExecutor
 				$stage = 'before_commit';
 				$handlers = $hooks?->handlersForAttempt(ReportHook::BeforeCommit, $attempt->participatingCollections()) ?? [];
 				if ($handlers !== []) {
-					BeforeCommit::dispatch($handlers, $attempt->getOutcomes(), $attempt);
+					(new BeforeCommit($attempt))->dispatch($handlers, $attempt->getOutcomes());
 				}
 
 				if ($rollback !== null) {
@@ -224,7 +224,7 @@ final class FlushExecutor
 				$onCommitted?->__invoke();
 				if ($hooks !== null) {
 					$handlers = $hooks->handlersForAttempt(ReportHook::BeforeReconciliation, $cols);
-					$observerErrors = HookScope::dispatch($handlers, $attempt->getOutcomes(), $attempt, dispatcher: HookDispatcher::Independent);
+					$observerErrors = (new HookScope($attempt->metadata))->dispatch($handlers, $attempt->getOutcomes(), mode: DispatchMode::Independent);
 				}
 			} finally {
 				$attempt->recordStore?->unlock();
@@ -245,7 +245,7 @@ final class FlushExecutor
 		if ($hooks !== null && $reconciled) {
 			foreach ([ReportHook::AfterReconciliation, ReportHook::Committed] as $point) {
 				$handlers = $hooks->handlersForAttempt($point, $cols);
-				$errors = HookScope::dispatch($handlers, $attempt->getOutcomes(), $attempt, dispatcher: HookDispatcher::CollectErrors);
+				$errors = (new HookScope($attempt->metadata))->dispatch($handlers, $attempt->getOutcomes(), mode: DispatchMode::CollectErrors);
 				$observerErrors = [...$observerErrors, ...$errors];
 			}
 		}
@@ -278,12 +278,9 @@ final class FlushExecutor
 		$cmd->captureAuthorizedValues();
 		$dependencies = $cmd->getDependencies();
 		$handlers = $hooks?->handlersFor(CommandHook::Enrich, $cmd->getCollection()->getName()) ?? [];
-		Enrichment::dispatch(
-			$handlers,
-			$cmd,
-			$attempt,
-			static fn (): string => self::commandFingerprint($cmd),
-		);
+		if ($handlers !== []) {
+			(new Enrichment($attempt))->dispatch($handlers, $cmd, static fn (): string => self::commandFingerprint($cmd));
+		}
 		if ($dependencies !== $cmd->getDependencies()) {
 			throw new LogicException('Declare ordering dependencies during planning, before command enrichment.');
 		}
