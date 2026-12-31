@@ -51,6 +51,7 @@ use ON\Data\Query\Relation\LoadRuntime;
 use ON\Data\Query\Relation\RelationRef;
 use ON\Data\Query\Result\ObjectExportClassValidator;
 use ON\Data\Query\Result\RecordRepresentation;
+use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Schema\ProjectionAliases;
@@ -225,7 +226,7 @@ final class SelectQuery implements QuerySourceInterface
 	 *
 	 * @internal
 	 * @param list<scalar> $tuple
-	 * @return array{members: list<Record>, coverage: RelationCoverage, records: iterable<Record>, steps: list<array{step: int, owner: Record, members: list<Record>, coverage: RelationCoverage}>}
+	 * @return array{binding: RelationBinding, records: list<Record>}
 	 */
 	public function fetchRelationByKey(
 		string $name,

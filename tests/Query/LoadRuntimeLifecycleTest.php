@@ -934,8 +934,11 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, userId INTEGER, title TEXT)');
 		$db->sql("INSERT INTO posts VALUES (10, 1, 'old'), (11, 1, 'recent'), (12, 2, 'other')");
 		$result = LoadRuntime::loadByKey($posts, [1], new SelectExecutor($db));
-		self::assertCount(1, $result['members']);
-		self::assertSame(11, $result['members'][0]->get('id'));
+		$binding = $result['binding'];
+		self::assertTrue($binding->isMany());
+		self::assertCount(1, $binding->getMembers());
+		self::assertSame(11, $binding->getMembers()[0]->get('id'));
+		self::assertNotEmpty($binding->getSteps());
 		self::assertSame($bound, $query->isExecutable());
 	}
 
@@ -1004,10 +1007,13 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		$query = new SelectQuery($registry->getCollection('posts'));
 		$query->tags->select('name');
 		$result = LoadRuntime::loadByKey($query->tags, [1], new SelectExecutor($db));
+		$binding = $result['binding'];
 
-		self::assertSame(RelationCoverage::Full, $result['coverage']);
-		self::assertSame(['tags', 'tags'], array_map(static fn (Record $record): string => $record->collection->getName(), $result['members']));
-		self::assertSame([10, 20], array_map(static fn (Record $record): int => $record->get('id'), $result['members']));
+		self::assertTrue($binding->isMany());
+		self::assertSame(RelationCoverage::Full, $binding->getCoverage());
+		self::assertSame(['tags', 'tags'], array_map(static fn (Record $record): string => $record->collection->getName(), $binding->getMembers()));
+		self::assertSame([10, 20], array_map(static fn (Record $record): int => $record->get('id'), $binding->getMembers()));
+		self::assertNotEmpty($binding->getSteps());
 
 		// Atomic rollback when step 0 ingests a pivot record and step 1 throws.
 		$failingDefs = new Definitions();

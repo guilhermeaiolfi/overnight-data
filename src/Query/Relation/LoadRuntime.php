@@ -23,6 +23,7 @@ use ON\Data\Query\Expression\RecordLiteral;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\ProjectionMode;
 use ON\Data\Query\Result\RecordRepresentation;
+use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
@@ -69,7 +70,7 @@ final class LoadRuntime
 	 * Run the separate branch from the known left tuple. The owner here is
 	 * only a correlation source, never a confirmed row.
 	 * @param list<scalar> $values
-	 * @return array{members: list<Record>, coverage: RelationCoverage, records: iterable<Record>, steps: list<array{step: int, owner: Record, members: list<Record>, coverage: RelationCoverage}>}
+	 * @return array{binding: RelationBinding, records: list<Record>}
 	 */
 	public static function loadByKey(
 		RelationRef $ref,
@@ -109,10 +110,13 @@ final class LoadRuntime
 			}
 
 			return [
-				'members' => $branch->getResult()->getRecords(),
-				'coverage' => $branch->getCoverage($owner),
+				'binding' => new RelationBinding(
+					$branch->returnsMany(),
+					$branch->getResult()->getRecords(),
+					$branch->getCoverage($owner),
+					steps: $branch->getStepObservations($owner),
+				),
 				'records' => $records,
-				'steps' => $branch->getStepObservations($owner),
 			];
 		} finally {
 			$runtime->clearInputs();

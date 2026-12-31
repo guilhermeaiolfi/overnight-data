@@ -64,6 +64,7 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationHandle;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\WriteIntent;
+use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
@@ -248,7 +249,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	{
 		// Include selected children even when their owner DTO omits the property.
 		$views = iterator_to_array($bindings, false);
-		$seen = $records = $observations = [];
+		$seen = $records = $relationBindings = [];
 		for ($i = 0; isset($views[$i]); ++$i) {
 			$view = $views[$i];
 			$id = spl_object_id($view);
@@ -263,8 +264,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$owner = $view->getRootRecord();
 			foreach ($view->getRelations() as $path => $binding) {
 				array_push($views, ...$binding->getChildren());
-				$steps = $binding->getSteps();
-				foreach ($steps as $step) {
+				foreach ($binding->getSteps() as $step) {
 					foreach ($step['members'] as $member) {
 						$records[spl_object_id($member)] = $member;
 					}
@@ -272,22 +272,14 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 				if (! $schema->hasRelation($path)) {
 					continue;
 				}
-				$observations[] = [
-					$schema->getRelation($path)->getDefinition(),
-					$steps !== [] ? $steps : [[
-						'step' => 0,
-						'owner' => $owner,
-						'members' => $binding->getMembers(),
-						'coverage' => $binding->getCoverage(),
-					]],
-				];
+				$relationBindings[] = [$schema->getRelation($path)->getDefinition(), $binding, $owner];
 			}
 		}
 
-		$this->read(function () use ($bindings, $records, $observations): void {
+		$this->read(function () use ($bindings, $records, $relationBindings): void {
 			$this->ingestRecords($records);
-			foreach ($observations as [$relation, $steps]) {
-				$this->reconcileRelationSteps($relation, $steps);
+			foreach ($relationBindings as [$relation, $binding, $owner]) {
+				$this->reconcileRelationBinding($relation, $binding, $owner);
 			}
 			$this->attacher->attachQuery($bindings);
 		});
@@ -306,11 +298,19 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		}
 	}
 
-	/** @param list<array{step: int, owner: Record, members: list<Record>, coverage: RelationCoverage}> $steps */
-	private function reconcileRelationSteps(RelationInterface $relation, array $steps): void
+	private function reconcileRelationBinding(RelationInterface $relation, RelationBinding $binding, ?Record $owner = null): void
 	{
+		$steps = $binding->getSteps();
+		if ($steps === [] && $owner !== null) {
+			$steps = [[
+				'step' => 0,
+				'owner' => $owner,
+				'members' => $binding->getMembers(),
+				'coverage' => $binding->getCoverage(),
+			]];
+		}
 		$store = $this->attacher->recordStore;
-		foreach ($steps as ['step' => $step, 'owner' => $owner, 'members' => $members, 'coverage' => $coverage]) {
+		foreach ($steps as ['step' => $step, 'owner' => $stepOwner, 'members' => $members, 'coverage' => $coverage]) {
 			if ($coverage === RelationCoverage::Unknown) {
 				continue;
 			}
@@ -318,7 +318,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			if ($link === null) {
 				continue;
 			}
-			$tuple = $store->getCurrent($owner)->getScalarTuple($link->keys->getLeftFields());
+			$tuple = $store->getCurrent($stepOwner)->getScalarTuple($link->keys->getLeftFields());
 			if ($tuple === null) {
 				continue;
 			}
@@ -674,12 +674,13 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		);
 
 		return $this->read(function (RecordStore $store) use ($relation, $result, $ownerDto, $dtoCoverage, $filtered, $orderSpec): array {
+			$binding = $result['binding'];
 			$this->ingestRecords($result['records']);
-			$this->reconcileRelationSteps($relation, $result['steps']);
-			$loaded = array_map($store->getCurrent(...), $result['members']);
+			$this->reconcileRelationBinding($relation, $binding);
+			$loaded = array_map($store->getCurrent(...), $binding->getMembers());
 
 			if ($ownerDto !== null) {
-				$coverage = $filtered ? RelationCoverage::Partial : $result['coverage'];
+				$coverage = $filtered ? RelationCoverage::Partial : $binding->getCoverage();
 				if ($dtoCoverage !== null && $dtoCoverage !== RelationCoverage::Full) {
 					$coverage = $dtoCoverage;
 				}
@@ -690,7 +691,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 					$relation->getName(),
 					$coverage,
 					$loaded,
-					singular: $relation->getCardinality() === RelationCardinality::SINGLE,
+					singular: ! $binding->isMany(),
 					filtered: $filtered,
 					orderSpec: $orderSpec,
 					storesRecords: $storesRecords,

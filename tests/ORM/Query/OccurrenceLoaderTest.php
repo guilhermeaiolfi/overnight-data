@@ -82,7 +82,7 @@ final class OccurrenceLoaderTest extends TestCase
 		foreach ([1, 2, 3] as $postId) {
 			self::assertSame(
 				RelationCoverage::Unknown,
-				$posts->fetchRelationByKey('tags', [$postId])['coverage'],
+				$posts->fetchRelationByKey('tags', [$postId])['binding']->getCoverage(),
 			);
 		}
 
@@ -102,9 +102,9 @@ final class OccurrenceLoaderTest extends TestCase
 			RelationCoverage::Full,
 			$session->representations->getRepresentation($empty)->getRelation('tags')->getCoverage(),
 		);
-		self::assertSame(RelationCoverage::Full, $posts->fetchRelationByKey('tags', [1])['coverage']);
-		self::assertSame(RelationCoverage::Partial, $posts->fetchRelationByKey('tags', [2])['coverage']);
-		self::assertSame(RelationCoverage::Full, $posts->fetchRelationByKey('tags', [3])['coverage']);
+		self::assertSame(RelationCoverage::Full, $posts->fetchRelationByKey('tags', [1])['binding']->getCoverage());
+		self::assertSame(RelationCoverage::Partial, $posts->fetchRelationByKey('tags', [2])['binding']->getCoverage());
+		self::assertSame(RelationCoverage::Full, $posts->fetchRelationByKey('tags', [3])['binding']->getCoverage());
 	}
 
 	public function testConfirmedLinkSurvivesAnAbsentDestination(): void
