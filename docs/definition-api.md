@@ -97,7 +97,7 @@ The sealed registry stores plain metadata under `data.policy`, `data.behaviors` 
 
 Each pair of logical fields must use the same canonical storage scalar. For example, `users.id` of type `int` can match `posts.authorId` of type `integer`. A `string` or `bigint` author ID fails validation because both encode as strings. SQL may treat `1` and `'1'` as equal, but records compare them strictly. Disabling the foreign key does not change this rule.
 
-`build()` checks every component, each side of a pivot independently, and every declared morph target. Restored links and targets chosen at runtime are checked when their schema resolves.
+`build()` checks every key component, each side of a pivot independently, and every declared morph target. Built and restored registries trust that validation. A [custom relation](definition-extension-guide.md) that chooses a target unavailable during the build must guarantee compatible keys for that target.
 
 Use the same type name on both ends for custom types. For different names, the default mapper must be able to identify the same scalar from both storage encoders' `fromPhp()` return types or enum backing types. A runtime-specific mapper must preserve that storage contract.
 
@@ -150,7 +150,7 @@ Authoring-only state on `Definitions` subclasses can also use `set()`, `get()`, 
 Each node exports sparse plain-data arrays (`class`, plus non-empty `values`, `children`, `plugins`, and `fields`/`relations` on `Collection`) with zero PHP references:
 
 - `Definitions::toArray()` / `Definitions::fromArray(array $data)` use envelope `'kind' => 'definitions'`, `'version' => 2`.
-- `Registry::toArray()` / `Registry::fromArray(array $data)` use envelope `'kind' => 'registry'`, `'version' => 4`. Rebuild version 3 caches from definitions to include the incoming foreign key index.
+- `Registry::toArray()` / `Registry::fromArray(array $data)` use envelope `'kind' => 'registry'`, `'version' => 5`. Rebuild older caches from definitions so relation keys pass the current build checks. Restore only unmodified registry exports.
 - Plain-data validation (`PlainData::sanitize()`) runs at assignment (`set()`, `metadata()`, `extend($class, $value)`) and on export, rejecting closures, objects, resources, and cyclic array references while detaching any PHP references.
 - `Registry::fromArray()` checks column mappings on restore. Standard definitions stay lazy. Custom definitions can be loaded during validation. Each restored object has stable identity within its registry.
 - Unknown top-level keys pass through round-trips untouched.

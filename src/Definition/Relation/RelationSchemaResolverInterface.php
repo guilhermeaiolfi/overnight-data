@@ -13,6 +13,11 @@ interface RelationSchemaResolverInterface
 	 */
 	public function getResolverFields(): array;
 
-	/** @param array<string, mixed> $sourceValues Non-null values for the declared inputs. */
+	/**
+	 * Return a link with compatible storage keys. Validate declared targets during
+	 * the build. The resolver guarantees compatibility for targets known only at runtime.
+	 *
+	 * @param array<string, mixed> $sourceValues Non-null values for the declared inputs.
+	 */
 	public function resolveSchema(array $sourceValues = []): RelationSchema;
 }

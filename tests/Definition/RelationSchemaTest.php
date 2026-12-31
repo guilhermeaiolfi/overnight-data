@@ -24,6 +24,8 @@ use ON\Data\Definition\Relation\RelationSchema;
 use ON\Data\Definition\Relation\RelationSchemaResolverInterface;
 use ON\Data\Definition\Relation\RelationTarget;
 use ON\Data\Definition\Relation\ResolvesRelationSchema;
+use ON\Data\Mapper\ConversionGateway;
+use ON\Data\Mapper\Mapping;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
@@ -93,33 +95,32 @@ final class RelationSchemaTest extends TestCase
 		$definitions->build();
 	}
 
-	public function testRestoredRelationsRejectIncompatibleKeysWhenResolved(): void
+	public function testBuiltAndRestoredLinksTrustTheBuildTimeTypeCheck(): void
 	{
 		$definitions = new Definitions();
 		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end();
-		$definitions->collection('posts')->field('owner', 'int');
+		$posts = $definitions->collection('posts')->field('owner', 'integer')->end()->field('kind', 'string')->end();
 		$users->hasMany('posts', 'posts')->innerKey('id')->outerKey('owner');
-		$payload = $definitions->build()->toArray();
-		$payload['collections']['posts']['fields']['owner']['values']['type'] = 'string';
-		$registry = Registry::fromArray($payload);
+		$posts->relation('author', MorphToRelation::class)->discriminator('kind')->innerKey('owner')->targets(['user' => 'users']);
+		$posts->relation('subject', DynamicSubject::class)->innerKey('owner');
+		$built = $definitions->build();
+		$payload = $built->toArray();
 
-		$this->expectException(InvalidArgumentException::class);
-		$this->expectExceptionMessage('users.id (int) to match posts.owner (string)');
-		$registry->getCollection('users')->getRelation('posts')->getRelationPath()->fixedStep();
-	}
+		$default = Mapping::getDefaultGateway();
 
-	public function testDynamicExtensionChecksKeysWhenTheRowSelectsATarget(): void
-	{
-		$definitions = new Definitions();
-		$definitions->collection('videos')->primaryKey('id')->field('id', 'string');
-		$comments = $definitions->collection('comments')->primaryKey('id')->field('id', 'int')->end()
-			->field('kind', 'string')->end()->field('subjectId', 'int')->end();
-		$comments->relation('subject', DynamicSubject::class)->innerKey('subjectId');
-		$path = $definitions->build()->getCollection('comments')->getRelation('subject')->getRelationPath();
-
-		$this->expectException(InvalidArgumentException::class);
-		$this->expectExceptionMessage('comments.subjectId (int) to match videos.id (string)');
-		$path->resolveStep(0, ['kind' => 'videos', 'subjectId' => 10]);
+		try {
+			// An empty gateway cannot resolve the int and integer aliases.
+			Mapping::setDefaultGateway(new ConversionGateway());
+			foreach ([$built, Registry::fromArray($payload)] as $registry) {
+				$user = $registry->getCollection('users');
+				$post = $registry->getCollection('posts');
+				self::assertSame($post, $user->getRelation('posts')->getRelationPath()->fixedStep()->target);
+				self::assertSame($user, $post->getRelation('author')->getRelationPath()->resolveStep(0, ['kind' => 'user'])->target);
+				self::assertSame($user, $post->getRelation('subject')->getRelationPath()->resolveStep(0, ['kind' => 'users'])->target);
+			}
+		} finally {
+			Mapping::setDefaultGateway($default);
+		}
 	}
 
 	public function testAnExtensionCanContributeAnInternalCollectionOrReuseAnExplicitOne(): void

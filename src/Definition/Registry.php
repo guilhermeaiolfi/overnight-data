@@ -29,7 +29,7 @@ class Registry implements CollectionLookupInterface
 {
 	public const string FORMAT_KIND = 'registry';
 
-	public const int FORMAT_VERSION = 4;
+	public const int FORMAT_VERSION = 5;
 
 	/** @var array<string, array<string, mixed>> */
 	private array $rawCollections;

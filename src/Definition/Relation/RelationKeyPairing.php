@@ -113,7 +113,7 @@ final class RelationKeyPairing
 		return array_combine($this->leftFields, $this->rightFields);
 	}
 
-	public function assertCompatible(CollectionInterface $source, CollectionInterface $target, ?string $relation = null): void
+	public function assertCompatible(CollectionInterface $source, CollectionInterface $target, string $relation): void
 	{
 		foreach ($this->pairs as ['left' => $left, 'right' => $right]) {
 			$from = $source->getField($left);
@@ -129,9 +129,9 @@ final class RelationKeyPairing
 			$scalar = $mapper->getStorageScalarType($from);
 			if ($scalar === null || $scalar !== $mapper->getStorageScalarType($to)) {
 				throw new InvalidArgumentException(sprintf(
-					'Relation%s expects %s.%s (%s) to match %s.%s (%s).',
-					$relation === null ? '' : " {$source->getName()}.{$relation}",
+					'Relation %1$s.%2$s expects %1$s.%3$s (%4$s) to match %5$s.%6$s (%7$s).',
 					$source->getName(),
+					$relation,
 					$left,
 					$from->getType(),
 					$target->getName(),

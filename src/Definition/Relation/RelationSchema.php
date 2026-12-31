@@ -16,9 +16,5 @@ final readonly class RelationSchema
 		public RelationCardinality $cardinality,
 		public ReferenceSide $referenceSide,
 	) {
-		// Mutable definitions can still be waiting for generated foreign keys.
-		if ($source->isBuilt()) {
-			$keys->assertCompatible($source, $target);
-		}
 	}
 }
