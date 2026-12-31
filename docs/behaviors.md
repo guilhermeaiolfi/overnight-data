@@ -50,9 +50,7 @@ Set `failSilently` to `false` for mandatory audit writes. An insert into the aud
 
 If the public [lifecycle hooks](orm/session.md#when-hooks-run) can fully implement a feature, put it in a behavior outside the ORM core. When extracting an existing library feature, ship it as a built-in behavior and preserve how applications enable it. For example, `SoftDeletes` uses a planning hook to replace a delete with an update. The ORM authorizes and executes the command without needing a soft-delete branch.
 
-Use `handle()` for read middleware. For writes, register hooks in `register()`. Public methods named `beforeFlush`, `planOperation`, `transform`, `beforeCommit`, `afterCommit`, `afterFlushCommit` or `afterFlushRollback` are rejected when installing write hooks. This prevents a write from proceeding when a behavior relies on an unsupported callback.
-
-Implement [WriteBehaviorInterface](../src/Behavior/WriteBehaviorInterface.php) alongside the existing behavior base class. Register collection hooks once per flush attempt. Keep attempt state in those closures. Use the supplied actor for decisions. The runtime supplied to the hook installer is trusted and shares the connection. Its internal queries skip request policies and behaviors, so apply the relevant constraints explicitly. Scope-only behaviors can continue to use their existing API.
+Use `handle()` for read middleware. For writes, implement [WriteBehaviorInterface](../src/Behavior/WriteBehaviorInterface.php) and use `register()` to attach collection hooks once per flush attempt. Keep attempt state in those closures. Use the supplied actor for decisions. The runtime supplied to the hook installer is trusted and shares the connection. Its internal queries skip request policies and behaviors, so apply the relevant constraints explicitly. Scope-only behaviors can continue to use their existing API.
 
 `BuiltinBehaviors::register()` can extend an existing `SimpleServiceResolver`. Explicit registrations take precedence. Provide custom `clock`, `actors` or `tenants` services when needed.
 
