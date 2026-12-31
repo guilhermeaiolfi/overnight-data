@@ -206,9 +206,10 @@ final class CommandExecutor
 				$expected[] = $field;
 			}
 		}
+		$endpoints = $cmd->getEndpoints();
 		$autoIncrement = false;
 		$sequence = null;
-		if ($missingPk !== null) {
+		if ($endpoints === [] && $missingPk !== null) {
 			$field = $col->getPrimaryKeyFields()[0];
 			$generated = $field->isGeneratedWhen(When::INSERT);
 			$sequence = $generated ? $field->getGeneratorSequence() : null;
@@ -220,7 +221,6 @@ final class CommandExecutor
 			$autoIncrement = $field->isAutoIncrement() && $generated && ! $field->hasDefault() && $integerIdentity;
 		}
 		$storedValues = $this->storage->encode($col, $resolved);
-		$endpoints = $cmd->getEndpoints();
 		$match = $col->getFields()->getColumnNames($endpoints);
 		$exact = [];
 		if ($endpoints !== []) {
@@ -243,7 +243,7 @@ final class CommandExecutor
 			: PersistenceCommand::insert($table, $storedValues, $returning, generatedIdColumn: $missingPk);
 		$writeResult = $match === []
 			? $this->database->executeInsert($dbCmd, $col->getUniqueKeyColumns(), $autoIncrement, $sequence)
-			: $this->database->executeInsertOrMatch($dbCmd, $col->getUniqueKeyColumns(), $match, $autoIncrement, $sequence);
+			: $this->database->executeInsertOrMatch($dbCmd, $match);
 		$affected = $writeResult->affectedRows;
 		$matched = $match !== [] && $affected === 0 && $writeResult->matchedRows === 1;
 		$returnedRow = $writeResult->firstRow() ?? [];

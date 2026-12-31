@@ -27,6 +27,7 @@ use ON\Data\Query\Scope\ScopeSet;
 use ON\Database\ConnectionInterface;
 use ON\Database\Database;
 use ON\Database\DatabaseFamily;
+use ON\Database\Exception\UniqueConstraintViolation;
 use ON\Database\Exception\UnsafeWriteException;
 use ON\Database\Exception\UnsupportedOperationException;
 use PDO;
@@ -392,22 +393,41 @@ final class GeneratedIdentityTest extends TestCase
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
-	#[TestWith(['other', 'UNIQUE constraint failed'])]
-	#[TestWith(['second', 'Ambiguous INSERT conflict'])]
-	public function testUnrelatedOrAmbiguousConflictsNeverPublishAResult(string $title, string $message): void
+	public function testMatchPublishesTheStoredIdentityEvenWhenTheProposedIdBelongsToAnotherRow(): void
 	{
 		$db = Database::sqliteMemory();
 		$db->sql('CREATE TABLE notes (note_key INTEGER PRIMARY KEY, title TEXT UNIQUE)');
 		$db->sql("INSERT INTO notes VALUES (1, 'first'), (2, 'second')");
 		[$session, $notes] = $this->fixture($db, uniqueTitle: true);
 		$this->planLink($session, $notes, 'title');
-		$intent = $session->create(['noteId' => 1, 'title' => $title], $notes);
+		$intent = $session->create(['noteId' => 1, 'title' => 'second'], $notes);
+
+		self::assertTrue($session->flush());
+		self::assertSame(2, $intent->getKey()->getValue());
+		self::assertSame($intent->getInternalRecord(), $session->recordStore->find($notes->getKey(2)));
+		self::assertNull($session->recordStore->find($notes->getKey(1)));
+		self::assertTrue($session->flush());
+		self::assertSame([
+			['note_key' => 1, 'title' => 'first'],
+			['note_key' => 2, 'title' => 'second'],
+		], $db->fetchAll('SELECT * FROM notes ORDER BY note_key'));
+	}
+
+	#[RequiresPhpExtension('pdo_sqlite')]
+	public function testUnrelatedConflictNeverPublishesAResult(): void
+	{
+		$db = Database::sqliteMemory();
+		$db->sql('CREATE TABLE notes (note_key INTEGER PRIMARY KEY, title TEXT UNIQUE)');
+		$db->sql("INSERT INTO notes VALUES (1, 'first'), (2, 'second')");
+		[$session, $notes] = $this->fixture($db, uniqueTitle: true);
+		$this->planLink($session, $notes, 'title');
+		$intent = $session->create(['noteId' => 1, 'title' => 'other'], $notes);
 
 		try {
 			$session->flush();
 			self::fail('The conflict must fail.');
-		} catch (RuntimeException|UnsafeWriteException $error) {
-			self::assertStringContainsString($message, $error->getMessage());
+		} catch (UniqueConstraintViolation $error) {
+			self::assertStringContainsString('UNIQUE constraint failed', $error->getMessage());
 		}
 		self::assertNull($intent->getKey());
 		self::assertTrue($session->recordStore->query($notes)->isEmpty());
