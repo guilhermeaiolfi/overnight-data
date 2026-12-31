@@ -19,6 +19,7 @@ use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
 use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\DeferredRelationNode;
 use ON\Data\Schema\FieldNode;
@@ -172,9 +173,38 @@ final class RelationLoadBranch extends LoadBranch
 		$this->sliceCoverage = $coverage === RelationCoverage::Full ? $this->selection->getCoverage() : $coverage;
 	}
 
-	public function getSliceCoverage(): ?RelationCoverage
+	/** @return list<array{slice: RecordSlice, coverage: RelationCoverage, members: list<Record>}> */
+	public function getSlices(Record $owner): array
 	{
-		return $this->sliceCoverage;
+		$slices = [];
+		if ($this->sliceCoverage !== null) {
+			$keys = $this->getKeys();
+			$tuple = $owner->getScalarTuple($keys->getLeftFields());
+			if ($tuple !== null) {
+				// Several owners may share this tuple but expose different DTO members.
+				$fields = $keys->getRightFields();
+				$slices[] = [
+					'slice' => new RecordSlice($this->getCollection(), $fields, $tuple),
+					'coverage' => $this->sliceCoverage,
+					'members' => $this->findRecordsByKey($fields, $tuple),
+				];
+			}
+		}
+		if ($this->next !== null) {
+			foreach ($this->getLinkedRecords($owner) as $member) {
+				array_push($slices, ...$this->next->getSlices($member));
+			}
+		}
+
+		return $slices;
+	}
+
+	/** @return list<Record> */
+	private function getLinkedRecords(Record $owner): array
+	{
+		$records = ($this->members[$owner->getKey() ?? $owner] ?? null)?->getArrayCopy() ?? [];
+
+		return array_map($this->getCurrent(...), array_values($records));
 	}
 
 	/** A deferred read or an independent statement must supply its own rows. */
@@ -373,8 +403,7 @@ final class RelationLoadBranch extends LoadBranch
 		$first = $this->getFirst();
 		$items = [];
 		if ($first->next === null) {
-			$items = ($first->members[$owner->getKey() ?? $owner] ?? null)?->getArrayCopy() ?? [];
-			$items = array_map($this->getCurrent(...), $items);
+			$items = $first->getLinkedRecords($owner);
 		} else {
 			$first->collect($owner, $items);
 		}

@@ -61,6 +61,21 @@ final class OrderProductsTest extends TestCase
 		self::assertSame([2, 99], array_column($db->fetchAll('SELECT qty FROM order_items WHERE order_id=1 ORDER BY slot'), 'qty'));
 	}
 
+	public function testParentConstructorCannotChangeAMappedChildBeforeAttachment(): void
+	{
+		[$orders, $session] = $this->fixture(writable: true);
+		$orders->products->select('name', 'quantity');
+
+		try {
+			$orders->to(EditingOrder::class)->writable($session)->fetchOne(1);
+			self::fail('The final child value must still match the fetched quantity.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString("Writable field 'quantity' changed during mapping", $error->getMessage());
+		}
+		self::assertSame([], $session->recordStore->query($orders->getCollection())->getAll());
+		self::assertSame([], $session->recordStore->query($orders->products->getCollection())->getAll());
+	}
+
 	#[TestWith([CopyingOrder::class])]
 	#[TestWith([FilteringOrder::class])]
 	#[TestWith([DuplicatingOrder::class])]
@@ -1120,6 +1135,14 @@ final class InvalidEmptyOrder
 	public function __construct(#[MapCollection(ProductDto::class)] array $products)
 	{
 		$this->products = $products === [] ? 'invalid' : $products;
+	}
+}
+
+final class EditingOrder
+{
+	public function __construct(#[MapCollection(ProductDto::class)] public array $products)
+	{
+		$this->products[0]->quantity = 77;
 	}
 }
 

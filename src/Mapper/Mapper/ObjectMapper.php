@@ -35,11 +35,8 @@ final class ObjectMapper implements MapperInterface
 
 		$properties = $source::class === stdClass::class ? null : $context->getRuntime()->getMapperManager()->properties($source);
 		foreach (get_object_vars($source) as $name => $value) {
-			if (isset($properties->declared[$name]) && ! isset($properties->visible[$name])) {
+			if ($properties !== null && ! $properties->isVisible((string) $name)) {
 				continue;
-			}
-			if (! isset($properties->declared[$name]) && $properties?->output((string) $name) !== null) {
-				throw new MappingException("Dynamic property '{$name}' conflicts with a declared output on " . $source::class . '.');
 			}
 			$context->write(name: $name, value: $value);
 		}

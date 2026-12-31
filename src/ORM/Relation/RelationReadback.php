@@ -82,14 +82,8 @@ final class RelationReadback
 				$query->getSelections()->clear();
 				$selection = $query->relation($name)->separate();
 				$selection->select($selection->all());
-				foreach ($query->fetchRepresentations() as $root) {
-					$binding = $root->getRelation($name);
-					if ($binding !== null) {
-						$this->memberships[$root->getRootRecord()->getIdentity()][$name] = [
-							'members' => $binding->getMembers(),
-							'coverage' => $binding->getCoverage(),
-						];
-					}
+				foreach ($query->fetchMembership($name) as $identity => $membership) {
+					$this->memberships[$identity][$name] = $membership;
 				}
 			}
 		}

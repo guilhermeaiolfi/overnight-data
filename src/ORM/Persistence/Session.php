@@ -63,6 +63,7 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationHandle;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\WriteIntent;
+use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
@@ -241,11 +242,11 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$this->bindCollection($schema->getCollection());
 	}
 
-	public function track(WeakMap $bindings, iterable $records, array $slices = []): void
+	public function track(array $objects, RepresentationBuilder $builder): void
 	{
-		$this->read(function () use ($bindings, $records, $slices): void {
-			$this->mergeRecords($records, $slices);
-			$this->attacher->attachQuery($bindings);
+		$this->read(function () use ($objects, $builder): void {
+			$this->mergeRecords($builder->getRecords(), $builder->getSlices());
+			$this->attacher->attachQuery($objects, $builder);
 		});
 	}
 
@@ -254,6 +255,9 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	{
 		$store = $this->attacher->recordStore;
 		foreach ($records as $record) {
+			if (! $record->hasKey()) {
+				continue;
+			}
 			$collection = $this->bindCollection($record->collection);
 			$store->ingest($collection, $record->getFields(), $record);
 		}

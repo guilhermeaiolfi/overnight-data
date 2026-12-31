@@ -345,6 +345,8 @@ $dto = map($row)->shallow()->to(UserDto::class);
 
 Object property names containing dots stay literal. For array sources, `shallow()` follows dotted paths to the supplied values and leaves those values intact. Pass `ArrayMapperOptions(expandDottedKeys: false)` through `args()` to keep those keys literal. Pass a list such as `expandDottedKeys: ['details.code']` to expand only those keys. An empty list keeps all keys literal. Dotted keys inside untouched nested arrays stay literal.
 
+The default shallow read into an empty array uses cached class metadata for typed DTOs. It reads initialized public properties, honors `MapTo` and `Hidden`, and preserves nested object identity. A custom mapper, writer or resolver still controls the corresponding mapping.
+
 Use `shallow(false)` to restore recursive mapping on a new builder. Direct callers of `MapperManager::map()` can set the same option with `MappingOptions::withShallow()`.
 
 ### Compiling repeated array paths

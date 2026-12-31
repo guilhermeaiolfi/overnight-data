@@ -64,7 +64,7 @@ On attachment with unconfirmed output fields (for example, adoption), the ORM ca
 
 Prefer immutable computed values and inputs (scalars, `null`, `UnitEnum`, arrays, `DateTimeImmutable`, or `readonly` value objects); in-place mutation of mutable objects is not tracked. Detached reads need no baseline.
 
-Keep `get()` pure and return immutable values. Each occurrence materializes its selected PHP fields and evaluates the getter once during construction. Repeated `RecordRepresentation::get()` calls read that materialized value. Independent occurrences can share a record while keeping separate PHP objects.
+Keep `get()` pure and return immutable values. Query materializes the selected PHP fields and evaluates the getter once per occurrence before DTO mapping. Repeated `RecordRepresentation::get()` calls read that materialized value. Independent occurrences can share a record while keeping separate PHP objects.
 
 ```php
 final readonly class Total extends Computed
@@ -224,9 +224,11 @@ lineTotal → expression AST, path lineTotal
 
 ## Attachment
 
-A missing root key fails tracking even when the mapped object has an ID. An optional join with no related row contributes no record. A matched row with a null field confirms that null. The mapped object supplies the baseline for each public field using the same reader as sync.
+Writable queries and `Session::adopt()` use the same attachment code to read the completed DTO graph, capture defaults and record each relation's order. The session keeps the resulting `RecordRepresentation` outside the DTO. Reordering mapped children in a constructor preserves the original sources. Changing a child's writable value in that constructor fails validation.
 
-`Session::adopt()` binds an explicit key or a key read from the object. It captures a baseline without confirming external attributes as fetched values.
+For a query, the fetched row supplies the original values and identities. A missing root key fails tracking even when the mapped object has an ID. An optional join with no related row contributes no record. A matched row with a null field confirms that null.
+
+For adoption, supply a `RepresentationSchema` and optionally a key. Without an explicit key the session reads the identity from the object. Its initial properties form an edit baseline without confirming their values in the store. A composite key can bind a field alias even when the DTO omits that property. The binding identifies the source and leaves the omitted value unreadable.
 
 In `orders.products`, the product source answers `isRepresented()`. A manufacturer selected as `manufacturerName` answers `isFlat()`. The item source at `[]` can have no selected fields. Its primary key travels with the fetched item, outside the product's property bindings. An extra `slot` property cannot identify an order item during adoption. If products also declare a field called `slot`, a new child can supply it even when earlier products selected only `name`.
 

@@ -17,7 +17,6 @@ use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Record\Record;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
-use function sprintf;
 use WeakMap;
 
 /**
@@ -52,51 +51,6 @@ final class RepresentationTracker
 		foreach ($pending->ignored as $dto => $_) {
 			$this->ignored[$dto] = true;
 		}
-	}
-
-	/** @param array<array-key, mixed> $properties */
-	public function prepare(object $dto, RecordRepresentation $tracked, array $properties): RecordRepresentation
-	{
-		$previous = $this->getRepresentation($dto);
-		if ($previous !== null && $previous->getRootRecord()->getIdentity() !== $tracked->getRootRecord()->getIdentity()) {
-			throw new LogicException(sprintf(
-				"A tracked object cannot be reassigned from '%s' to '%s'.",
-				$previous->getRootRecord()->getKey()?->getDebugString() ?? $previous->getRootRecord()->collection->getName(),
-				$tracked->getRootRecord()->getKey()?->getDebugString() ?? $tracked->getRootRecord()->collection->getName(),
-			));
-		}
-
-		$schema = $tracked->getSchema();
-		$defaults = $outputs = [];
-		foreach ($properties as $path => $value) {
-			if (! is_string($path) || $tracked->has($path)) {
-				continue;
-			}
-			if ($schema->hasField($path) || self::unselectedWritableField($schema, $path, $value) !== null) {
-				$defaults[$path] = $value;
-			}
-		}
-		foreach ($schema->getComputedNodes() as $computed) {
-			$path = $computed->getPath();
-			if (! $tracked->has($path)) {
-				if (! array_key_exists($path, $properties)) {
-					continue;
-				}
-				$defaults[$path] = $properties[$path];
-			}
-			if ($computed->isWritable()) {
-				foreach ($computed->getOutputs() as $field) {
-					$source = $tracked->getSource($field->getSourcePathKey());
-					if ($source !== null && ! $source->has($field->getFieldName())) {
-						$outputs[$path] = $computed->decompose($tracked->has($path) ? $tracked->get($path) : $defaults[$path]);
-
-						break;
-					}
-				}
-			}
-		}
-
-		return $tracked->withBindings(relations: [], defaults: $defaults, outputs: $outputs);
 	}
 
 	/** @internal Resolve a candidate in the same scope at attachment and sync. */
@@ -153,8 +107,6 @@ final class RepresentationTracker
 	 * Record the mapped baseline and the corresponding contextual selection.
 	 *
 	 * @param list<Record> $members
-	 * @param class-string|null $memberClass
-	 * @param array<array-key, mixed> $mappedItems Original mapped objects for keyed collection entries.
 	 */
 	public function trackRelation(
 		object $dto,
@@ -166,8 +118,6 @@ final class RepresentationTracker
 		?string $orderSpec = null,
 		?string $relationName = null,
 		bool $storesRecords = false,
-		?string $memberClass = null,
-		array $mappedItems = [],
 	): void {
 		$tracked = $this->getRepresentation($dto) ?? throw new LogicException('Relation owner is not attached.');
 		$entry = [
@@ -183,12 +133,9 @@ final class RepresentationTracker
 		if ($storesRecords) {
 			$entry['storesRecords'] = true;
 		}
-		if ($memberClass !== null) {
-			$entry['memberClass'] = $memberClass;
-		}
 		if (! $singular && $tracked->getSchema()->hasRelation($relation)
 			&& $tracked->getSchema()->getRelation($relation)->getOccurrenceSource() !== null) {
-			$entry['occurrences'] = $this->getOccurrences($mappedItems);
+			$entry['occurrences'] = [];
 		}
 		$relations = $tracked->getRelations();
 		$relations[$relation] = RelationBinding::fromObservation($entry);

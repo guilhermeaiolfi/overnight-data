@@ -12,6 +12,7 @@ use function in_array;
 use InvalidArgumentException;
 use function is_array;
 use function is_object;
+use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
@@ -23,6 +24,7 @@ use ON\Data\ORM\Write\EntityRef;
 use ON\Data\ORM\Write\WriteIntent;
 use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Query\Result\RelationBinding;
+use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
@@ -31,9 +33,7 @@ use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\RepresentationSource;
 use RuntimeException;
-use function spl_object_id;
 use function sprintf;
-use WeakMap;
 
 /** Single attachment mechanism for writable queries, adoption, manual loads, and post-commit creations. */
 final readonly class RepresentationAttacher
@@ -47,14 +47,12 @@ final readonly class RepresentationAttacher
 	) {
 	}
 
-	/**
-	 * @param WeakMap<object, RecordRepresentation> $bindings
-	 */
-	public function attachQuery(WeakMap $bindings): void
+	/** @param list<object> $objects */
+	public function attachQuery(array $objects, RepresentationBuilder $builder): void
 	{
 		$reader = new PropertySnapshot($this->gateway);
-		foreach ($bindings as $object => $entry) {
-			$this->attachGraph($object, $entry->getSchema(), $reader, $bindings);
+		foreach ($objects as $object) {
+			$this->attachGraph($object, $builder->getSchema(), $reader, $builder);
 		}
 	}
 
@@ -80,34 +78,89 @@ final readonly class RepresentationAttacher
 		$properties ??= ($reader ?? new PropertySnapshot($this->gateway))->read($dto, $schema->getGroupedPaths());
 		$view = RecordRepresentation::fromRow($schema, $record, $confirmedRow, $properties);
 
-		return $this->tracker->prepare($dto, $view, $properties);
+		$previous = $this->tracker->getRepresentation($dto);
+		if ($previous !== null && $previous->getRootRecord()->getIdentity() !== $record->getIdentity()) {
+			throw new LogicException(sprintf(
+				"A tracked object cannot be reassigned from '%s' to '%s'.",
+				$previous->getRootRecord()->getKey()?->getDebugString() ?? $previous->getRootRecord()->collection->getName(),
+				$record->getKey()?->getDebugString() ?? $record->collection->getName(),
+			));
+		}
+
+		[$defaults, $outputs] = self::baselines($schema, $view->getSources(), $view->getValues(), $properties);
+
+		return $view->withBindings(defaults: $defaults, outputs: $outputs);
 	}
 
-	/** @param WeakMap<object, RecordRepresentation>|null $bindings */
+	/**
+	 * @param array<int|string, Record> $sources
+	 * @param array<string, mixed> $values
+	 * @param array<array-key, mixed> $properties
+	 * @return array{array<string, mixed>, array<string, array<string, mixed>>}
+	 */
+	private static function baselines(RepresentationSchema $schema, array $sources, array $values, array $properties): array
+	{
+		$defaults = $outputs = [];
+		foreach ($properties as $path => $value) {
+			if (! is_string($path) || array_key_exists($path, $values)) {
+				continue;
+			}
+			if ($schema->hasField($path) || RepresentationTracker::unselectedWritableField($schema, $path, $value) !== null) {
+				$defaults[$path] = $value;
+			}
+		}
+		foreach ($schema->getComputedNodes() as $computed) {
+			$path = $computed->getPath();
+			if (! array_key_exists($path, $values)) {
+				if (! array_key_exists($path, $properties)) {
+					continue;
+				}
+				$defaults[$path] = $properties[$path];
+			}
+			if ($computed->isWritable()) {
+				foreach ($computed->getOutputs() as $field) {
+					$source = $sources[$field->getSourcePathKey()] ?? null;
+					if ($source !== null && ! $source->has($field->getFieldName())) {
+						$outputs[$path] = $computed->decompose(array_key_exists($path, $values) ? $values[$path] : $defaults[$path]);
+
+						break;
+					}
+				}
+			}
+		}
+
+		return [$defaults, $outputs];
+	}
+
 	private function attachGraph(
 		object $dto,
 		RepresentationSchema $schema,
 		PropertySnapshot $reader,
-		?WeakMap $bindings = null,
+		?RepresentationBuilder $builder = null,
 		?Key $explicitRootKey = null,
 	): RecordRepresentation {
 		$existing = $this->tracker->getRepresentation($dto);
 		$properties = $reader->read($dto, $schema->getGroupedPaths());
-		if ($bindings === null) {
+		if ($builder === null) {
 			$sources = $this->adoptedSources($schema, $properties, $explicitRootKey, $existing);
 			if ($existing !== null) {
 				return $existing;
 			}
 			$fields = $this->adoptedFieldBindings($schema, $sources);
-			$root = $sources[$schema->getRepresentedSourceKey()] ?? throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no root source identity.");
-			$entry = new RecordRepresentation($schema, $root, $fields, $sources, array_intersect_key($properties, $fields));
+			$values = array_intersect_key($properties, $fields);
 		} else {
-			$entry = $bindings[$dto];
-			$this->validateSources($entry, $existing);
+			$sources = $builder->getSources($dto);
+			$this->validateSources($schema, $sources, $existing);
 			if ($existing !== null) {
 				return $existing;
 			}
-			foreach ($entry->getValues() as $path => $value) {
+			$values = $builder->getValues($dto);
+			$fields = $schema->getFields(public: true);
+			// Complete projections share the schema's field map across all occurrences.
+			if (array_diff_key($fields, $values) !== []) {
+				$fields = array_intersect_key($fields, $values);
+			}
+			foreach ($values as $path => $value) {
 				$node = $schema->find($path);
 				if (($node instanceof FieldNode || $node instanceof ComputedNode) && $node->isWritable()
 					&& array_key_exists($path, $properties) && $value !== $properties[$path]) {
@@ -115,17 +168,22 @@ final readonly class RepresentationAttacher
 				}
 			}
 		}
-		$tracked = $this->tracker->prepare($dto, $entry, $properties);
-		if ($bindings === null) {
-			foreach ($entry->getSources() as $source) {
+		// Partial computed outputs depend on this fetch, even when the store knows more fields.
+		[$defaults, $outputs] = self::baselines($schema, $sources, $values, $properties);
+		if ($builder === null) {
+			foreach ($sources as $source) {
 				$this->recordStore->ingest($source->collection, [], $source);
 			}
 		} else {
-			// Capture defaults and partial outputs from the fetch before sharing the managed row version.
-			$tracked = $tracked->withBindings(sources: array_map($this->recordStore->getCurrent(...), $entry->getSources()));
+			$sources = array_map($this->recordStore->getCurrent(...), $sources);
 		}
-		// Register before descending so shared and cyclic objects keep one observation.
-		$this->tracker->attach($dto, $tracked);
+		$root = $sources[$schema->getRepresentedSourceKey()] ?? throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no root source identity.");
+		$relations = [];
+		// Adopted graphs can be cyclic. Publish the owner to the pending tracker before descending.
+		if ($builder === null && $schema->getRelations() !== []) {
+			$owner = new RecordRepresentation($schema, $root, $fields, $sources, $values, [], $defaults, $outputs);
+			$this->tracker->attach($dto, $owner);
+		}
 		foreach ($schema->getRelations() as $relation) {
 			$path = $relation->getPath();
 			if (! $relation->isVisible() || ! array_key_exists($path, $properties)) {
@@ -139,88 +197,53 @@ final readonly class RepresentationAttacher
 				throw new RuntimeException("To-many relation '{$path}' must be an array or null.");
 			}
 
-			$binding = $entry?->getRelation($path);
-			if ($bindings !== null) {
-				$this->validateMembers($path, $items, $binding, $bindings);
-			}
-
+			$builder?->validateMembers($dto, $path, $many, $items);
 			$childSchema = $relation->getRelatedSchema();
 			$members = [];
 			$memberClass = null;
 			foreach ($items as $item) {
-				if (! is_object($item) || ($bindings === null && $this->deferUnidentifiedChild($item, $childSchema, $reader))) {
+				if (! is_object($item) || ($builder === null && $this->deferUnidentifiedChild($item, $childSchema, $reader))) {
 					continue;
 				}
 				$memberClass ??= $item::class;
-				$members[] = $bindings === null
-					? $this->attachGraph($item, $childSchema, $reader)->getRootRecord()
-					: $this->recordStore->getCurrent($bindings[$item]->getRootRecord());
+				$members[] = $this->attachGraph($item, $childSchema, $reader, $builder)->getRootRecord();
 			}
 
-			$coverage = $binding?->getCoverage() ?? RelationCoverage::Unknown;
-			if ($bindings === null && $members !== []) {
+			$coverage = $builder?->getCoverage($dto, $path) ?? RelationCoverage::Unknown;
+			if ($builder === null && $members !== []) {
 				$coverage = $many ? RelationCoverage::Partial : RelationCoverage::Full;
 			}
-			$this->tracker->trackRelation(
-				$dto,
-				$path,
-				$coverage,
-				$members,
-				singular: ! $many,
-				filtered: $coverage === RelationCoverage::Partial,
-				relationName: $relation->getRelationName(),
-				memberClass: $memberClass,
-				mappedItems: $items,
-			);
+			$context = ['filtered' => $coverage === RelationCoverage::Partial, 'orderSpec' => null];
+			if ($relation->getRelationName() !== $path) {
+				$context['relationName'] = $relation->getRelationName();
+			}
+			if ($memberClass !== null) {
+				$context['memberClass'] = $memberClass;
+			}
+			if ($many && $relation->getOccurrenceSource() !== null) {
+				$context['occurrences'] = $this->tracker->getOccurrences($items);
+			}
+			$relations[$path] = new RelationBinding($many, $members, $coverage, $context);
 		}
+
+		$tracked = new RecordRepresentation($schema, $root, $fields, $sources, $values, $relations, $defaults, $outputs);
+		$this->tracker->attach($dto, $tracked);
 
 		return $tracked;
 	}
 
-	private function validateSources(RecordRepresentation $entry, ?RecordRepresentation $existing): void
+	/** @param array<int|string, Record> $sources */
+	private function validateSources(RepresentationSchema $schema, array $sources, ?RecordRepresentation $existing): void
 	{
-		$schema = $entry->getSchema();
-		if ($entry->getSource($schema->getRepresentedSourceKey()) !== $entry->getRootRecord()) {
-			throw new RuntimeException("Writable result for '{$schema->getCollectionName()}' has no root source identity.");
-		}
 		foreach ($schema->getSources() as $source) {
 			$key = $source->getPathKey();
-			$record = $entry->getSource($key);
+			$record = $sources[$key] ?? null;
 			if ($record !== null && ($record->collection !== $source->getCollection() || ! $this->recordStore->contains($record))) {
 				throw new RuntimeException("Writable source '{$key}' must identify a managed record of the selected collection.");
 			}
 			if ($existing !== null && $existing->getSource($key)?->getIdentity() !== $record?->getIdentity()) {
 				throw new RuntimeException("A tracked object cannot represent different fetched sources for '{$schema->getCollectionName()}'.");
 			}
-		}
-	}
-
-	/**
-	 * Constructors may reorder objects. Match each occurrence by its RecordRepresentation before tracking it.
-	 *
-	 * @param array<array-key, mixed> $items
-	 * @param WeakMap<object, RecordRepresentation> $bindings
-	 */
-	private function validateMembers(string $path, array $items, ?RelationBinding $binding, WeakMap $bindings): void
-	{
-		$expected = $binding?->getChildren() ?? [];
-		if (count($items) !== count($expected)) {
-			throw new RuntimeException("Writable relation '{$path}' must retain all mapped items.");
-		}
-		$remaining = [];
-		foreach ($expected as $child) {
-			$key = spl_object_id($child);
-			$remaining[$key] = ($remaining[$key] ?? 0) + 1;
-		}
-		foreach ($items as $item) {
-			if (! is_object($item) || ! isset($bindings[$item])) {
-				throw new RuntimeException("Writable relation '{$path}' must retain each mapped object exactly once.");
-			}
-			$key = spl_object_id($bindings[$item]);
-			if (empty($remaining[$key])) {
-				throw new RuntimeException("Writable relation '{$path}' must retain each mapped object exactly once.");
-			}
-			--$remaining[$key];
 		}
 	}
 

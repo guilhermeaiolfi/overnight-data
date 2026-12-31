@@ -15,6 +15,7 @@ use ON\Data\Query\Relation\Load;
 use ON\Data\Query\Relation\Loader\AbstractLoader;
 use ON\Data\Query\Relation\Loader\LoaderInterface;
 use ON\Data\Record\Record;
+use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -63,6 +64,19 @@ final class OccurrenceLoaderTest extends TestCase
 		self::assertSame('Ada', $second->tags[0]->creator->name);
 		self::assertSame([], $empty->tags);
 		self::assertSame(12, $session->representations->getRepresentation($first->tags[0])->getOccurrence()->get('id'));
+	}
+
+	public function testConfirmedLinkSurvivesAnAbsentDestination(): void
+	{
+		[$posts, $session] = $this->fixture('missingTag');
+		$posts->tags->select('name')->separate();
+		$post = $posts->to(stdClass::class)->writable($session)->fetchOne(1);
+
+		self::assertSame([], $post->tags);
+		$links = $session->getRegistry()->getCollection('links');
+		$slice = $session->recordStore->query(new RecordSlice($links, ['postId'], [1]));
+		self::assertSame(RelationCoverage::Full, $slice->getCoverage());
+		self::assertEqualsCanonicalizing([12, 11], array_map(static fn (Record $link) => $link->get('id'), $slice->getAll()));
 	}
 
 	public function testMultiStepCatalogItemsCoverageMatchesBetweenWritableQueryAndFetchRelationByKey(): void
@@ -267,7 +281,7 @@ final class OccurrenceLoaderTest extends TestCase
 			}
 		}
 		$loader = match ($fault) {
-			'catalog', 'catalogPerOwner' => CatalogItems::class,
+			'catalog', 'catalogPerOwner', 'missingTag' => CatalogItems::class,
 			'foreignOwner', 'unmatchedAfterStepZero', 'unmatchedPending' => UnmatchedPivotLoader::class,
 			default => OrderedTagLoader::class,
 		};
@@ -287,7 +301,9 @@ final class OccurrenceLoaderTest extends TestCase
 		$db->sql('CREATE TABLE links (id INTEGER PRIMARY KEY, post_id INTEGER, tag_id INTEGER, rank INTEGER)');
 		$db->sql("INSERT INTO authors VALUES (5, 'Ada')");
 		$db->sql('INSERT INTO posts VALUES (1, 5), (2, 5), (3, 5)');
-		$db->sql("INSERT INTO tags VALUES (10, 'PHP', 5)");
+		if ($fault !== 'missingTag') {
+			$db->sql("INSERT INTO tags VALUES (10, 'PHP', 5)");
+		}
 		$db->sql('INSERT INTO links VALUES (11, 1, 10, 1), (12, 1, 10, 2), (13, 2, 10, 3)');
 		$session = new Session($db, $registry);
 		$query = $session->query($registry->getCollection('posts'));
@@ -308,6 +324,9 @@ final class CatalogItems extends AbstractLoader
 {
 	public function fetch(Load $load): ?Closure
 	{
+		if ($load->getRelation()->getMetadata('fault') === 'missingTag') {
+			$load->observeSlices(RelationCoverage::Full);
+		}
 		$load->setRows([[12, 1, 2], [11, 1, 1], [13, 2, 3]]);
 
 		return null;

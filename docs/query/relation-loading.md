@@ -431,7 +431,9 @@ For set-valued writes with a separate pivot ID, declare a unique key over the pa
 
 ## Reporting which related rows were loaded
 
-Each fetch combines authorized rows from `put()` and `putRow()` by primary key. The loader is responsible for access checks and for choosing the data to confirm. Use `$load->extract($row)` for one input row. `$record->getFields()` can include earlier fragments from the same fetch. A successful managed read publishes the keyed rows to the session, including preloaded rows that belong to none of the selected owners. Only the loader's explicit slice coverage can establish complete membership.
+A loader can supply several fragments of one keyed row through `put()` or `putRow()`. Use `$load->extract($row)` for a single input row. `$record->getFields()` includes earlier fragments in the same branch. Loaders authorize rows, match owners and report coverage. Query builds representations from the matches, including the keyed links that distinguish repeated items.
+
+Unmatched rows stay local to the loader branch. Neither a writable query nor `Session::loadRelation()` inserts them into the session or refreshes an existing record with their values. Use `Session::load($collection, $row)` explicitly to register a separate confirmed row. Only the loader's explicit slice coverage can establish complete membership.
 
 Call `$load->observeSlices($coverage)` when the loader knows the coverage of the underlying key slices. After all batches, the runtime reconciles each owner tuple with the matched members of that branch. A full empty slice records an observed absence. A partial slice preserves earlier complete knowledge. M2M links have their own records, with both references separate from target identity.
 

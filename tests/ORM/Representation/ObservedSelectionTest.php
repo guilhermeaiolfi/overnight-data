@@ -9,8 +9,8 @@ use ON\Data\Definition\Relation\FirstOfManyRelation;
 use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Reconciliation\ReconciliationIssueKind;
+use ON\Data\Query\Result\RepresentationBuilder;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
-use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage as Coverage;
 use ON\Data\Schema\RepresentationSchema;
@@ -20,7 +20,6 @@ use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
-use WeakMap;
 use WeakReference;
 
 final class ObservedSelectionTest extends TestCase
@@ -79,6 +78,19 @@ final class ObservedSelectionTest extends TestCase
 		self::assertSame([14], array_column($page->images, 'id'));
 		self::assertSame(array_map($session->recordStore->getCurrent(...), $baseline['latestImage']['members']), $tracker->getRepresentation($all)->getRelation('latestImage')->getMembers());
 		self::assertNull($empty->latestImage);
+	}
+
+	public function testSelectedRelationWithoutADtoPropertyStillPopulatesTheObservedSlice(): void
+	{
+		[$session, $posts, $images] = $this->fixture();
+		$query = $session->query($posts)->select('id');
+		$query->images->select('caption');
+		$post = $query->to(PostIdOnly::class)->writable($session)->fetchOne(1);
+
+		self::assertSame(1, $post->id);
+		$slice = $session->recordStore->query(new RecordSlice($images, ['postId'], [1]));
+		self::assertSame(Coverage::Full, $slice->getCoverage());
+		self::assertCount(3, $slice->getAll());
 	}
 
 	public function testRepeatedReadsReleaseTheirDtoContextsWhileTheSessionStaysAlive(): void
@@ -467,17 +479,11 @@ final class ObservedSelectionTest extends TestCase
 				$this->session->assertWritable($schema);
 			}
 
-			public function track(WeakMap $bindings, iterable $records, array $slices = []): void
+			public function track(array $objects, RepresentationBuilder $builder): void
 			{
 				++$this->trackCalls;
-				foreach ($bindings as $dto => $representation) {
-					// Leaf views can be shared. Only query-time contexts retaining children must be released.
-					if ($representation->getRelations() !== []) {
-						$this->executionContexts[] = WeakReference::create($representation);
-					}
-					TestCase::assertInstanceOf(Record::class, $representation->getRootRecord());
-				}
-				$this->session->track($bindings, $records, $slices);
+				$this->executionContexts[] = WeakReference::create($builder);
+				$this->session->track($objects, $builder);
 			}
 		};
 
@@ -546,4 +552,9 @@ final class ObservedSelectionTest extends TestCase
 
 		return [new Session($database, $registry), $registry->getCollection('posts'), $registry->getCollection('images'), $registry->getCollection('tags')];
 	}
+}
+
+final class PostIdOnly
+{
+	public int $id;
 }

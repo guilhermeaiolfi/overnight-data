@@ -198,18 +198,39 @@ final class SessionRelationMetadataTest extends TestCase
 		);
 	}
 
-	public function testAuthorizedPreloadsDoNotBecomeMembersOrChangeEmptyOwnerCoverage(): void
+	public function testTwoSelectionsKeepTheirOwnOrderOverTheSameStoredChildren(): void
+	{
+		[$db, $registry] = $this->fixture();
+		$session = new Session($db, $registry);
+		$owners = $registry->getCollection('owners');
+		$first = $session->query($owners)->select('id');
+		$first->children->select('id')->orderBy($first->children->id->asc());
+		$ascending = $first->to(stdClass::class)->writable($session)->fetchOne(10);
+		$second = $session->query($owners)->select('id');
+		$second->children->select('id')->orderBy($second->children->id->desc());
+		$descending = $second->to(stdClass::class)->writable($session)->fetchOne(10);
+
+		self::assertSame([1, 2], array_column($ascending->children, 'id'));
+		self::assertSame([2, 1], array_column($descending->children, 'id'));
+		self::assertSame(
+			$session->representations->getRecord($ascending->children[0]),
+			$session->representations->getRecord($descending->children[1]),
+		);
+	}
+
+	public function testUnmatchedLoaderRowsNeverEnterOrRefreshTheSession(): void
 	{
 		[$db, $registry] = $this->fixture(localMetadata: ['query.loader' => CatalogChildren::class]);
 		$session = new Session($db, $registry);
 		$owners = $registry->getCollection('owners');
 		$children = $registry->getCollection('children');
 		$relation = $owners->getRelation('children');
-		$preloaded = $session->load($children, ['id' => 99, 'label' => 'old']);
+		$existing = $session->load($children, ['id' => 99, 'label' => 'old']);
 		$members = $session->loadRelation($relation, [10]);
 		self::assertSame([1], array_map(static fn ($record) => $record->get('id'), $members));
 		self::assertSame([], $session->recordStore->query($owners)->getAll());
-		self::assertSame('Unrelated', $session->recordStore->getCurrent($preloaded)->get('label'));
+		self::assertSame($existing, $session->recordStore->getCurrent($existing));
+		self::assertNull($session->recordStore->find($children->getKey(98)));
 		self::assertCount(2, $session->recordStore->query($children)->getAll());
 
 		$query = $session->query($owners)->select('id');
@@ -217,9 +238,27 @@ final class SessionRelationMetadataTest extends TestCase
 		[$one, $empty] = $query->to(stdClass::class)->writable($session)->fetchAll();
 		self::assertSame('Present', $one->children[0]->label);
 		self::assertSame([], $empty->children);
+		self::assertSame($existing, $session->recordStore->getCurrent($existing));
+		self::assertNull($session->recordStore->find($children->getKey(98)));
 		self::assertCount(2, $session->recordStore->query($children)->getAll());
 		self::assertSame(RelationCoverage::Partial, $session->representations->getRepresentation($one)->getRelation('children')->getCoverage());
 		self::assertSame(RelationCoverage::Full, $session->representations->getRepresentation($empty)->getRelation('children')->getCoverage());
+	}
+
+	public function testUnmatchedFieldsCannotReachTheSameIdentityThroughAnotherRelation(): void
+	{
+		[$db, $registry] = $this->fixture(localMetadata: ['query.loader' => CatalogChildren::class]);
+		$session = new Session($db, $registry);
+		$query = $session->query($registry->getCollection('owners'))->select('id');
+		$query->children->select('label');
+		$query->latestChild->select('id');
+		$owner = $query->to(stdClass::class)->writable($session)->fetchOne(10);
+
+		self::assertSame(2, $owner->latestChild->id);
+		$latest = $session->representations->getRecord($owner->latestChild);
+		self::assertSame(10, $latest->get('ownerId'));
+		self::assertFalse($latest->has('label'));
+		self::assertSame(['Present'], array_column($owner->children, 'label'));
 	}
 
 	#[TestWith([MetadataQueryLoader::class])]
@@ -765,7 +804,9 @@ final class CatalogChildren implements LoaderInterface
 	{
 		$load->setRows([
 			['id' => 1, 'ownerId' => 10, 'label' => 'Present'],
+			['id' => 2, 'ownerId' => 50, 'label' => 'Unmatched fragment'],
 			['id' => 99, 'ownerId' => 50, 'label' => 'Unrelated'],
+			['id' => 98, 'ownerId' => 50, 'label' => 'Unrelated new row'],
 		]);
 
 		return null;

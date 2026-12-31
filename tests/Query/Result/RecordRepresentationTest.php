@@ -34,7 +34,6 @@ final class RecordRepresentationTest extends TestCase
 		$schema = new RepresentationSchema($collection, ['id']);
 		$record = new Record($collection, initialFields: ['id' => 1, 'name' => null, 'secret' => 'hidden']);
 		$child = new Record($collection, initialFields: ['id' => 2, 'name' => 'child']);
-		$childRep = new RecordRepresentation($schema, $child, ['id' => $schema->getField('id')], ['' => $child], ['id' => 2]);
 
 		$computed = new readonly class () extends Computed {
 			public function name(): string
@@ -53,9 +52,8 @@ final class RecordRepresentationTest extends TestCase
 			}
 		};
 
-		$cover = new RelationBinding(many: false, coverage: RelationCoverage::Full, schema: $schema);
-		$tags = new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, schema: $schema, children: [$childRep]);
-		$deferred = new RelationBinding(many: true, deferred: true);
+		$cover = new RelationBinding(many: false, coverage: RelationCoverage::Full);
+		$tags = new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial);
 
 		$rep = new RecordRepresentation(
 			$schema,
@@ -69,7 +67,6 @@ final class RecordRepresentationTest extends TestCase
 			relations: [
 				'cover' => $cover,
 				'tags' => $tags,
-				'deferred' => $deferred,
 			],
 		);
 
@@ -90,17 +87,12 @@ final class RecordRepresentationTest extends TestCase
 		self::assertTrue($rep->has('tags'));
 		self::assertSame([$child], $rep->get('tags'));
 		self::assertSame($tags, $rep->getRelation('tags'));
-		self::assertSame($childRep, $tags->getChild(0));
-		self::assertNull($tags->getChild(1));
-		self::assertSame([$childRep], $tags->getChildren());
 		self::assertTrue($tags->isMany());
 		self::assertFalse($cover->isMany());
-		self::assertTrue($deferred->isDeferred());
 		self::assertSame(RelationCoverage::Full, $cover->getCoverage());
-		self::assertSame($schema, $cover->getSchema());
-		self::assertTrue($tags->equals(new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, schema: $schema, children: [$childRep])));
+		self::assertTrue($tags->equals(new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial)));
 		self::assertFalse($tags->equals($cover));
-		self::assertCount(3, $rep->getRelations());
+		self::assertCount(2, $rep->getRelations());
 
 		// Canonical-only fields that were not observed in this representation stay unavailable.
 		self::assertTrue($record->has('secret'));
@@ -117,9 +109,8 @@ final class RecordRepresentationTest extends TestCase
 
 		// withBindings() returns the same instance on a no-op update.
 		self::assertSame($rep, $rep->withBindings(relations: [
-			'cover' => new RelationBinding(many: false, coverage: RelationCoverage::Full, schema: $schema),
-			'tags' => new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial, schema: $schema, children: [$childRep]),
-			'deferred' => new RelationBinding(many: true, deferred: true),
+			'cover' => new RelationBinding(many: false, coverage: RelationCoverage::Full),
+			'tags' => new RelationBinding(many: true, members: [$child], coverage: RelationCoverage::Partial),
 		]));
 	}
 
@@ -144,7 +135,6 @@ final class RecordRepresentationTest extends TestCase
 		self::assertSame(10, $next->get('display'));
 		self::assertFalse($tracked->has('items'));
 		self::assertSame([$child], $next->getRelation('items')->getMembers());
-		self::assertSame([], $next->getRelation('items')->getChildren());
 
 		$weak = WeakReference::create($dto);
 		unset($dto, $tracked);
