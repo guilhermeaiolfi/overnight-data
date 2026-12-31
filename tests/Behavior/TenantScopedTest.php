@@ -440,13 +440,13 @@ final class TenantScopedTest extends TestCase
 
 		$forger = new ForgedValueRefBehavior();
 		$runtime = (new SqlRuntimeFactory())->create($pdo);
-		$services = BuiltinBehaviors::resolver(
+		$container = BuiltinBehaviors::container(
 			runtime: $runtime,
 			tenants: $this->tenantResolver(),
-			services: [ForgedValueRefBehavior::class => $forger],
+			bindings: [ForgedValueRefBehavior::class => $forger],
 		);
-		$registry = $defs->build($services);
-		$configured = $runtime->withServices($services);
+		$registry = $defs->build();
+		$configured = $runtime->withContainer($container);
 		$t1 = $configured->forUser($this->t1);
 		$t2 = $configured->forUser($this->t2);
 		$t2Trusted = $t2->withoutAuthorization();
@@ -751,7 +751,7 @@ final class TenantScopedTest extends TestCase
 	{
 		[$pdo, $runtime, $registry] = $this->runtimeWithLinkedComments();
 		$pdo->exec("INSERT INTO comments (id, post_id, title, tenant_id) VALUES (12, 1, 'Private', 1)");
-		$services = BuiltinBehaviors::resolver(
+		$container = BuiltinBehaviors::container(
 			runtime: $runtime,
 			tenants: new class () implements TenantResolverInterface {
 				public function resolve(mixed $user): int
@@ -760,7 +760,7 @@ final class TenantScopedTest extends TestCase
 				}
 			},
 		);
-		$session = new Session($runtime->database(), $registry, services: $services);
+		$session = new Session($runtime->database(), $registry, container: $container);
 		$session->on(ExecutionHook::After, static function (Outcome $outcome): void {
 			self::assertSame(ChangeOperation::Delete, $outcome->command->kind);
 			self::assertTrue($outcome->command->returning->isEmpty());
@@ -883,12 +883,12 @@ final class TenantScopedTest extends TestCase
 		$defs->use(TenantScoped::class);
 
 		$base = (new SqlRuntimeFactory())->create($pdo);
-		$services = BuiltinBehaviors::resolver(
+		$container = BuiltinBehaviors::container(
 			tenants: $this->tenantResolver(),
-			services: [$spy::class => $spy],
+			bindings: [$spy::class => $spy],
 		);
-		$registry = $defs->build($services);
-		$configured = $base->withServices($services);
+		$registry = $defs->build();
+		$configured = $base->withContainer($container);
 
 		foreach ([$this->t1, $this->t2] as $user) {
 			$seed = $configured->forUser($user)->session($registry);
@@ -937,13 +937,13 @@ final class TenantScopedTest extends TestCase
 	private function buildRuntime(PDO $pdo, Definitions $definitions, ?ConversionGateway $gateway = null): array
 	{
 		$runtime = (new SqlRuntimeFactory())->create($pdo, $gateway);
-		$services = BuiltinBehaviors::resolver(
+		$container = BuiltinBehaviors::container(
 			runtime: $runtime,
 			tenants: $this->tenantResolver(),
 		);
-		$registry = $definitions->build($services);
+		$registry = $definitions->build();
 
-		return [$runtime->withServices($services), $registry];
+		return [$runtime->withContainer($container), $registry];
 	}
 
 	/** @param array<string, mixed> $data */

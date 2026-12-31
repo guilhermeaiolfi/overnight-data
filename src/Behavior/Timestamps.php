@@ -9,7 +9,6 @@ use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\Policy\Exception\AccessDeniedException;
-use ON\Data\Support\ServiceResolverInterface;
 
 /**
  * Maintains server-owned `created_at` and `updated_at` datetime fields on inserts and updates.
@@ -22,7 +21,7 @@ final class Timestamps extends Behavior implements WriteBehaviorInterface
 	{
 	}
 
-	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
+	public static function define(Collection $collection, array $options): void
 	{
 		$collection->field('created_at', 'datetime');
 		$collection->field('updated_at', 'datetime');

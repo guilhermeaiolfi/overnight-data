@@ -18,7 +18,7 @@ use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Relation\Planning\ManyToManyPlanner;
 use ON\Data\ORM\Write\ChangeOperation;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
 use PDO;
 use PDOStatement;
@@ -41,9 +41,9 @@ final class PivotLinkTest extends TestCase
 		$registry = $defs->build();
 		$schema = (new RegistrySchemaBuilder())->build($registry, databases: 'app');
 		self::assertCount(2, $schema->getTable('post_tags')->foreignKeys);
-		$execution = new Execution(new SimpleServiceResolver());
+		$execution = new Execution(new SimpleContainer());
 		self::assertFalse($execution->appliesTo($registry));
-		$execution = new Execution($execution->services, behaviors: BehaviorSet::empty()->forCollection('post_tags', SoftDeletes::class));
+		$execution = new Execution($execution->container, behaviors: BehaviorSet::empty()->forCollection('post_tags', SoftDeletes::class));
 		self::assertTrue($execution->appliesTo($registry));
 	}
 

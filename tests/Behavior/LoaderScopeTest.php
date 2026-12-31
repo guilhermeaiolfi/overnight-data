@@ -33,7 +33,7 @@ final class LoaderScopeTest extends TestCase
 	#[TestWith(['exists'])]
 	public function testLoaderIntroducedCollectionsReceiveBehaviorAndUserScopes(string $mode): void
 	{
-		$services = BuiltinBehaviors::resolver();
+		$container = BuiltinBehaviors::container();
 		$definitions = new Definitions();
 		$users = $definitions->collection('users')->primaryKey('id')->policy(AllowAllPolicy::class);
 		$users->field('id', 'int');
@@ -46,7 +46,7 @@ final class LoaderScopeTest extends TestCase
 		$categories->field('id', 'int');
 		$categories->field('tenant', 'int');
 		$definitions->use(SoftDeletes::class, only: ['categories']);
-		$registry = $definitions->build($services);
+		$registry = $definitions->build();
 
 		$db = Database::sqliteMemory();
 		$db->sql('CREATE TABLE users (id INTEGER PRIMARY KEY)');
@@ -55,7 +55,7 @@ final class LoaderScopeTest extends TestCase
 		$db->sql('INSERT INTO users VALUES (1), (2), (3)');
 		$db->sql('INSERT INTO posts VALUES (10, 1, 11), (20, 2, 12), (30, 3, 13)');
 		$db->sql("INSERT INTO categories VALUES (11, 1, NULL), (12, 1, '2026-01-01'), (13, 2, NULL)");
-		$runtime = DataRuntime::fromDatabase($db, services: $services);
+		$runtime = DataRuntime::fromDatabase($db, container: $container);
 		foreach ([1 => 1, 2 => 3] as $tenant => $visible) {
 			$query = $runtime->forUser($tenant)->query($registry->getCollection('users'))->select('id');
 			$query->orderBy($query->id->asc());

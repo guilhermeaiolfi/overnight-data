@@ -33,12 +33,12 @@ use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
-use ON\Data\Support\ServiceResolverInterface;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
+use Psr\Container\ContainerInterface;
 use RuntimeException;
 
 #[RequiresPhpExtension('pdo_sqlite')]
@@ -51,27 +51,33 @@ final class BehaviorSetTest extends TestCase
 		$posts->field('id', 'int');
 		$posts->use(ChannelBehavior::class, ['field' => 'channel']);
 
-		$created = 0;
-		$services = new SimpleServiceResolver([
-			ChannelBehavior::class => static function () use (&$created): ChannelBehavior {
-				$created++;
+		$container = $this->createMock(ContainerInterface::class);
+		$lookups = [];
+		$container->method('get')->willReturnCallback(static function (string $id) use (&$lookups): object {
+			$lookups[] = $id;
 
-				return new ChannelBehavior('public');
-			},
-		]);
-		$registry = Registry::fromArray($definitions->build($services)->toArray());
+			return match ($id) {
+				ChannelBehavior::class => new ChannelBehavior('public'),
+				FieldGenerators::class => new FieldGenerators(),
+			};
+		});
+		$registry = Registry::fromArray($definitions->build()->toArray());
 		$collection = $registry->getCollection('posts');
 		self::assertTrue($collection->hasField('channel'));
-		self::assertSame(0, $created);
+		self::assertSame([], $lookups);
 
 		$db = Database::sqliteMemory();
 		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, channel TEXT NOT NULL)');
 		$db->sql("INSERT INTO posts VALUES (1, 'private')");
-		$session = DataRuntime::fromDatabase($db, services: $services)->session($registry);
+		$session = DataRuntime::fromDatabase($db, container: $container)->session($registry);
+		self::assertSame($container, $session->container);
 		$session->create(['id' => 2], $collection);
 		self::assertTrue($session->flush());
+		self::assertContains(ChannelBehavior::class, $lookups);
+		$lookups = [];
 		self::assertSame(['channel' => 'public'], $db->fetchOne('SELECT channel FROM posts WHERE id = 2'));
 		self::assertSame([2], array_column($session->query($collection)->fetchAll(), 'id'));
+		self::assertContains(ChannelBehavior::class, $lookups);
 	}
 
 	public function testNestedBundlesReplaceInPlaceAndInstallOncePerSession(): void
@@ -108,7 +114,7 @@ final class BehaviorSetTest extends TestCase
 		}
 
 		self::assertSame(['package!', 'default', 'package', 'package!', 'database'], array_column($db->fetchAll('SELECT label FROM items ORDER BY id'), 'label'));
-		$execution = new Execution(new SimpleServiceResolver(), behaviors: $package);
+		$execution = new Execution(new SimpleContainer(), behaviors: $package);
 		self::assertFalse($execution->appliesTo($registry));
 	}
 
@@ -130,13 +136,13 @@ final class BehaviorSetTest extends TestCase
 		$db = Database::sqliteMemory();
 		$db->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, tenant_id INTEGER)');
 		$db->sql('INSERT INTO posts VALUES (1, 7), (2, 9)');
-		$services = BuiltinBehaviors::resolver(tenants: new class () implements TenantResolverInterface {
+		$container = BuiltinBehaviors::container(tenants: new class () implements TenantResolverInterface {
 			public function resolve(mixed $user): int
 			{
 				return 7;
 			}
 		});
-		$runtime = DataRuntime::fromDatabase($db, services: $services)->forUser(null);
+		$runtime = DataRuntime::fromDatabase($db, container: $container)->forUser(null);
 		$set = $runtime->getBehaviors()->without(TenantScoped::class);
 		$session = $runtime->session($registry, behaviors: $set);
 		$posts = $registry->getCollection('posts');
@@ -159,7 +165,7 @@ final class BehaviorSetTest extends TestCase
 		$posts->field('id', 'int');
 		$posts->field('alternate', 'datetime')->nullable(true);
 		$registry = $definitions->build();
-		$runtime = DataRuntime::fromDatabase($db, services: BuiltinBehaviors::resolver())->forUser(null);
+		$runtime = DataRuntime::fromDatabase($db, container: BuiltinBehaviors::container())->forUser(null);
 		$set = $runtime->getBehaviors()->forCollection('posts', SoftDeletes::class, ['field' => 'alternate']);
 		$session = $runtime->session($registry, behaviors: $set);
 		$query = $session->query($registry->getCollection('posts'));
@@ -183,7 +189,7 @@ final class BehaviorSetTest extends TestCase
 				}
 			}
 		};
-		$runtime = DataRuntime::fromDatabase(Database::fromPdo($pdo), services: new SimpleServiceResolver([$handler::class => $handler]));
+		$runtime = DataRuntime::fromDatabase(Database::fromPdo($pdo), container: new SimpleContainer([$handler::class => $handler]));
 		$session = $runtime->session($registry, behaviors: $runtime->getBehaviors()->with($handler::class));
 		$session->create(['id' => 1], $registry->getCollection('posts'));
 		$pdo->beginTransaction();
@@ -262,7 +268,7 @@ final class ChannelBehavior extends Behavior implements WriteBehaviorInterface
 	{
 	}
 
-	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
+	public static function define(Collection $collection, array $options): void
 	{
 		$collection->field($options['field'], 'string');
 	}

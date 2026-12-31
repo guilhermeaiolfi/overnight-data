@@ -25,7 +25,6 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
-use ON\Data\Support\ServiceResolverInterface;
 use UnitEnum;
 use WeakMap;
 
@@ -127,7 +126,7 @@ final class SoftDeletes extends Behavior implements WriteBehaviorInterface
 		return $options['field'] ?? 'deleted_at';
 	}
 
-	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
+	public static function define(Collection $collection, array $options): void
 	{
 		$collection->field(self::getField($options), 'datetime')->nullable(true);
 	}

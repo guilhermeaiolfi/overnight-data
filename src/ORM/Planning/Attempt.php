@@ -35,8 +35,8 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\ValueRef;
-use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Query\SelectBuilder;
+use Psr\Container\ContainerInterface;
 use RuntimeException;
 use function spl_object_id;
 use function sprintf;
@@ -69,7 +69,7 @@ final class Attempt
 
 	private ?RecordStore $references = null;
 
-	private ?ServiceResolverInterface $planningServices = null;
+	private ?ContainerInterface $planningContainer = null;
 
 	/** @var array<int, Outcome> In execution order, keyed by command object identity. */
 	private array $outcomes = [];
@@ -489,12 +489,12 @@ final class Attempt
 	public function plan(
 		array $changeSets,
 		?HookRegistry $hooks = null,
-		?ServiceResolverInterface $services = null,
+		?ContainerInterface $container = null,
 		?NestedCreations $nestedCreations = null,
 	): array {
 		$this->nestedCreations ??= $nestedCreations;
-		$this->planningServices = $services ?? $this->planningServices;
-		$services = $this->planningServices;
+		$this->planningContainer = $container ?? $this->planningContainer;
+		$container = $this->planningContainer;
 		$roundStart = count($this->plan->getCommands());
 		foreach ($changeSets as $change) {
 			$this->admitChange($change);
@@ -560,7 +560,7 @@ final class Attempt
 						$replacements[] = [$rel, $mutation, $delta->submissionPhase];
 					} else {
 						$this->plannedRelations[] = [$rel, $mutation];
-						$this->planRelation($rel, $mutation, $recordStore, $services);
+						$this->planRelation($rel, $mutation, $recordStore, $container);
 					}
 				}
 			}
@@ -569,7 +569,7 @@ final class Attempt
 		usort($replacements, static fn (array $a, array $b): int => $a[2] <=> $b[2]);
 		foreach ($replacements as [$relation, $mutation]) {
 			$this->plannedRelations[] = [$relation, $mutation];
-			$this->planRelation($relation, $mutation, $recordStore, $services);
+			$this->planRelation($relation, $mutation, $recordStore, $container);
 		}
 
 		$roundEnd = count($this->plan->getCommands());
@@ -589,9 +589,9 @@ final class Attempt
 		RelationInterface $relation,
 		RelationMutation $mutation,
 		RecordStore $recordStore,
-		?ServiceResolverInterface $services,
+		?ContainerInterface $container,
 	): void {
-		$planner = RelationMetadataResolver::plannerFor($relation, $services)
+		$planner = RelationMetadataResolver::plannerFor($relation, $container)
 			?? throw new RuntimeException(sprintf(
 				"Relation '%s.%s' (%s) is read-only or has no configured planner.",
 				$relation->getRelationPath()->getSource()->getName(),
@@ -605,11 +605,11 @@ final class Attempt
 	/** @internal Planeja os ChangeSets agendados em ExecutionHook::After. */
 	public function planScheduled(
 		?HookRegistry $hooks = null,
-		?ServiceResolverInterface $services = null,
+		?ContainerInterface $container = null,
 	): void {
 		$scheduled = $this->drainScheduled();
 		if ($scheduled !== []) {
-			$this->plan($scheduled, $hooks, $services);
+			$this->plan($scheduled, $hooks, $container);
 		}
 	}
 

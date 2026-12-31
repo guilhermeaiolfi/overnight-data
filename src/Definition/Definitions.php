@@ -23,8 +23,6 @@ use ON\Data\Definition\Internal\MetadataPath;
 use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Definition\Relation\BuildableRelationInterface;
 use ON\Data\Definition\Relation\ForeignKeySpec;
-use ON\Data\Support\ServiceResolverInterface;
-use ON\Data\Support\SimpleServiceResolver;
 use ReflectionClass;
 
 /**
@@ -417,11 +415,11 @@ class Definitions implements CollectionLookupInterface
 	/**
 	 * Build an independent, validated, sealed runtime {@see Registry} from a detached working copy.
 	 */
-	public function build(?ServiceResolverInterface $services = null): Registry
+	public function build(): Registry
 	{
 		$working = clone $this;
 		$context = new DefinitionBuildContext($working);
-		$compiler = new OperationDefinitionCompiler($services ?? new SimpleServiceResolver());
+		$compiler = new OperationDefinitionCompiler();
 
 		$working->beforeGenerate($context);
 		$compiler->beforeGenerate($context);

@@ -28,7 +28,7 @@ use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Record\Record;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -54,7 +54,7 @@ final class WriteBehaviorTest extends TestCase
 		$trace->events = [];
 		$trace->handlers = [];
 		$trace->runtimes = [];
-		$services = new SimpleServiceResolver([
+		$container = new SimpleContainer([
 			AttemptWriteBehavior::class => static fn (): AttemptWriteBehavior => new AttemptWriteBehavior($trace),
 			UnexpectedWriteBehavior::class => static fn () => throw new LogicException('Unused behavior was resolved.'),
 		]);
@@ -64,7 +64,7 @@ final class WriteBehaviorTest extends TestCase
 			->forCollection('unused', UnexpectedWriteBehavior::class);
 		$user = (object) ['id' => 7];
 		$gateway = ConversionGateway::createDefault();
-		$session = new Session($db, execution: new Execution($services, user: $user, behaviors: $behaviors), gateway: $gateway);
+		$session = new Session($db, execution: new Execution($container, user: $user, behaviors: $behaviors), gateway: $gateway);
 		self::assertSame([], $session->query($lookup)->fetchAll());
 		$session->forCollection($notes)->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecution $after) use ($audits): void {
 			if ($outcome->command->values->get('id') !== 1) {
@@ -117,8 +117,8 @@ final class WriteBehaviorTest extends TestCase
 		$definitions = $this->definitions();
 		$definitions->collection('notes')->use(UnexpectedWriteBehavior::class);
 		$notes = $definitions->build()->getCollection('notes');
-		$services = new SimpleServiceResolver();
-		$session = new Session($db, execution: new Execution($services, disabled: $disabled));
+		$container = new SimpleContainer();
+		$session = new Session($db, execution: new Execution($container, disabled: $disabled));
 		$session->create(['id' => 1], $notes);
 
 		self::assertTrue($session->flush());
@@ -131,10 +131,10 @@ final class WriteBehaviorTest extends TestCase
 		$db->sql('CREATE TABLE notes (id INTEGER PRIMARY KEY)');
 		$definitions = $this->definitions();
 		$middleware = new ReadMiddleware();
-		$services = new SimpleServiceResolver([ReadMiddleware::class => $middleware]);
+		$container = new SimpleContainer([ReadMiddleware::class => $middleware]);
 		$definitions->collection('notes')->use(ReadMiddleware::class);
-		$notes = $definitions->build($services)->getCollection('notes');
-		$session = new Session($db, services: $services);
+		$notes = $definitions->build()->getCollection('notes');
+		$session = new Session($db, container: $container);
 		$session->create(['id' => 1], $notes);
 
 		self::assertTrue($session->flush());
@@ -156,14 +156,14 @@ final class WriteBehaviorTest extends TestCase
 		}
 		$registry = $definitions->build();
 		$notes = $registry->getCollection('notes');
-		$services = new SimpleServiceResolver();
+		$container = new SimpleContainer();
 		$execution = null;
 		if ($runtime) {
-			$execution = new Execution($services, behaviors: BehaviorSet::empty()->forCollection($notes, NoteScope::class));
+			$execution = new Execution($container, behaviors: BehaviorSet::empty()->forCollection($notes, NoteScope::class));
 		}
-		$session = new Session($db, $registry, services: $services, execution: $execution);
+		$session = new Session($db, $registry, container: $container, execution: $execution);
 
-		self::assertSame($services, $session->services);
+		self::assertSame($container, $session->container);
 		self::assertSame([2], array_column($session->query($notes)->fetchAll(), 'id'));
 		$session->bulk($notes)->all()->delete();
 		self::assertTrue($session->flush());

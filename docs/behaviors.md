@@ -12,12 +12,12 @@ $posts->field('id', 'int');
 $posts->use(TenantScoped::class);
 
 $registry = $definitions->build();
-$services = BuiltinBehaviors::resolver(tenants: $tenantResolver);
-$runtime = DataRuntime::fromDatabase($database, services: $services);
+$container = BuiltinBehaviors::container(tenants: $tenantResolver);
+$runtime = DataRuntime::fromDatabase($database, container: $container);
 $session = $runtime->forUser($user)->session($registry);
 ```
 
-The declaration adds `tenant_id` when the registry builds and activates tenant filtering and write checks for sessions using that registry. The resolver supplies the constructor dependency. No additional behavior registration is needed, including when restoring a cached registry.
+The declaration adds `tenant_id` when the registry builds and activates tenant filtering and write checks for sessions using that registry. The container supplies the constructor dependency. No additional behavior registration is needed, including when restoring a cached registry.
 
 For a custom behavior, extend `Behavior` and implement `WriteBehaviorInterface` on the same class. Put [build hooks](definition-api.md#services-and-operation-lifetimes) in static `define()` and `validate()` methods, with runtime logic in instance methods such as `scope()` and `register()`. See [ChannelBehavior and its single-declaration test](../tests/Behavior/BehaviorSetTest.php).
 
@@ -58,7 +58,9 @@ A schema bundle can group classes such as `Timestamps` and `SoftDeletes`. Pass i
 
 ## Construction and hook lifetimes
 
-`BuiltinBehaviors::resolver()` supplies optional standalone service factories. The built-in schemas build offline with `$definitions->build()`. Pass the service resolver to `DataRuntime::fromDatabase()` for execution. A tenant-scoped operation requires a `TenantResolverInterface` binding at runtime.
+Pass any PSR-11 `Psr\Container\ContainerInterface` to `DataRuntime::fromDatabase($database, container: $container)` or call `$runtime->withContainer($container)`. The runtime asks the supplied container for handlers by class name, including default behaviors such as `FieldGenerators`, policies, loaders and planners. Configure those entries in your application if its container does not construct them automatically.
+
+Without an application container the runtime creates a `SimpleContainer`. It constructs classes with no required arguments. For built-ins with dependencies, `BuiltinBehaviors::container()` returns a `SimpleContainer` with factories already configured. Tenant-scoped operations need a `TenantResolverInterface` at runtime. You can build and cache the registry before configuring any services.
 
 Use `WriteBehaviorInterface::register()` for hooks scoped to each participating collection. Implement `FlushBehaviorInterface::registerFlush()` for hooks that run once per attempt, including `FlushHook::Before`. Register that class globally via `with()`. A retry installs hooks again. For one-off callbacks use `$session->on()` or `$session->forCollection($name)->on()`.
 
@@ -110,7 +112,7 @@ If the public [lifecycle hooks](orm/session.md#when-hooks-run) can fully impleme
 
 Use `handle()` for read middleware. For writes, implement [WriteBehaviorInterface](../src/Behavior/WriteBehaviorInterface.php) and use `register()` to attach collection hooks once per flush attempt. Keep attempt state in those closures. Use the supplied actor for decisions. The runtime supplied to the hook installer is trusted and shares the connection. Its internal queries skip request policies and behaviors, so apply the relevant constraints explicitly. Scope-only behaviors can continue to use their existing API.
 
-`BuiltinBehaviors::register()` can extend an existing `SimpleServiceResolver`. Explicit registrations take precedence. Provide custom `clock`, `actors` or `tenants` services when needed.
+`BuiltinBehaviors::register()` can extend an existing `SimpleContainer`. Explicit registrations take precedence. Provide custom `clock`, `actors` or `tenants` services when needed.
 
 ## Runnable Standalone Example
 
@@ -197,7 +199,7 @@ $pdo->exec('CREATE TABLE audit_logs (
 	created_at TEXT NOT NULL
 )');
 
-$services = BuiltinBehaviors::resolver(tenants: new AppTenantResolver());
+$container = BuiltinBehaviors::container(tenants: new AppTenantResolver());
 
 $definitions = new Definitions();
 $definitions->collection('articles')
@@ -213,9 +215,9 @@ $definitions->use(Blameable::class);
 $definitions->use(Slug::class, ['uniqueBy' => 'tenant_id']);
 $definitions->use(Auditable::class, ['failSilently' => false]);
 
-$registry = $definitions->build($services);
+$registry = $definitions->build();
 $articles = $registry->getCollection('articles');
-$runtime = DataRuntime::fromDatabase(Database::fromPdo($pdo), services: $services);
+$runtime = DataRuntime::fromDatabase(Database::fromPdo($pdo), container: $container);
 
 $admin = new AppUser(id: 7, tenantId: 1, isAdmin: true);
 $request = $runtime->forUser($admin);

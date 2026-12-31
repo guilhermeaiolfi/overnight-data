@@ -11,7 +11,6 @@ use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
-use ON\Data\Support\ServiceResolverInterface;
 use UnitEnum;
 
 /**
@@ -19,7 +18,7 @@ use UnitEnum;
  * and read middleware. Implement WriteBehaviorInterface to register persistence hooks.
  *
  * Avoid storing mutable per-operation state on shared handler instances; keep state on
- * the stack or bind a transient factory in your service resolver.
+ * the stack or bind a transient factory in your container.
  */
 abstract class Behavior
 {
@@ -29,7 +28,7 @@ abstract class Behavior
 	 *
 	 * @param array<string, mixed> $options
 	 */
-	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
+	public static function define(Collection $collection, array $options): void
 	{
 	}
 
@@ -39,7 +38,7 @@ abstract class Behavior
 	 *
 	 * @param array<string, mixed> $options
 	 */
-	public static function validate(Collection $collection, array $options, ServiceResolverInterface $services): void
+	public static function validate(Collection $collection, array $options): void
 	{
 	}
 

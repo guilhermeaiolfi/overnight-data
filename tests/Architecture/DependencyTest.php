@@ -48,13 +48,14 @@ final class DependencyTest extends TestCase
 	{
 		$module = explode('/', $path)[0];
 		$rules = [
-			'Keep the library standalone' => '~^(Cycle|Doctrine|Clockwork|Overnight|Symfony/Component/Console|Psr/(Container|Http)|ON/(DB|ORM|RestApi|Application|Container|Auth|Validation|Storage|DataIntegration|GraphQL))(/|$)~i',
+			'Keep the library standalone' => '~^(Cycle|Doctrine|Clockwork|Overnight|Symfony/Component/Console|Psr/Http|ON/(DB|ORM|RestApi|Application|Container|Auth|Validation|Storage|DataIntegration|GraphQL))(/|$)~i',
 		];
 
 		if (in_array($module, ['Query', 'Schema', 'Definition', 'Record', 'Mapper'], true)) {
 			$rules['Persistence belongs in ORM'] = '~^ON/Data/ORM(/|$)~i';
 		}
 		if (in_array($module, ['Schema', 'Definition', 'Record', 'Mapper'], true)) {
+			$rules['Keep runtime containers outside shared models'] = '~^(Psr/Container|ON/Data/Support/SimpleContainer)(/|$)~i';
 			$rules['Query execution stays outside shared models'] = '~^ON/Data/Query(/|$)~i';
 		}
 		if ($module === 'Support') {

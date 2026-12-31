@@ -13,7 +13,7 @@ use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\FlushHook;
 use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\ORM\Hook\ReportHook;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -35,7 +35,7 @@ final class BehaviorHandlerIdentityTest extends TestCase
 			->field('id', 'int')->end()->field('post_id', 'int')->end()->field('title', 'string');
 		$registry = $definitions->build();
 		$trace = new AttemptTraceBehavior();
-		$runtime = DataRuntime::fromDatabase($db, services: new SimpleServiceResolver([AttemptTraceBehavior::class => $trace]));
+		$runtime = DataRuntime::fromDatabase($db, container: new SimpleContainer([AttemptTraceBehavior::class => $trace]));
 		$session = $runtime->session($registry, behaviors: $runtime->getBehaviors()->with(AttemptTraceBehavior::class));
 		$session->create(['id' => 1, 'title' => 'Post', 'comments' => [['title' => 'Reply']]], $registry->getCollection('posts'));
 		self::assertFalse($session->flush(forceRollback: true));

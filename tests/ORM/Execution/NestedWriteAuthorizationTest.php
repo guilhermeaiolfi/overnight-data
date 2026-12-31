@@ -28,7 +28,7 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -220,8 +220,8 @@ final class NestedWriteAuthorizationTest extends TestCase
 		$database->sql('CREATE TABLE images (id INTEGER PRIMARY KEY, news_id INTEGER NOT NULL, caption TEXT)');
 		$parent = new NestedNewsPolicy();
 		$child = new NestedImagePolicy();
-		$services = new SimpleServiceResolver([NestedNewsPolicy::class => $parent, NestedImagePolicy::class => $child]);
-		$runtime = DataRuntime::fromDatabase($database)->withServices($services)->forUser(7);
+		$container = new SimpleContainer([NestedNewsPolicy::class => $parent, NestedImagePolicy::class => $child]);
+		$runtime = DataRuntime::fromDatabase($database)->withContainer($container)->forUser(7);
 		$session = $runtime->session($registry);
 
 		return [$database, $session, $registry->getCollection('news'), $registry->getCollection('images'), $parent, $child];

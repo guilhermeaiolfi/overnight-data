@@ -17,7 +17,6 @@ use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Write\ChangeOperation;
-use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Query\Write\PersistenceCommand;
 use RuntimeException;
 use Throwable;
@@ -37,7 +36,7 @@ final class Auditable extends Behavior implements WriteBehaviorInterface
 	) {
 	}
 
-	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
+	public static function define(Collection $collection, array $options): void
 	{
 		if (! is_bool($options['failSilently'] ?? true)) {
 			throw new InvalidArgumentException('Auditable failSilently must be a boolean.');

@@ -11,7 +11,6 @@ use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
-use ON\Data\Support\ServiceResolverInterface;
 use UnitEnum;
 
 /**
@@ -26,7 +25,7 @@ abstract class RegistryBehavior
 	 *
 	 * @param array<string, mixed> $options
 	 */
-	public static function define(Definitions $definitions, array $options, ServiceResolverInterface $services): void
+	public static function define(Definitions $definitions, array $options): void
 	{
 	}
 
@@ -36,7 +35,7 @@ abstract class RegistryBehavior
 	 *
 	 * @param array<string, mixed> $options
 	 */
-	public static function afterDefine(Definitions $definitions, array $options, ServiceResolverInterface $services): void
+	public static function afterDefine(Definitions $definitions, array $options): void
 	{
 	}
 

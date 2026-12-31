@@ -68,9 +68,8 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Support\ServiceResolverInterface;
-use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
+use Psr\Container\ContainerInterface;
 use RuntimeException;
 use function sprintf;
 use Throwable;
@@ -89,7 +88,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 {
 	public readonly RecordStore $recordStore;
 	public readonly RepresentationTracker $representations;
-	public readonly ServiceResolverInterface $services;
+	public readonly ContainerInterface $container;
 	public readonly HookRegistry $hooks;
 	private readonly FlushExecutor $executor;
 	private readonly Execution $execution;
@@ -137,7 +136,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		?Registry $registry = null,
 		?RecordStore $records = null,
 		?HookRegistry $hooks = null,
-		?ServiceResolverInterface $services = null,
+		?ContainerInterface $container = null,
 		?QueryExecutorInterface $queryExecutor = null,
 		private readonly ?ScopeContext $scopeContext = null,
 		?Execution $execution = null,
@@ -149,9 +148,12 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$this->registry = $registry;
 		$this->recordStore = $records ?? new RecordStore();
 		$this->representations = new RepresentationTracker();
-		$this->services = $services ?? $execution?->services ?? new SimpleServiceResolver();
 		$this->hooks = $hooks ?? new HookRegistry();
-		$this->execution = $execution ?? new Execution($this->services);
+		if ($execution !== null && $container !== null && $execution->container !== $container) {
+			throw new InvalidArgumentException('The session and execution must use the same container.');
+		}
+		$this->execution = $execution ?? new Execution($container);
+		$this->container = $this->execution->container;
 		$this->access = new SessionAccess($this->database, $scopeContext ?? ScopeContext::empty(), $this->execution, $this->gateway);
 		$this->executor = new FlushExecutor(
 			$this->database,
@@ -159,7 +161,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$this->gateway,
 		);
 		$this->attacher = new RepresentationAttacher($this->recordStore, $this->representations, $this->gateway, $this->bindCollection(...));
-		$this->reconciler = new Reconciler($this->gateway, $this->services, $this->attacher, $this->recordStore);
+		$this->reconciler = new Reconciler($this->gateway, $this->container, $this->attacher, $this->recordStore);
 		$this->lastReconciliation = ReconciliationReport::empty();
 		$this->defaultSchemas = new WeakMap();
 		$this->queryExecutor = $queryExecutor ?? new SelectExecutor($this->database, $this->gateway);
@@ -215,7 +217,6 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			gateway: $this->gateway,
 			scopeContext: $this->scopeContext,
 			execution: $this->execution,
-			services: $this->services,
 		);
 	}
 
@@ -639,7 +640,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$this->bindCollection($relation->getCollection());
 		}
 
-		return RelationNavigator::navigate($relation, $this->recordStore->getCurrent($owner), $this->recordStore, $this->services);
+		return RelationNavigator::navigate($relation, $this->recordStore->getCurrent($owner), $this->recordStore, $this->container);
 	}
 
 	public function ignore(object $dto): void
@@ -841,7 +842,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 				$hooks,
 				fn (string $name) => $this->registry?->resolveCollection($name),
 				function () use (&$runtime): DataRuntime {
-					return $runtime ??= DataRuntime::fromDatabase($this->database, $this->gateway, services: $this->services)
+					return $runtime ??= DataRuntime::fromDatabase($this->database, $this->gateway, container: $this->container)
 						->withoutBehaviors();
 				},
 				$this->execution->user,
@@ -899,7 +900,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			}
 
 			$stage = 'planning';
-			$attempt->plan($changeSets, $hooks, $this->services, $nestedCreations);
+			$attempt->plan($changeSets, $hooks, $this->container, $nestedCreations);
 		} catch (Throwable $e) {
 			// Pre-transaction failure: release intents for retry, restore the batch, and dispatch Failed + Finished.
 			if ($this->batchCaptured) {
@@ -916,7 +917,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$attempt,
 			$forceRollback,
 			$hooks,
-			$this->services,
+			$this->container,
 			observations: $evidence,
 			onReconcile: function (PublishedRecordChanges $publication) use ($evidence): void {
 				$evidence->acceptEquivalent($this->representations);

@@ -23,7 +23,7 @@ use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
 use PDO;
 use PDOStatement;
@@ -45,7 +45,7 @@ final class AffectedRecordsTest extends TestCase
 		$this->pdo = new AffectedRecordsPdo('sqlite::memory:');
 		$this->database = Database::fromPdo($this->pdo, 'app_');
 		$this->user = new AffectedRecordsUser();
-		$this->execution = new Execution(new SimpleServiceResolver(), user: $this->user, authorize: true);
+		$this->execution = new Execution(new SimpleContainer(), user: $this->user, authorize: true);
 	}
 
 	#[TestWith(['id'])]

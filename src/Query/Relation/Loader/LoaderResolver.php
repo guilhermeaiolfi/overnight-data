@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace ON\Data\Query\Relation\Loader;
 
-use ArgumentCountError;
-use LogicException;
 use ON\Data\Definition\Internal\RelationMetadata;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\FirstOfManyRelation;
@@ -17,9 +15,8 @@ use ON\Data\Definition\Relation\PivotEndpoint;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Support\ServiceResolverInterface;
-use ReflectionClass;
-use ReflectionException;
+use Psr\Container\ContainerInterface;
+use Psr\Container\NotFoundExceptionInterface;
 
 final class LoaderResolver
 {
@@ -33,44 +30,22 @@ final class LoaderResolver
 		MorphToRelation::class => MorphToLoader::class,
 	];
 
-	public static function resolve(RelationRef $ref, ?ServiceResolverInterface $services, ?RelationInterface $role = null): LoaderInterface
+	public static function resolve(RelationRef $ref, ContainerInterface $container, ?RelationInterface $role = null): LoaderInterface
 	{
 		$loader = self::getLoaderClass($role ?? $ref->getDefinition())
 			?? throw RelationLoaderException::missingLoader($ref);
 
-		if ($services !== null) {
-			/** @var object $instance */
-			$instance = $services->resolve($loader);
-			if (! $instance instanceof LoaderInterface) {
-				throw RelationLoaderException::invalidLoaderClass($ref, $loader, 'resolved service must implement ' . LoaderInterface::class . '.');
-			}
-
-			return $instance;
-		}
-
 		try {
-			$reflection = new ReflectionClass($loader);
-
-			if (! $reflection->isInstantiable()) {
-				throw RelationLoaderException::invalidLoaderClass($ref, $loader, 'class is not instantiable.');
-			}
-
-			$constructor = $reflection->getConstructor();
-
-			if ($constructor !== null && $constructor->getNumberOfRequiredParameters() > 0) {
-				throw RelationLoaderException::invalidLoaderClass(
-					$ref,
-					$loader,
-					'constructor must not require arguments.',
-				);
-			}
-
-			return $reflection->newInstance();
-		} catch (RelationLoaderException $exception) {
-			throw $exception;
-		} catch (LogicException|ReflectionException|ArgumentCountError $exception) {
+			$instance = $container->get($loader);
+		} catch (NotFoundExceptionInterface $exception) {
 			throw RelationLoaderException::invalidLoaderClass($ref, $loader, $exception->getMessage());
 		}
+
+		if (! $instance instanceof LoaderInterface) {
+			throw RelationLoaderException::invalidLoaderClass($ref, $loader, 'resolved service must implement ' . LoaderInterface::class . '.');
+		}
+
+		return $instance;
 	}
 
 	/** @return class-string<LoaderInterface>|null */

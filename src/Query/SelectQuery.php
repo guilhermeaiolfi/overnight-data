@@ -73,8 +73,9 @@ use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\SelectionInterface;
 use ON\Data\Schema\ValueNodeInterface;
-use ON\Data\Support\ServiceResolverInterface;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\Query\Tag\TagSet;
+use Psr\Container\ContainerInterface;
 use RuntimeException;
 use stdClass;
 use Throwable;
@@ -130,7 +131,7 @@ final class SelectQuery implements QuerySourceInterface
 
 	private ScopeContext $scopeContext;
 
-	private readonly ?ServiceResolverInterface $services;
+	private readonly ContainerInterface $container;
 
 	public function __construct(
 		private readonly CollectionInterface|DerivedSelectQuery $source,
@@ -139,13 +140,13 @@ final class SelectQuery implements QuerySourceInterface
 		?ScopeContext $scopeContext = null,
 		private ?Execution $execution = null,
 		private readonly ?UnitEnum $permission = null,
-		?ServiceResolverInterface $services = null,
+		?ContainerInterface $container = null,
 	) {
 		if ($source instanceof CollectionInterface) {
 			$source->assertBuilt('SelectQuery');
 		}
 
-		$this->services = $services ?? $execution?->services;
+		$this->container = $container ?? $execution?->container ?? new SimpleContainer();
 		$this->selections = new SelectionList();
 		$this->selections->setDefault($this->all());
 		$this->conditions = new ConditionList();
@@ -177,7 +178,7 @@ final class SelectQuery implements QuerySourceInterface
 	/** @internal */
 	public function resolveLoader(RelationRef $relation, ?RelationInterface $role = null): LoaderInterface
 	{
-		return LoaderResolver::resolve($relation, $this->services, $role);
+		return LoaderResolver::resolve($relation, $this->container, $role);
 	}
 
 	private function requiresOperation(): bool
@@ -448,7 +449,7 @@ final class SelectQuery implements QuerySourceInterface
 			$source = new DerivedSelectQuery($inner, $source->getAlias());
 			$sources = $sources->with($this->source, $source);
 		}
-		$copy = new self($source, $this->executor, $this->gateway, $this->scopeContext, $this->execution, $this->permission, $this->services);
+		$copy = new self($source, $this->executor, $this->gateway, $this->scopeContext, $this->execution, $this->permission, $this->container);
 		$sources->query($copy);
 		$map = $sources->with($this, $copy);
 
@@ -1251,7 +1252,7 @@ final class SelectQuery implements QuerySourceInterface
 	{
 		$scope = $collection instanceof DerivedSelectQuery ? $this->scopeContext : $this->scopeContext->forNested();
 
-		return new self($collection, $this->executor, $this->gateway, $scope, $this->execution, services: $this->services);
+		return new self($collection, $this->executor, $this->gateway, $scope, $this->execution, container: $this->container);
 	}
 
 	/**

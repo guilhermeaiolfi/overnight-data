@@ -31,7 +31,7 @@ final class AuditableV2Test extends TestCase
 			->field('tenant', 'int')->column('tenant_id')->end()
 			->field('code', 'string')->column('pair_code')->end()
 			->field('title', 'string')->end();
-		$registry = $definitions->build(BuiltinBehaviors::resolver());
+		$registry = $definitions->build();
 		$items = $registry->getCollection('items');
 		$pairs = $registry->getCollection('pairs');
 		$session = $runtime->session(registry: $registry);
@@ -104,7 +104,7 @@ final class AuditableV2Test extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->column('entry_id')->autoIncrement(true)->end()
 			->field('title', 'string')->end();
-		$items = $definitions->build(BuiltinBehaviors::resolver())->getCollection('items');
+		$items = $definitions->build()->getCollection('items');
 		$session = $runtime->session();
 		$session->create(['title' => 'First'], $items);
 		self::assertTrue($session->flush());
@@ -138,7 +138,7 @@ final class AuditableV2Test extends TestCase
 		$database->sql('CREATE TABLE app_entries (entry_id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)');
 		$database->sql('CREATE TABLE app_pairs (tenant_id INTEGER, pair_code TEXT, title TEXT NOT NULL, PRIMARY KEY (tenant_id, pair_code))');
 		$database->sql('CREATE TABLE app_audit_logs (id INTEGER PRIMARY KEY, collection TEXT NOT NULL, record_id TEXT, action TEXT NOT NULL, actor_id TEXT, created_at TEXT NOT NULL)');
-		$runtime = DataRuntime::fromDatabase($database, services: BuiltinBehaviors::resolver())
+		$runtime = DataRuntime::fromDatabase($database, container: BuiltinBehaviors::container())
 			->forUser(42)->withoutAuthorization();
 
 		return [$database, $runtime];
@@ -152,6 +152,6 @@ final class AuditableV2Test extends TestCase
 			->field('id', 'int')->column('entry_id')->autoIncrement(true)->end()
 			->field('title', 'string')->end();
 
-		return $definitions->build(BuiltinBehaviors::resolver())->getCollection('items');
+		return $definitions->build()->getCollection('items');
 	}
 }

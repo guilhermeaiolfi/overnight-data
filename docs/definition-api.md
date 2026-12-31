@@ -95,18 +95,18 @@ The sealed registry stores plain metadata under `data.policy`, `data.behaviors` 
 
 ### Services and operation lifetimes
 
-Declare a behavior once with `use()`. A collection behavior defines its schema with static `define(Collection $collection, array $options, ServiceResolverInterface $services)` and `validate()` methods. The registry-wide equivalents are static `define()` and `afterDefine()` on `RegistryBehavior`, with `Definitions` as the first argument. All build hooks run on the class, so the compiler can build a registry without constructing runtime handlers.
+Declare a behavior once with `use()`. The compiler calls static `define(Collection $collection, array $options)` and `validate(Collection $collection, array $options)` on the behavior class. A `RegistryBehavior` receives `Definitions` and options in its static `define()` and `afterDefine()` methods. Pass schema configuration as plain options. `Definitions::build()` takes no arguments and never constructs runtime handlers. Restoring a cached registry skips these hooks.
 
-For build-time dependencies, pass a resolver to `build($services)`. A hook can request a collaborator with `$services->resolve(MyService::class)`. Repeated requests for the same service share one instance during that build. The runtime resolves the behavior separately for reads and writes. `instance()` shares a service across resolutions. `factory()` supplies a fresh instance on each resolution. Use `DataRuntimeProvider` with a closure to defer database setup until the first call to `get()`.
+At runtime, inject dependencies through the behavior constructor. Pass a `Psr\Container\ContainerInterface` to the runtime or use the standalone `ON\Data\Support\SimpleContainer`. Its `instance()` method shares an object and `factory()` creates a fresh object on each lookup. To defer database setup until a handler calls `get()`, supply a closure to `DataRuntimeProvider`.
 
 ```php
-$services = (new SimpleServiceResolver())->factory(
+$container = (new SimpleContainer())->factory(
     TrackChanges::class,
     static fn () => new TrackChanges(),
 );
-$registry = $definitions->build($services);
-$policies = new PolicyGate(new PolicyResolver($services));
-$behaviors = new BehaviorResolver($services);
+$registry = $definitions->build();
+$policies = new PolicyGate(new PolicyResolver($container));
+$behaviors = new BehaviorResolver($container);
 $context = new OperationContext($registry->getCollection('posts'), Action::Get, $user);
 $policies->authorize($context);
 $result = $behaviors->run($context, $readPost);
@@ -114,7 +114,7 @@ $result = $behaviors->run($context, $readPost);
 
 `PolicyGate` denies access by default. A denial throws `ON\Data\Policy\Exception\AccessDeniedException`. Its `isGuest()` method lets the calling application choose an appropriate response.
 
-Pass the same `OperationContext` to `forCollection($collection, $context)` and `forRegistry($registry, $context)` throughout the operation, including commit or rollback. This reuses the handlers selected by `run()` even with transient factories. Lookups without a context resolve independently. Pass an immutable [behavior set](behaviors.md#composing-behaviors) to `new BehaviorResolver($services, behaviors: $set)` for runtime-only registrations. These leave the cached registry unchanged.
+Pass the same `OperationContext` to `forCollection($collection, $context)` and `forRegistry($registry, $context)` throughout the operation, including commit or rollback. This reuses the handlers selected by `run()` even with transient factories. Lookups without a context resolve independently. Pass an immutable [behavior set](behaviors.md#composing-behaviors) to `new BehaviorResolver($container, behaviors: $set)` for runtime-only registrations. These leave the cached registry unchanged.
 
 ## Naming model
 

@@ -14,8 +14,8 @@ use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\HooksInterface;
-use ON\Data\Support\ServiceResolverInterface;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
+use Psr\Container\ContainerInterface;
 use UnitEnum;
 use WeakMap;
 
@@ -25,7 +25,7 @@ use WeakMap;
  */
 final class BehaviorResolver
 {
-	private readonly ServiceResolverInterface $services;
+	private readonly ContainerInterface $container;
 	private readonly BehaviorSet $runtime;
 
 	/** @var array<class-string<RegistryBehavior>, array<string, mixed>> */
@@ -38,12 +38,12 @@ final class BehaviorResolver
 
 	/** @param list<class-string>|null $disabled Null disables all behavior dispatch. */
 	public function __construct(
-		?ServiceResolverInterface $services = null,
+		?ContainerInterface $container = null,
 		private readonly ?array $disabled = [],
 		?BehaviorSet $behaviors = null,
 		private readonly bool $authorized = false,
 	) {
-		$this->services = $services ?? new SimpleServiceResolver();
+		$this->container = $container ?? new SimpleContainer();
 		$this->runtime = $behaviors ?? BehaviorSet::empty();
 		foreach ($this->runtime->getRegistrations() as $class => $options) {
 			if (is_a($class, RegistryBehavior::class, true)) {
@@ -223,7 +223,7 @@ final class BehaviorResolver
 	 */
 	public function forAttempt(HookRegistry $base, Closure $collection, Closure $runtime, mixed $user): HookRegistry
 	{
-		$handlers = new BehaviorHandlers($this->services);
+		$handlers = new BehaviorHandlers($this->container);
 		$hooks = $base->forAttempt(function (string $name, HooksInterface $hooks) use ($runtime, $user, $handlers, $collection): void {
 			$owner = $collection($name);
 			if ($owner === null) {
@@ -281,9 +281,9 @@ final class BehaviorResolver
 	private function handlersFor(?OperationContext $context): BehaviorHandlers
 	{
 		if ($context === null) {
-			return new BehaviorHandlers($this->services);
+			return new BehaviorHandlers($this->container);
 		}
 
-		return $this->operationHandlers[$context] ??= new BehaviorHandlers($this->services);
+		return $this->operationHandlers[$context] ??= new BehaviorHandlers($this->container);
 	}
 }

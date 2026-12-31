@@ -12,7 +12,8 @@ use ON\Data\Definition\DefinitionMetadata;
 use ON\Data\Definition\Registry;
 use ON\Data\Policy\PolicyGate;
 use ON\Data\Policy\PolicyResolver;
-use ON\Data\Support\ServiceResolverInterface;
+use ON\Data\Support\SimpleContainer;
+use Psr\Container\ContainerInterface;
 use WeakMap;
 
 /** @internal Shared configuration. Mutable operation state belongs to each individual read or flush. */
@@ -20,6 +21,7 @@ final readonly class Execution
 {
 	/** @var WeakMap<Registry, bool> */
 	private WeakMap $active;
+	public ContainerInterface $container;
 	public BehaviorResolver $behaviors;
 	public PolicyResolver $policies;
 	public PolicyGate $gate;
@@ -27,19 +29,20 @@ final readonly class Execution
 
 	/** @param list<class-string>|null $disabled */
 	public function __construct(
-		public ServiceResolverInterface $services,
+		?ContainerInterface $container = null,
 		public mixed $user = null,
 		public bool $authorize = false,
 		public ?array $disabled = [],
 		BehaviorSet|BehaviorBundleInterface|null $behaviors = null,
 	) {
+		$this->container = $container ?? new SimpleContainer();
 		$this->active = new WeakMap();
 		if (! $behaviors instanceof BehaviorSet) {
 			$defaults = BehaviorSet::from(new DefaultBehaviors());
 			$behaviors = $behaviors === null ? $defaults : $defaults->with($behaviors);
 		}
-		$this->behaviors = new BehaviorResolver($services, $disabled, $behaviors, $authorize);
-		$this->policies = new PolicyResolver($services);
+		$this->behaviors = new BehaviorResolver($this->container, $disabled, $behaviors, $authorize);
+		$this->policies = new PolicyResolver($this->container);
 		$this->gate = new PolicyGate($this->policies);
 		$this->planner = new QueryScopePlanner($this->behaviors, $this->policies);
 	}

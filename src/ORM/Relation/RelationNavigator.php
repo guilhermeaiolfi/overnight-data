@@ -12,7 +12,7 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordNavigatorInterface;
 use ON\Data\Record\RelationCoverage;
-use ON\Data\Support\ServiceResolverInterface;
+use Psr\Container\ContainerInterface;
 use RuntimeException;
 
 /** Read-only navigation of confirmed relation membership in a RecordIndexInterface. */
@@ -23,14 +23,14 @@ final class RelationNavigator
 		RelationInterface $relation,
 		Record $owner,
 		RecordIndexInterface $recordStore,
-		ServiceResolverInterface $services,
+		ContainerInterface $container,
 	): array {
 		$loader = LoaderResolver::getLoaderClass($relation);
 		if ($loader !== null && is_a($loader, RecordNavigatorInterface::class, true)) {
 			if ($recordStore->isDeleted($owner)) {
 				return ['members' => [], 'coverage' => RelationCoverage::Unknown];
 			}
-			$navigator = $services->resolve($loader);
+			$navigator = $container->get($loader);
 			if (! $navigator instanceof RecordNavigatorInterface) {
 				throw new RuntimeException("Loader for '{$relation->getName()}' must resolve to a record navigator.");
 			}

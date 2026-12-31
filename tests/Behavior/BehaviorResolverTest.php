@@ -21,9 +21,9 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Exception\UnbuiltDefinitionException;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
-use ON\Data\Support\ServiceResolverInterface;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use PHPUnit\Framework\TestCase;
+use Psr\Container\ContainerInterface;
 use stdClass;
 use UnitEnum;
 
@@ -97,7 +97,7 @@ final class BehaviorResolverTest extends TestCase
 			}
 		};
 
-		$services = (new SimpleServiceResolver())
+		$container = (new SimpleContainer())
 			->instance($regA::class, $regA)
 			->instance($regB::class, $regB)
 			->instance($colA::class, $colA)
@@ -111,10 +111,10 @@ final class BehaviorResolverTest extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->end();
 
-		$items = $definitions->build($services)->getCollection('items');
+		$items = $definitions->build()->getCollection('items');
 		self::assertNotNull($items);
 
-		$resolver = new BehaviorResolver($services);
+		$resolver = new BehaviorResolver($container);
 		$result = $resolver->run(new OperationContext($items, Action::Get), static function () use (&$events): string {
 			$events[] = 'core';
 
@@ -140,7 +140,7 @@ final class BehaviorResolverTest extends TestCase
 		$createdCol = 0;
 		$createdReg = 0;
 
-		$services = (new SimpleServiceResolver())
+		$container = (new SimpleContainer())
 			->factory(ResolverTransientBehavior::class, static function () use (&$createdCol): ResolverTransientBehavior {
 				$createdCol++;
 
@@ -159,7 +159,7 @@ final class BehaviorResolverTest extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->end();
 
-		$registry = $definitions->build($services);
+		$registry = $definitions->build();
 		$items = $registry->getCollection('items');
 		self::assertNotNull($items);
 
@@ -167,7 +167,7 @@ final class BehaviorResolverTest extends TestCase
 		$createdCol = 0;
 		$createdReg = 0;
 
-		$resolver = new BehaviorResolver($services);
+		$resolver = new BehaviorResolver($container);
 
 		$op1 = new OperationContext($items, Action::Update);
 		$outer = $resolver->forCollection($items, $op1)[0][0];
@@ -193,13 +193,13 @@ final class BehaviorResolverTest extends TestCase
 	{
 		$definitions = new Definitions();
 		$definitions->collection('posts')->use(ResolverTransientBehavior::class);
-		$services = (new SimpleServiceResolver())->factory(
+		$container = (new SimpleContainer())->factory(
 			ResolverTransientBehavior::class,
 			static fn () => new ResolverTransientBehavior(1),
 		);
-		$posts = $definitions->build($services)->getCollection('posts');
+		$posts = $definitions->build()->getCollection('posts');
 		self::assertNotNull($posts);
-		$resolver = new BehaviorResolver($services);
+		$resolver = new BehaviorResolver($container);
 		$operation = new OperationContext($posts, Action::Create);
 		$fiber = new Fiber(static fn () => $resolver->run($operation, static fn () => Fiber::suspend()));
 		$fiber->start();
@@ -252,14 +252,14 @@ final class BehaviorResolverTest extends TestCase
 			}
 		};
 
-		$services = (new SimpleServiceResolver())
+		$container = (new SimpleContainer())
 			->instance($revisionLike::class, $revisionLike)
 			->instance($runtimeRegistryBehavior::class, $runtimeRegistryBehavior);
 
 		$set = BehaviorSet::empty()
 			->forCollection($posts, $revisionLike::class, ['table' => 'revisions'])
 			->with($runtimeRegistryBehavior::class, ['tag' => 'live']);
-		$resolver = new BehaviorResolver($services, behaviors: $set);
+		$resolver = new BehaviorResolver($container, behaviors: $set);
 
 		// Sealed registry metadata and export remain completely untouched.
 		self::assertSame($beforeExport, $registry->toArray());
@@ -293,7 +293,7 @@ final class BehaviorResolverTest extends TestCase
 			}
 		};
 
-		$services = (new SimpleServiceResolver())
+		$container = (new SimpleContainer())
 			->instance($regBehavior::class, $regBehavior)
 			->instance($colConflict::class, $colConflict);
 
@@ -302,13 +302,13 @@ final class BehaviorResolverTest extends TestCase
 		$definitions->collection('articles')->primaryKey('id')->field('id', 'int')->end();
 		$definitions->collection('conflicting')->use($colConflict::class)->primaryKey('id')->field('id', 'int')->end();
 
-		$registry = $definitions->build($services);
+		$registry = $definitions->build();
 		$articles = $registry->getCollection('articles');
 		$conflicting = $registry->getCollection('conflicting');
 		self::assertNotNull($articles);
 		self::assertNotNull($conflicting);
 
-		$resolver = new BehaviorResolver($services);
+		$resolver = new BehaviorResolver($container);
 
 		self::assertNull($resolver->operationFor($articles, Action::List));
 		self::assertSame(Action::List, $resolver->operationFor($articles, ResolverTestPermission::ViewDrafts));
@@ -349,11 +349,16 @@ final class BehaviorResolverTest extends TestCase
 		} catch (UnbuiltDefinitionException) {
 		}
 
-		// Custom resolver returning a wrong type is rejected by BehaviorResolver.
-		$badServices = new class () implements ServiceResolverInterface {
-			public function resolve(string $id): object
+		// Custom container returning a wrong type is rejected by BehaviorResolver.
+		$badServices = new class () implements ContainerInterface {
+			public function has(string $id): bool
 			{
-				return new stdClass();
+				return true;
+			}
+
+			public function get(string $id): mixed
+			{
+				return 42;
 			}
 		};
 		$defs = new Definitions();
@@ -370,7 +375,7 @@ final class BehaviorResolverTest extends TestCase
 	public function testFailedOperationKeepsItsOwnHandlerForRollback(): void
 	{
 		$created = 0;
-		$services = (new SimpleServiceResolver())->factory(
+		$container = (new SimpleContainer())->factory(
 			ResolverTransientBehavior::class,
 			static function () use (&$created): ResolverTransientBehavior {
 				$created++;
@@ -384,11 +389,11 @@ final class BehaviorResolverTest extends TestCase
 			->use(ResolverTransientBehavior::class)
 			->primaryKey('id')
 			->field('id', 'int')->end();
-		$items = $definitions->build($services)->getCollection('items');
+		$items = $definitions->build()->getCollection('items');
 		self::assertNotNull($items);
 
 		$created = 0;
-		$resolver = new BehaviorResolver($services);
+		$resolver = new BehaviorResolver($container);
 		$failedOp = new OperationContext($items, Action::Update);
 		$firstHandler = null;
 

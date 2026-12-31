@@ -10,7 +10,6 @@ use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\Policy\Exception\AccessDeniedException;
-use ON\Data\Support\ServiceResolverInterface;
 
 /**
  * Maintains server-owned `created_by` and `updated_by` actor fields on inserts and updates.
@@ -23,7 +22,7 @@ final class Blameable extends Behavior implements WriteBehaviorInterface
 	{
 	}
 
-	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
+	public static function define(Collection $collection, array $options): void
 	{
 		$type = $options['type'] ?? 'int';
 		if (! is_string($type) || trim($type) === '') {

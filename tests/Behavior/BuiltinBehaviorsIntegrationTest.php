@@ -46,8 +46,7 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
 use function ON\Data\Query\x;
-use ON\Data\Support\ServiceResolverInterface;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
 use PDO;
 use PHPUnit\Framework\TestCase;
@@ -65,7 +64,7 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 	private PDO $pdo;
 	private DataRuntime $runtime;
 	private Registry $registry;
-	private SimpleServiceResolver $services;
+	private SimpleContainer $container;
 	private BuiltinFrozenClock $clock;
 	private BuiltinPreviewBehavior $preview;
 	private BuiltinTestUser $admin;
@@ -90,10 +89,10 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 		$this->pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 		$this->createSchema($this->pdo);
 
-		$this->services = BuiltinBehaviors::resolver(
+		$this->container = BuiltinBehaviors::container(
 			tenants: new BuiltinTenantResolver(),
 			clock: $this->clock,
-			services: [
+			bindings: [
 				BuiltinPreviewBehavior::class => $this->preview,
 			],
 		);
@@ -101,10 +100,10 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 		if ($cachedRegistryPayload !== null) {
 			$this->registry = Registry::fromArray($cachedRegistryPayload);
 		} else {
-			$this->registry = $this->buildDefinitions()->build($this->services);
+			$this->registry = $this->buildDefinitions()->build();
 		}
 
-		$this->runtime = DataRuntime::fromDatabase(Database::fromPdo($this->pdo), services: $this->services);
+		$this->runtime = DataRuntime::fromDatabase(Database::fromPdo($this->pdo), container: $this->container);
 	}
 
 	private function buildDefinitions(): Definitions
@@ -202,11 +201,11 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 		$cached = null;
 
 		foreach ([1, 0] as $expectedDefineCalls) {
-			$this->preview = new BuiltinPreviewBehavior();
+			BuiltinPreviewBehavior::$calls = 0;
 			$this->boot($cached);
 			$cached ??= $this->registry->toArray();
 
-			self::assertSame($expectedDefineCalls, $this->preview->calls);
+			self::assertSame($expectedDefineCalls, BuiltinPreviewBehavior::$calls);
 			self::assertTrue($this->registry->getCollection('audit_logs')?->isHidden());
 
 			$admin = $this->runtime->forUser($this->admin);
@@ -235,21 +234,8 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 
 	public function testDefinitionsCanCompileWithoutOpeningADatabase(): void
 	{
-		$factoryCalled = false;
-		$services = BuiltinBehaviors::resolver(
-			runtime: static function () use (&$factoryCalled): DataRuntime {
-				$factoryCalled = true;
+		$registry = $this->buildDefinitions()->build();
 
-				throw new RuntimeException('Database must not be opened during offline build.');
-			},
-			services: [
-				BuiltinPreviewBehavior::class => new BuiltinPreviewBehavior(),
-			],
-		);
-
-		$registry = $this->buildDefinitions()->build($services);
-
-		self::assertFalse($factoryCalled);
 		self::assertTrue($registry->hasCollection('audit_logs'));
 		self::assertTrue($registry->getCollection('audit_logs')?->isHidden());
 		self::assertTrue($registry->getCollection('posts')?->hasField('slug'));
@@ -341,7 +327,7 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 			$this->pdo->exec("CREATE TABLE {$name} (id INTEGER PRIMARY KEY, deleted_at TEXT)");
 			$this->pdo->exec("INSERT INTO {$name} (id) VALUES (1)");
 		}
-		$registry = $definitions->build($this->services);
+		$registry = $definitions->build();
 		$writer = $this->runtime->session($registry);
 		foreach ($registry->getCollections() as $collection) {
 			$writer->delete($writer->identify($collection, 1));
@@ -440,7 +426,7 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 	{
 		$definitions = $this->buildDefinitions();
 		$definitions->collection('posts')->policy(BuiltinCrudOnlyPolicy::class);
-		$registry = $definitions->build($this->services);
+		$registry = $definitions->build();
 		$posts = $registry->getCollection('posts');
 		self::assertNotNull($posts);
 		$admin = $this->runtime->forUser($this->admin);
@@ -684,7 +670,7 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 			->use(Timestamps::class)
 			->use(SoftDeletes::class)
 			->use(TenantScoped::class);
-		$posts = $definitions->build($this->services)->getCollection('posts');
+		$posts = $definitions->build()->getCollection('posts');
 		$request = $this->runtime->forUser($this->admin);
 		$session = $request->session();
 		$session->create(['title' => 'Same'], $posts);
@@ -743,7 +729,7 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 
 		// Scope planner keeps behavior scopes and omits policy.* when includePolicies is false.
 		$viewer = new BuiltinTestUser(9, 1, permission: SoftDeletePermission::ViewTrashed);
-		$planner = new QueryScopePlanner(new BehaviorResolver($this->services), new PolicyResolver($this->services));
+		$planner = new QueryScopePlanner(new BehaviorResolver($this->container), new PolicyResolver($this->container));
 		$withPolicies = $planner->plan(ScopeSet::empty(), [$posts], $viewer);
 		$withoutPolicies = $planner->plan(ScopeSet::empty(), [$posts], $viewer, includePolicies: false);
 		self::assertSame(['scope.tenant', 'scope.live', 'policy.unprotected'], array_column($withPolicies->getScopes()->forCollection($posts), 'name'));
@@ -827,7 +813,7 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 		$badOption->collection('items')->use(Auditable::class, ['failSilently' => 'yes'])->primaryKey('id')->field('id', 'int')->end();
 
 		try {
-			$badOption->build(BuiltinBehaviors::resolver());
+			$badOption->build();
 			self::fail('Expected non-boolean failSilently to fail.');
 		} catch (InvalidArgumentException $error) {
 			self::assertStringContainsString('failSilently', $error->getMessage());
@@ -837,7 +823,7 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 		$selfAudit->collection(Auditable::LOG_COLLECTION)->use(Auditable::class)->primaryKey('id')->field('id', 'int')->end();
 
 		try {
-			$selfAudit->build(BuiltinBehaviors::resolver());
+			$selfAudit->build();
 			self::fail('Expected self-auditing audit_logs to fail.');
 		} catch (InvalidArgumentException $error) {
 			self::assertStringContainsString('audit itself', $error->getMessage());
@@ -850,7 +836,7 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 		$pdo->exec('CREATE TABLE audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, collection TEXT NOT NULL, record_id TEXT NULL, action TEXT NOT NULL, actor_id TEXT NULL, created_at TEXT NOT NULL)');
 
 		$runtime = DataRuntime::fromDatabase(Database::fromPdo($pdo));
-		$services = BuiltinBehaviors::resolver(clock: $this->clock);
+		$container = BuiltinBehaviors::container(clock: $this->clock);
 		$defs = new Definitions();
 		$defs->collection('memberships')
 			->policy(AllowAllPolicy::class)
@@ -860,8 +846,8 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 			->field('user_id', 'int')->end()
 			->field('role', 'string')->end();
 
-		$registry = $defs->build($services);
-		$request = $runtime->withServices($services)->forUser($this->admin);
+		$registry = $defs->build();
+		$request = $runtime->withContainer($container)->forUser($this->admin);
 		$session = $request->session($registry);
 		$session->create(['org_id' => 10, 'user_id' => 20, 'role' => 'admin'], $registry->getCollection('memberships'));
 		$session->flush();
@@ -879,7 +865,7 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 			->field('seq', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end();
 		$pdo->exec('CREATE TABLE composite_auto (tenant_id INTEGER NOT NULL, seq INTEGER, name TEXT NOT NULL)');
-		$regAuto = $defsAuto->build($services);
+		$regAuto = $defsAuto->build();
 
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage('composite keys');
@@ -897,9 +883,9 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 		$pdo->exec('CREATE TABLE audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, collection TEXT NOT NULL, record_id TEXT NULL, action TEXT NOT NULL, actor_id TEXT NULL, created_at TEXT NOT NULL)');
 
 		$runtime = (new SqlRuntimeFactory())->create($pdo);
-		$services = BuiltinBehaviors::resolver(
+		$container = BuiltinBehaviors::container(
 			clock: $this->clock,
-			services: [BuiltinCommandSpyRegistryBehavior::class => $spy],
+			bindings: [BuiltinCommandSpyRegistryBehavior::class => $spy],
 		);
 
 		$defs = new Definitions();
@@ -911,8 +897,8 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->end();
 
-		$registry = $defs->build($services);
-		$request = $runtime->withServices($services)->forUser($this->admin);
+		$registry = $defs->build();
+		$request = $runtime->withContainer($container)->forUser($this->admin);
 		$session = $request->session($registry);
 		$session->create(['title' => 'First'], $registry->getCollection('items'));
 		self::assertTrue($session->flush());
@@ -1061,14 +1047,13 @@ enum BuiltinPreviewAction
 
 final class BuiltinPreviewBehavior extends Behavior
 {
-	public int $calls = 0;
+	public static int $calls = 0;
 
 	public ?OperationContext $context = null;
 
-	public static function define(Collection $collection, array $options, ServiceResolverInterface $services): void
+	public static function define(Collection $collection, array $options): void
 	{
-		$handler = $services->resolve(self::class);
-		$handler->calls++;
+		self::$calls++;
 	}
 
 	public function operationFor(UnitEnum $permission, array $options): ?Action

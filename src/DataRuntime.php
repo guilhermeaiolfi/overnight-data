@@ -19,9 +19,8 @@ use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Support\ServiceResolverInterface;
-use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
+use Psr\Container\ContainerInterface;
 use UnitEnum;
 
 final class DataRuntime
@@ -34,10 +33,10 @@ final class DataRuntime
 		private readonly Database $database,
 		private readonly ConversionGateway $gateway,
 		ScopeSet|ScopeContext|null $scopes = null,
-		?ServiceResolverInterface $services = null,
+		?ContainerInterface $container = null,
 		BehaviorSet|BehaviorBundleInterface|null $behaviors = null,
 	) {
-		$this->execution = new Execution($services ?? new SimpleServiceResolver(), behaviors: $behaviors);
+		$this->execution = new Execution($container, behaviors: $behaviors);
 		$this->scopeContext = $scopes instanceof ScopeContext
 			? $scopes
 			: ScopeContext::fromSet($scopes);
@@ -47,12 +46,12 @@ final class DataRuntime
 		Database $database,
 		?ConversionGateway $gateway = null,
 		ScopeSet|ScopeContext|null $scopes = null,
-		?ServiceResolverInterface $services = null,
+		?ContainerInterface $container = null,
 		BehaviorSet|BehaviorBundleInterface|null $behaviors = null,
 	): self {
 		$gateway ??= ConversionGateway::createDefault();
 
-		return new self(new SelectExecutor($database, $gateway), $database, $gateway, $scopes, $services, $behaviors);
+		return new self(new SelectExecutor($database, $gateway), $database, $gateway, $scopes, $container, $behaviors);
 	}
 
 	public function query(CollectionInterface|DerivedSelectQuery|RepresentationSchema $source, ?UnitEnum $permission = null): SelectQuery
@@ -101,14 +100,14 @@ final class DataRuntime
 			throw new LogicException('Authorized runtimes can only add behaviors.');
 		}
 
-		return $this->configured(new Execution($e->services, $e->user, $e->authorize, $e->disabled, $set));
+		return $this->configured(new Execution($e->container, $e->user, $e->authorize, $e->disabled, $set));
 	}
 
-	public function withServices(ServiceResolverInterface $services): self
+	public function withContainer(ContainerInterface $container): self
 	{
 		$e = $this->execution;
 
-		return $this->configured(new Execution($services, $e->user, $e->authorize, $e->disabled, $this->getBehaviors()));
+		return $this->configured(new Execution($container, $e->user, $e->authorize, $e->disabled, $this->getBehaviors()));
 	}
 
 	/** Null represents an anonymous caller, with policy checks enabled. */
@@ -116,7 +115,7 @@ final class DataRuntime
 	{
 		$e = $this->execution;
 
-		return $this->configured(new Execution($e->services, $user, true, [], $this->getBehaviors()));
+		return $this->configured(new Execution($e->container, $user, true, [], $this->getBehaviors()));
 	}
 
 	public function withoutAuthorization(): self
@@ -126,7 +125,7 @@ final class DataRuntime
 		}
 		$e = $this->execution;
 
-		return $this->configured(new Execution($e->services, $e->user, false, $e->disabled, $this->getBehaviors()));
+		return $this->configured(new Execution($e->container, $e->user, false, $e->disabled, $this->getBehaviors()));
 	}
 
 	/** @param class-string ...$classes Omit the list to disable all runtime behaviors for maintenance. */
@@ -138,7 +137,7 @@ final class DataRuntime
 		}
 		$disabled = $classes === [] || $e->disabled === null ? null : [...$e->disabled, ...$classes];
 
-		return $this->configured(new Execution($e->services, $e->user, false, $disabled, $this->getBehaviors()));
+		return $this->configured(new Execution($e->container, $e->user, false, $disabled, $this->getBehaviors()));
 	}
 
 	private function configured(Execution $execution): self
@@ -167,7 +166,6 @@ final class DataRuntime
 		return new Session(
 			$this->database(),
 			registry: $registry,
-			services: $execution->services,
 			queryExecutor: $this->queryExecutor,
 			scopeContext: $this->scopeContext,
 			execution: $execution,
