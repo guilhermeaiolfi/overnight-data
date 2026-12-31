@@ -24,9 +24,10 @@ $database->sql('CREATE TABLE items (id INTEGER PRIMARY KEY, code TEXT, owner INT
 $database->sql("WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<10000)
 	INSERT INTO items SELECT i, 'item-' || i, i % 100 FROM ids");
 
-foreach (['load', 'load with DTO', 'adopt'] as $operation) {
+foreach (['load', 'load with DTO', 'adopt', 'fetchOne writable'] as $operation) {
 	$session = new Session($database, $registry);
 	$schema = $session->defaultSchemaFor($items);
+	$fetchQuery = $session->query($items)->to(stdClass::class)->writable($session);
 	$objects = [];
 	$start = hrtime(true);
 	for ($id = 1; $id <= 10000; ++$id) {
@@ -35,6 +36,7 @@ foreach (['load', 'load with DTO', 'adopt'] as $operation) {
 			'load' => $session->load($items, $row),
 			'load with DTO' => $session->load($items, $row, $objects[] = (object) $row, $schema),
 			'adopt' => $session->adopt($objects[] = (object) $row, $schema),
+			'fetchOne writable' => $objects[] = $fetchQuery->fetchOne($id),
 		};
 		if ($id === 5000 || $id === 10000) {
 			printf("%s (%d rows) %.2f ms\n", $operation, $id, (hrtime(true) - $start) / 1e6);

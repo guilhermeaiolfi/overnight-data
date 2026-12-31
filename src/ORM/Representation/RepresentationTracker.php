@@ -22,7 +22,6 @@ use WeakMap;
 /**
  * Tracks writable projections for one session by DTO identity without keeping DTOs alive.
  *
- * Each managed read collects its own changes until the session publishes them.
  * Sync and reconciliation use the same participation rules over the tracked DTOs.
  */
 final class RepresentationTracker
@@ -36,21 +35,10 @@ final class RepresentationTracker
 	/** @var WeakMap<object, true> */
 	private WeakMap $ignored;
 
-	public function __construct(private readonly ?self $parent = null)
+	public function __construct()
 	{
 		$this->representations = new WeakMap();
 		$this->ignored = new WeakMap();
-	}
-
-	/** @internal Publish a successful read without invoking mapping or user code. */
-	public function merge(self $pending): void
-	{
-		foreach ($pending->representations as $dto => $view) {
-			$this->attach($dto, $view);
-		}
-		foreach ($pending->ignored as $dto => $_) {
-			$this->ignored[$dto] = true;
-		}
 	}
 
 	/** @internal Resolve a candidate in the same scope at attachment and sync. */
@@ -151,7 +139,7 @@ final class RepresentationTracker
 
 	public function isIgnored(object $dto): bool
 	{
-		return isset($this->ignored[$dto]) || ($this->parent?->isIgnored($dto) ?? false);
+		return isset($this->ignored[$dto]);
 	}
 
 	/** @return array<array-key, array{Record, Record}> Occurrence and destination by occurrence identity. */
@@ -176,7 +164,7 @@ final class RepresentationTracker
 
 	public function getRepresentation(object $dto): ?RecordRepresentation
 	{
-		return $this->representations[$dto] ?? $this->parent?->getRepresentation($dto);
+		return $this->representations[$dto] ?? null;
 	}
 
 	/**

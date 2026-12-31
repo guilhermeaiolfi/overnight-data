@@ -18,7 +18,6 @@ use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
-use RuntimeException;
 use stdClass;
 use WeakReference;
 
@@ -93,7 +92,7 @@ final class ProjectionAttachmentTest extends TestCase
 		self::assertSame($record->getIdentity(), $session->recordStore->find($items->getKey($id))->getIdentity());
 	}
 
-	public function testManualLoadPreservesPreExistingEditsAndRollsBackInsideAtomicScope(): void
+	public function testManualLoadPreservesPreExistingEditsAndRejectsCollidingDtoCleanly(): void
 	{
 		[$db, $items, $session] = $this->fixture();
 		$query = $session->query($items);
@@ -110,22 +109,18 @@ final class ProjectionAttachmentTest extends TestCase
 		self::assertSame(['title' => 'Alpha', 'code' => 'EditedBeforeLoad'], $db->fetchOne('SELECT title, code FROM items WHERE id = 1'));
 		self::assertSame('EditedBeforeLoad', $session->representations->getRepresentation($dto)->get('details.code'));
 
-		// Manual load inside an aborted atomic block detaches the DTO and restores representations.
-		$aborted = $this->groupedDto(1, 'Alpha', 'EditedBeforeLoad');
+		// A failed manual load leaves existing records and attachments untouched.
+		$aborted = $this->groupedDto(2, 'Beta', 'EditedBeforeLoad');
 
 		try {
-			$session->read(static function () use ($session, $items, $aborted, $schema): void {
-				$session->load($items, ['id' => 1, 'title' => 'Alpha', 'code' => 'EditedBeforeLoad'], $aborted, $schema);
-
-				throw new RuntimeException('abort manual load');
-			});
-			self::fail('Expected atomic block to abort.');
-		} catch (RuntimeException $error) {
-			self::assertSame('abort manual load', $error->getMessage());
+			$session->load($items, ['id' => 2, 'title' => 'Beta', 'code' => 'EditedBeforeLoad', 'unknown' => 1], $aborted, $schema);
+			self::fail('Expected unknown field in manual load to fail.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString("Unknown field 'items.unknown'", $error->getMessage());
 		}
 
 		self::assertNull($session->representations->getRepresentation($aborted));
-		self::assertNull($session->representations->getRepresentation($aborted));
+		self::assertNull($session->recordStore->find($items->getKey(2)));
 		self::assertSame('EditedBeforeLoad', $session->representations->getRepresentation($dto)->get('details.code'));
 	}
 

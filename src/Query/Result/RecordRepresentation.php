@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace ON\Data\Query\Result;
 
 use function array_key_exists;
+use function array_map;
 use function array_replace;
+use Closure;
 use function count;
 use InvalidArgumentException;
 use ON\Data\Record\Record;
@@ -196,6 +198,21 @@ final readonly class RecordRepresentation
 	public function getValues(): array
 	{
 		return $this->values;
+	}
+
+	/**
+	 * @internal Rebind all source and relation records to their canonical store versions without changing baselines.
+	 * @param Closure(Record): Record $resolve
+	 */
+	public function rebindRecords(Closure $resolve): self
+	{
+		return $this->withBindings(
+			relations: $this->relations === [] ? null : array_map(
+				static fn (RelationBinding $binding): RelationBinding => $binding->rebind($resolve),
+				$this->relations,
+			),
+			sources: array_map($resolve, $this->sources),
+		);
 	}
 
 	/**
