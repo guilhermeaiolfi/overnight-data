@@ -10,6 +10,7 @@ use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectSelection;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RelationSelection;
 use ON\Data\Schema\RepresentationSchema;
@@ -23,6 +24,110 @@ use stdClass;
 #[RequiresPhpExtension('pdo_sqlite')]
 final class NestedArrayWriteTest extends TestCase
 {
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testGroupedWritesUseTheSameIdentityAndFieldsForArraysAndDtos(bool $dto): void
+	{
+		[$db, $registry] = $this->fixture();
+		$session = new Session($db, $registry);
+		$schema = new RepresentationSchema($registry->getCollection('users'), [
+			new ObjectSelection('card', number: 'userId', name: 'displayName'),
+		]);
+		$edit = ['card' => ['number' => 1, 'name' => 'Grace']];
+		$insert = ['card' => ['number' => 2, 'name' => 'Ada']];
+		$session->update($dto ? (object) $edit : $edit, $schema);
+		$session->create($dto ? (object) $insert : $insert, $schema);
+
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame([['id' => 1, 'nickname' => null]], $db->fetchAll('SELECT id, nickname FROM users'));
+		self::assertTrue($session->flush());
+		self::assertTrue($session->flush());
+		self::assertSame([
+			['id' => 1, 'nickname' => 'Grace'],
+			['id' => 2, 'nickname' => 'Ada'],
+		], $db->fetchAll('SELECT id, nickname FROM users ORDER BY id'));
+	}
+
+	public function testCreateUsesEachRelatedSchemaAndStopsAtJsonLeaves(): void
+	{
+		[$db, $registry] = $this->fixture();
+		$session = new Session($db, $registry);
+		$schema = new RepresentationSchema($registry->getCollection('users'), [
+			new ObjectSelection('card', 'preferences'),
+			'details' => new RelationSelection('profile', [
+				new ObjectSelection('card', new ObjectSelection('about', text: 'bio')),
+			]),
+		]);
+		$session->create([
+			'userId' => 2,
+			'card' => ['preferences' => ['a.b' => ['theme' => 'dark']]],
+			'details' => ['card' => ['about' => ['text' => 'New']]],
+		], $schema);
+
+		self::assertTrue($session->flush());
+		self::assertSame(['settings' => '{"a.b":{"theme":"dark"}}', 'bio' => 'New'], $db->fetchOne(
+			'SELECT settings, bio FROM users JOIN profiles ON users.id = profiles.user_id WHERE users.id = 2',
+		));
+	}
+
+	public function testGroupedAndDirectAliasesMustAgreeBeforeConversion(): void
+	{
+		[$db, $registry] = $this->fixture();
+		$session = new Session($db, $registry);
+		$schema = new RepresentationSchema($registry->getCollection('users'), [
+			'userId', 'label' => 'displayName', new ObjectSelection('card', name: 'displayName'),
+		]);
+
+		try {
+			$session->update(['userId' => 1, 'label' => '1', 'card' => ['name' => 1]], $schema);
+			self::fail('Expected disagreeing aliases to fail before conversion.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString("disagree on field 'displayName'", $error->getMessage());
+		}
+		self::assertTrue($session->flush());
+		self::assertSame(['nickname' => null], $db->fetchOne('SELECT nickname FROM users'));
+	}
+
+	public function testEmptyGroupOmitsFieldsAndExplicitNullClearsOneField(): void
+	{
+		[$db, $registry] = $this->fixture();
+		$db->sql("UPDATE users SET nickname = 'Ada' WHERE id = 1");
+		$session = new Session($db, $registry);
+		$schema = new RepresentationSchema($registry->getCollection('users'), [
+			'userId', new ObjectSelection('card', name: 'displayName'),
+		]);
+		$session->update(['userId' => 1, 'card' => []], $schema);
+		self::assertTrue($session->flush());
+		self::assertSame(['nickname' => 'Ada'], $db->fetchOne('SELECT nickname FROM users'));
+
+		$session->update(['userId' => 1, 'card' => ['name' => null]], $schema);
+		self::assertTrue($session->flush());
+		self::assertSame(['nickname' => null], $db->fetchOne('SELECT nickname FROM users'));
+	}
+
+	#[TestWith([['card.name' => 'Grace'], 'card.name'])]
+	#[TestWith([['card' => ['typo' => 'Grace']], 'card.typo'])]
+	#[TestWith([['card' => null], 'card'])]
+	#[TestWith([['card' => 'Grace'], 'card'])]
+	#[TestWith([['card' => ['Grace']], 'card'])]
+	public function testRejectsMalformedGroupsBeforeQueueingAnUpdate(array $patch, string $path): void
+	{
+		[$db, $registry] = $this->fixture();
+		$session = new Session($db, $registry);
+		$schema = new RepresentationSchema($registry->getCollection('users'), [
+			'userId', new ObjectSelection('card', name: 'displayName'),
+		]);
+
+		try {
+			$session->update(['userId' => 1] + $patch, $schema);
+			self::fail('Expected invalid group input to be rejected.');
+		} catch (InvalidArgumentException $error) {
+			self::assertStringContainsString($path, $error->getMessage());
+		}
+		self::assertTrue($session->flush());
+		self::assertSame(['nickname' => null], $db->fetchOne('SELECT nickname FROM users'));
+	}
+
 	#[TestWith([['bio' => 'New']])]
 	#[TestWith([['id' => 1, 'bio' => 'New']])]
 	#[TestWith([null])]

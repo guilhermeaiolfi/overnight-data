@@ -106,6 +106,15 @@ $session->flush();
 
 The record stores only `firstName`. A field alias preserves the field's write permissions. Aliased expressions such as `x()->concat(...)->as('fullName')` remain read-only.
 
+For a grouped projection, use the same nested shape in an array write as in the query result. A group edits fields on the same record. You can omit children to leave them unchanged or pass `null` for a nullable field. The session rejects a flattened key such as `'card.name'` and unknown children inside the group.
+
+~~~php
+$users = $session->query($collection);
+$users->select('id', $users->firstName->as('card.name'));
+$session->update(['id' => 7, 'card' => ['name' => 'Grace']], $users->getRepresentationSchema());
+$session->flush();
+~~~
+
 ### Choosing a write operation
 
 | Task | How to do it |

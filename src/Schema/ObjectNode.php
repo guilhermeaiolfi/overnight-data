@@ -10,6 +10,8 @@ use function array_slice;
 use function count;
 use function explode;
 use function implode;
+use InvalidArgumentException;
+use function is_array;
 use function is_string;
 use ON\Data\Schema\Exception\InvalidSchemaException;
 use function sprintf;
@@ -102,6 +104,20 @@ final readonly class ObjectNode implements ValueNodeInterface
 		}
 
 		return new self($this->path, $children);
+	}
+
+	/** Validate a partial array against direct children, leaving leaf values to their field or computation. */
+	public function assertShape(mixed $value): void
+	{
+		if (! is_array($value)) {
+			throw new InvalidArgumentException("Presentation group '{$this->path}' requires an array keyed by name.");
+		}
+		foreach ($value as $name => $item) {
+			$child = $this->children[$name] ?? throw new InvalidArgumentException("Unknown presentation path '{$this->path}.{$name}'.");
+			if ($child instanceof self) {
+				$child->assertShape($item);
+			}
+		}
 	}
 
 	public function find(string $path): ?ValueNodeInterface
