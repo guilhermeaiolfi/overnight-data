@@ -159,9 +159,15 @@ $session->forCollection('users')->on(RelationHook::Planned, static function (
 
 The hook runs once for each local mutation associated with a command. Use `$scope->observe(new RelationUnlink($profile, 'account', $user))` or the corresponding `RelationLink` to notify other planning hooks. The session groups observations by owner, skips duplicate and explicitly submitted links, and sends frozen `Origin::Inferred` change sets to `PlanHook::Plan`. Observations do not issue writes, authorize commands or start another round of relation planning. Check the outcome to find out whether a write applied.
 
+### Hook execution and continuations
+
+`HookDispatcher` calls each handler with `($subject, $scope)`. Return a closure to continue at the same hook point with the same arguments. Returning `null` or finishing without a return value completes the handler. The scope expires after dispatch, including when a handler throws.
+
+A completed handler, a changed metadata value or a change detected during command enrichment lets pending handlers run another round. Use `$scope->reportProgress()` when a dependency has advanced outside that state. Reporting progress unconditionally can keep a continuation running indefinitely. If a round makes no progress, the dispatcher offers one final round with `$scope->isStalled()` set to `true`. During enrichment, use `$scope->retry($handler, $reason)` to raise the supplied exception if the dependency remains unresolved.
+
 ### Sharing metadata between hooks
 
-Every flush hook receives `($subject, $scope)`. Each hook point gets its own `HookScope`. The scopes share one `Metadata` object for the duration of the flush, including scheduled rounds and hooks on other collections. A retry starts with a new object.
+Each hook point gets its own `HookScope`. The scopes share one `Metadata` object for the duration of the flush, including scheduled rounds and hooks on other collections. A retry starts with a new object.
 
 `HookScope` needs only metadata. Before flush, after synchronization and after commit, handlers can exchange messages without access to the persistence attempt. Hooks that work with records or commands receive a `FlushScope` subclass such as `Planning` or `AfterExecution`. Status handlers receive `FlushStatus` with the error, stage and outcomes.
 
@@ -200,7 +206,7 @@ $session->on(ExecutionHook::After, static function (Outcome $outcome, AfterExecu
 });
 ```
 
-Keys are literal strings. Use a package-specific prefix. A stored `null` is distinct from a missing key. Subject-specific metadata follows object identity. A replacement command inherits the previous command's entries, with its own entries taking precedence. Scopes expire when the hook and its continuations finish. Shared values can be changed by other hooks, so keep authorization checks and trusted state private. The `After` hook still runs inside the transaction. Use a transactional audit sink or defer external work until commit.
+Keys are literal strings. Use a package-specific prefix. A stored `null` is distinct from a missing key. Subject-specific metadata follows object identity. A replacement command inherits the previous command's entries, with its own entries taking precedence. Shared values can be changed by other hooks, so keep authorization checks and trusted state private. The `After` hook still runs inside the transaction. Use a transactional audit sink or defer external work until commit.
 
 ## Existing links and generated fields
 

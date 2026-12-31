@@ -4,19 +4,14 @@ declare(strict_types=1);
 
 namespace ON\Data\ORM\Hook;
 
+use ArrayObject;
 use InvalidArgumentException;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Key;
 use ON\Data\ORM\Planning\Attempt;
-use ON\Data\ORM\Planning\Command;
-use ON\Data\ORM\Relation\KnownInverses;
-use ON\Data\ORM\Write\ChangeSet;
-use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationMutationInterface;
-use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\ORM\Write\RelationUnlink;
-use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordStore;
@@ -24,11 +19,18 @@ use ON\Data\Record\RecordStore;
 /** Report related links without submitting another write. Valid for one planned mutation and command. */
 final class RelationObservation extends FlushScope
 {
-	private RelationInterface $relation;
-	private ?Record $record;
-
-	/** @var list<RelationLink|RelationUnlink> */
-	private array $links = [];
+	/**
+	 * @internal
+	 * @param ArrayObject<int, RelationLink|RelationUnlink> $links
+	 */
+	public function __construct(
+		Attempt $attempt,
+		private readonly RelationInterface $relation,
+		private readonly ?Record $record,
+		private readonly ArrayObject $links,
+	) {
+		parent::__construct($attempt);
+	}
 
 	public function getRelation(): RelationInterface
 	{
@@ -87,78 +89,5 @@ final class RelationObservation extends FlushScope
 			throw new InvalidArgumentException("Observation target does not belong to relation '{$link->relation}'.");
 		}
 		$this->links[] = $link;
-	}
-
-	/**
-	 * @internal Group observations by owner while retaining every contributing command.
-	 * @param list<ChangeSet> $changes
-	 * @param list<Command> $commands
-	 * @return list<ChangeSet>
-	 */
-	public static function collect(array $changes, array $commands, Attempt $attempt, HookRegistry $hooks): array
-	{
-		$observations = [];
-		$links = [];
-		foreach (self::reports($commands, $attempt, $hooks) as [$command, $link]) {
-			$explicit ??= self::submitted($changes);
-			$id = $link->owner->getIdentity();
-			$key = KeyTuple::encode([$link->relation, $link instanceof RelationLink, $link->target->getIdentity()]);
-			$occurrence = $link instanceof RelationUnlink ? $link->occurrence?->getIdentity() : null;
-			$submitted = $explicit[$id][$key] ?? [];
-			if ($submitted && ($occurrence === null || isset($submitted['']) || isset($submitted[$occurrence]))) {
-				continue;
-			}
-			foreach ($explicit[$id]['replacements'][$link->relation] ?? [] as $replacement) {
-				if ($link->target->isIn($replacement->targets) === ($link instanceof RelationLink)) {
-					continue 2;
-				}
-			}
-			$change = $observations[$id] ??= ChangeSet::relational($link->owner, Origin::Inferred);
-			$item = $links[$id][$key][$occurrence ?? ''] ??= $link instanceof RelationLink
-				? $change->link($link->relation, $link->target)
-				: $change->unlink($link->relation, $link->target, occurrence: $link->occurrence);
-			$command->observes($change, $item);
-		}
-
-		return array_values($observations);
-	}
-
-	private static function submitted(array $changes): array
-	{
-		$explicit = [];
-		foreach ($changes as $change) {
-			foreach ($change->getRelations() as $delta) {
-				$id = $delta->getOwner()->getIdentity();
-				if ($delta instanceof RelationReplace) {
-					$explicit[$id]['replacements'][$delta->relation][] = $delta;
-				} else {
-					$key = KeyTuple::encode([$delta->relation, $delta instanceof RelationLink, $delta->target->getIdentity()]);
-					$occurrence = $delta instanceof RelationUnlink ? $delta->occurrence?->getIdentity() : null;
-					$explicit[$id][$key][$occurrence ?? ''] = true;
-				}
-			}
-		}
-
-		return $explicit;
-	}
-
-	/** @return iterable<array{Command, RelationLink|RelationUnlink}> */
-	private static function reports(array $commands, Attempt $attempt, HookRegistry $hooks): iterable
-	{
-		$handlers = [];
-		foreach ($commands as $command) {
-			foreach ($attempt->plan->getPlannedMutations($command) as $mutation) {
-				$collection = $mutation->getOwner()->collection;
-				$name = $collection->getName();
-				$list = $handlers[$name] ??= [KnownInverses::observe(...), ...$hooks->handlersFor(RelationHook::Planned, $name)];
-				$scope = new self($attempt);
-				$scope->relation = $collection->getRelation($mutation->getRelation());
-				$scope->record = $command->getRecord();
-				$scope->dispatch($list, $mutation);
-				foreach ($scope->links as $link) {
-					yield [$command, $link];
-				}
-			}
-		}
 	}
 }

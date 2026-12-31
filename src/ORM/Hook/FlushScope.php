@@ -19,7 +19,7 @@ abstract class FlushScope extends HookScope
 	private ?Attempt $attempt;
 
 	/** @internal */
-	final public function __construct(Attempt $attempt)
+	public function __construct(Attempt $attempt)
 	{
 		parent::__construct($attempt->metadata);
 		$this->attempt = $attempt;

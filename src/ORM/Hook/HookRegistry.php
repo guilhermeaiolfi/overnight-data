@@ -6,7 +6,11 @@ namespace ON\Data\ORM\Hook;
 
 use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
+use ON\Data\Hook\DispatchMode;
+use ON\Data\Hook\HookDispatcher;
 use ON\Data\ORM\Behavior\BehaviorInterface;
+use ON\Data\ORM\Planning\Attempt;
+use Throwable;
 
 /**
  * Central registry of session and collection hooks.
@@ -136,6 +140,27 @@ final class HookRegistry implements HooksInterface
 		}
 
 		return [...$list, ...$this->sessionHandlersAt($key)];
+	}
+
+	/**
+	 * @internal Deliver a flush status to all participating handlers.
+	 * @return list<Throwable>
+	 */
+	public function notify(
+		OutcomeHook|FailureHook|FinishHook $point,
+		Throwable|bool $subject,
+		Attempt $attempt,
+		?string $stage = null,
+		?Throwable $error = null,
+	): array {
+		$handlers = $this->handlersForAttempt($point, $attempt->participatingCollections());
+		if ($handlers === []) {
+			return [];
+		}
+		$error = $subject instanceof Throwable ? $subject : $error;
+		$scope = new FlushStatus($attempt->metadata, $attempt->getOutcomes(), $error, $error === null ? null : $stage);
+
+		return HookDispatcher::dispatch($handlers, $subject, $scope, mode: DispatchMode::Independent);
 	}
 
 	/** @return list<Closure> */
