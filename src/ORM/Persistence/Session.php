@@ -23,6 +23,7 @@ use ON\Data\Definition\Relation\FixedTargetRelationInterface;
 use ON\Data\Definition\Relation\RelationCardinality;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\Definition\Relation\RelationTarget;
+use ON\Data\Hook\HookDispatcher;
 use ON\Data\Hook\HookScope;
 use ON\Data\Key;
 use ON\Data\Mapper\ConversionGateway;
@@ -34,7 +35,6 @@ use ON\Data\ORM\Hook\CollectionHooks;
 use ON\Data\ORM\Hook\FailureHook;
 use ON\Data\ORM\Hook\FinishHook;
 use ON\Data\ORM\Hook\FlushHook;
-use ON\Data\ORM\Hook\FlushStatus;
 use ON\Data\ORM\Hook\HookPointInterface;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\HooksInterface;
@@ -862,7 +862,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 
 			$stage = 'before_flush';
 			$beforeHandlers = $hooks->handlersFor(FlushHook::Before);
-			(new HookScope($attempt->metadata))->dispatch($beforeHandlers, $attempt->getNow());
+			HookDispatcher::dispatch($beforeHandlers, $attempt->getNow(), new HookScope($attempt->metadata));
 
 			$stage = 'sync';
 			// Single atomic capture of this attempt's batch, isolating any later writes.
@@ -897,7 +897,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 				$hooks->installFor($name);
 			}
 			$syncHandlers = $hooks->handlersForAttempt(SyncHook::After, $syncCollections);
-			(new HookScope($attempt->metadata))->dispatch($syncHandlers, $changeSets);
+			HookDispatcher::dispatch($syncHandlers, $changeSets, new HookScope($attempt->metadata));
 
 			if ($changeSets === []) {
 				$evidence->acceptEquivalent($this->representations);
@@ -906,8 +906,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 						$item->markCommitted();
 					}
 				}
-				$finishHandlers = $hooks->handlersForAttempt(FinishHook::Finished, $attempt->participatingCollections());
-				FlushStatus::notify($finishHandlers, false, $attempt);
+				$hooks->notify(FinishHook::Finished, false, $attempt);
 
 				return true;
 			}
@@ -919,9 +918,8 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			if ($this->batchCaptured) {
 				$this->releasePendingBatch($batch);
 			}
-			$cols = $attempt->participatingCollections();
-			FlushStatus::notify($hooks->handlersForAttempt(FailureHook::Failed, $cols), $e, $attempt, $stage);
-			FlushStatus::notify($hooks->handlersForAttempt(FinishHook::Finished, $cols), false, $attempt, $stage, $e);
+			$hooks->notify(FailureHook::Failed, $e, $attempt, $stage);
+			$hooks->notify(FinishHook::Finished, false, $attempt, $stage, $e);
 
 			throw $e;
 		}

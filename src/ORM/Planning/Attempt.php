@@ -16,13 +16,13 @@ use DateTimeImmutable;
 use LogicException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Relation\RelationInterface;
+use ON\Data\Hook\HookDispatcher;
 use ON\Data\Hook\Metadata;
 use ON\Data\Key;
 use ON\Data\ORM\Execution\Outcome;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\PlanHook;
 use ON\Data\ORM\Hook\Planning;
-use ON\Data\ORM\Hook\RelationObservation;
 use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -514,7 +514,7 @@ final class Attempt
 			return $round;
 		}
 
-		$observations = RelationObservation::collect($changeSets, $round, $this, $hooks);
+		$observations = ObservedRelations::collect($changeSets, $round, $this, $hooks);
 		if ($observations === []) {
 			return $round;
 		}
@@ -550,7 +550,7 @@ final class Attempt
 				}
 
 				try {
-					(new Planning($this))->dispatch($handlers, $change);
+					HookDispatcher::dispatch($handlers, $change, new Planning($this));
 				} finally {
 					$this->planningPrimary = null;
 				}

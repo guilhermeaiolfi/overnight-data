@@ -6,6 +6,7 @@ namespace Tests\ON\Data\Hook;
 
 use Closure;
 use LogicException;
+use ON\Data\Hook\HookDispatcher;
 use ON\Data\Hook\HookScope;
 use ON\Data\Hook\Metadata;
 use PHPUnit\Framework\TestCase;
@@ -20,24 +21,24 @@ final class HookScopeTest extends TestCase
 		$request = new stdClass();
 		$token = new stdClass();
 		$start = new HookScope($metadata);
-		$start->dispatch([static function (object $request, HookScope $scope) use ($token): void {
+		HookDispatcher::dispatch([static function (object $request, HookScope $scope) use ($token): void {
 			$scope->metadata('trace.id', $token);
 			$scope->metadata('trace.id', null, subject: $request);
-		}], $request);
+		}], $request, $start);
 
 		$finish = new HookScope($metadata);
-		$finish->dispatch([static function (int $count, HookScope $scope) use ($request, $token): void {
+		HookDispatcher::dispatch([static function (int $count, HookScope $scope) use ($request, $token): void {
 			self::assertSame(3, $count);
 			self::assertSame($token, $scope->getMetadata('trace.id'));
 			self::assertNull($scope->getMetadata('trace.id', 'missing', subject: $request));
 			self::assertSame('missing', $scope->getMetadata('trace.id', 'missing', subject: new stdClass()));
-		}], 3);
+		}], 3, $finish);
 
 		$next = new HookScope(new Metadata());
-		$next->dispatch([static function (object $request, HookScope $scope): void {
+		HookDispatcher::dispatch([static function (object $request, HookScope $scope): void {
 			self::assertNull($scope->getMetadata('trace.id'));
 			self::assertSame('missing', $scope->getMetadata('trace.id', 'missing', subject: $request));
-		}], $request);
+		}], $request, $next);
 
 		$this->expectException(LogicException::class);
 		$start->getMetadata('trace.id');
@@ -53,13 +54,13 @@ final class HookScopeTest extends TestCase
 
 			return count($rounds) < 4 ? $retry : null;
 		};
-		(new HookScope($metadata))->dispatch([$retry], 'done');
+		HookDispatcher::dispatch([$retry], 'done', new HookScope($metadata));
 		self::assertSame([false, false, true], $rounds);
 
-		(new HookScope($metadata))->dispatch([static function (bool $ok, HookScope $scope): void {
+		HookDispatcher::dispatch([static function (bool $ok, HookScope $scope): void {
 			self::assertFalse($scope->isStalled());
 			self::assertSame('done', $scope->getMetadata('result'));
-		}], true);
+		}], true, new HookScope($metadata));
 	}
 
 	public function testFailureExpiresTheScopeWithoutDiscardingTheMessage(): void
@@ -68,11 +69,11 @@ final class HookScopeTest extends TestCase
 		$scope = new HookScope($metadata);
 
 		try {
-			$scope->dispatch([static function (string $value, HookScope $scope): never {
+			HookDispatcher::dispatch([static function (string $value, HookScope $scope): never {
 				$scope->metadata('message', $value);
 
 				throw new RuntimeException('failed');
-			}], 'started');
+			}], 'started', $scope);
 			self::fail('Expected hook failure.');
 		} catch (RuntimeException $failure) {
 			self::assertSame('failed', $failure->getMessage());

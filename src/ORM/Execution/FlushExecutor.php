@@ -14,6 +14,7 @@ use const JSON_THROW_ON_ERROR;
 use LogicException;
 use ON\Data\Database\StorageValues;
 use ON\Data\Hook\DispatchMode;
+use ON\Data\Hook\HookDispatcher;
 use ON\Data\Hook\HookScope;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Hook\AfterExecution;
@@ -23,7 +24,6 @@ use ON\Data\ORM\Hook\Enrichment;
 use ON\Data\ORM\Hook\ExecutionHook;
 use ON\Data\ORM\Hook\FailureHook;
 use ON\Data\ORM\Hook\FinishHook;
-use ON\Data\ORM\Hook\FlushStatus;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\OutcomeHook;
 use ON\Data\ORM\Hook\ReportHook;
@@ -129,7 +129,7 @@ final class FlushExecutor
 
 						if ($hooks !== null) {
 							$handlers = $hooks->handlersFor(ExecutionHook::After, $command->getCollection()->getName());
-							(new AfterExecution($attempt))->dispatch($handlers, $outcome);
+							HookDispatcher::dispatch($handlers, $outcome, new AfterExecution($attempt));
 						}
 					}
 
@@ -144,7 +144,7 @@ final class FlushExecutor
 				$stage = 'before_commit';
 				$handlers = $hooks?->handlersForAttempt(ReportHook::BeforeCommit, $attempt->participatingCollections()) ?? [];
 				if ($handlers !== []) {
-					(new BeforeCommit($attempt))->dispatch($handlers, $attempt->getOutcomes());
+					HookDispatcher::dispatch($handlers, $attempt->getOutcomes(), new BeforeCommit($attempt));
 				}
 
 				if ($rollback !== null) {
@@ -224,7 +224,7 @@ final class FlushExecutor
 				$onCommitted?->__invoke();
 				if ($hooks !== null) {
 					$handlers = $hooks->handlersForAttempt(ReportHook::BeforeReconciliation, $cols);
-					$observerErrors = (new HookScope($attempt->metadata))->dispatch($handlers, $attempt->getOutcomes(), mode: DispatchMode::Independent);
+					$observerErrors = HookDispatcher::dispatch($handlers, $attempt->getOutcomes(), new HookScope($attempt->metadata), mode: DispatchMode::Independent);
 				}
 			} finally {
 				$attempt->recordStore?->unlock();
@@ -245,7 +245,7 @@ final class FlushExecutor
 		if ($hooks !== null && $reconciled) {
 			foreach ([ReportHook::AfterReconciliation, ReportHook::Committed] as $point) {
 				$handlers = $hooks->handlersForAttempt($point, $cols);
-				$errors = (new HookScope($attempt->metadata))->dispatch($handlers, $attempt->getOutcomes(), mode: DispatchMode::CollectErrors);
+				$errors = HookDispatcher::dispatch($handlers, $attempt->getOutcomes(), new HookScope($attempt->metadata), mode: DispatchMode::CollectErrors);
 				$observerErrors = [...$observerErrors, ...$errors];
 			}
 		}
@@ -254,13 +254,11 @@ final class FlushExecutor
 		$this->secondaryErrors = [...$observerErrors, ...$this->secondaryErrors];
 
 		if ($hooks !== null && $postCommitError !== null) {
-			$failHandlers = $hooks->handlersForAttempt(FailureHook::Failed, $cols);
-			$this->secondaryErrors = [...$this->secondaryErrors, ...FlushStatus::notify($failHandlers, $postCommitError, $attempt, 'post_commit')];
+			$this->secondaryErrors = [...$this->secondaryErrors, ...$hooks->notify(FailureHook::Failed, $postCommitError, $attempt, 'post_commit')];
 		}
 
 		if ($hooks !== null) {
-			$finishHandlers = $hooks->handlersForAttempt(FinishHook::Finished, $cols);
-			$this->secondaryErrors = [...$this->secondaryErrors, ...FlushStatus::notify($finishHandlers, true, $attempt, 'post_commit', $postCommitError)];
+			$this->secondaryErrors = [...$this->secondaryErrors, ...$hooks->notify(FinishHook::Finished, true, $attempt, 'post_commit', $postCommitError)];
 		}
 
 		if ($postCommitError !== null) {
@@ -279,7 +277,7 @@ final class FlushExecutor
 		$dependencies = $cmd->getDependencies();
 		$handlers = $hooks?->handlersFor(CommandHook::Enrich, $cmd->getCollection()->getName()) ?? [];
 		if ($handlers !== []) {
-			(new Enrichment($attempt))->dispatch($handlers, $cmd, static fn (): string => self::commandFingerprint($cmd));
+			HookDispatcher::dispatch($handlers, $cmd, new Enrichment($attempt), static fn (): string => self::commandFingerprint($cmd));
 		}
 		if ($dependencies !== $cmd->getDependencies()) {
 			throw new LogicException('Declare ordering dependencies during planning, before command enrichment.');
@@ -311,17 +309,13 @@ final class FlushExecutor
 		string $stage,
 		bool $rolledBack,
 	): void {
-		$cols = $attempt->participatingCollections();
 		if ($rolledBack || $this->indeterminate) {
 			$event = $rolledBack ? OutcomeHook::RolledBack : OutcomeHook::Indeterminate;
-			$rbHandlers = $hooks->handlersForAttempt($event, $cols);
-			$this->secondaryErrors = [...$this->secondaryErrors, ...FlushStatus::notify($rbHandlers, $cause, $attempt, $stage)];
+			$this->secondaryErrors = [...$this->secondaryErrors, ...$hooks->notify($event, $cause, $attempt, $stage)];
 		}
 
-		$failHandlers = $hooks->handlersForAttempt(FailureHook::Failed, $cols);
-		$this->secondaryErrors = [...$this->secondaryErrors, ...FlushStatus::notify($failHandlers, $cause, $attempt, $stage)];
+		$this->secondaryErrors = [...$this->secondaryErrors, ...$hooks->notify(FailureHook::Failed, $cause, $attempt, $stage)];
 
-		$finishHandlers = $hooks->handlersForAttempt(FinishHook::Finished, $cols);
-		$this->secondaryErrors = [...$this->secondaryErrors, ...FlushStatus::notify($finishHandlers, false, $attempt, $stage, $cause)];
+		$this->secondaryErrors = [...$this->secondaryErrors, ...$hooks->notify(FinishHook::Finished, false, $attempt, $stage, $cause)];
 	}
 }
