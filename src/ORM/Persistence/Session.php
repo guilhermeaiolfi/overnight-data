@@ -46,6 +46,7 @@ use ON\Data\ORM\Reconciliation\Reconciler;
 use ON\Data\ORM\Reconciliation\ReconciliationReport;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Relation\RelationNavigator;
+use ON\Data\ORM\Relation\RelationSliceReconciler;
 use ON\Data\ORM\Representation\RepresentationAttacher;
 use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Support\FieldValues;
@@ -298,7 +299,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 				$this->recordStore->ingest($record->collection, $record->getFields(), $record);
 			}
 			foreach ($relations as [$relation, $binding, $owner]) {
-				RelationNavigator::reconcileBinding($relation, $binding, $this->recordStore, $owner, $this->bindCollection(...));
+				RelationSliceReconciler::reconcile($relation, $binding, $this->recordStore, $owner, $this->bindCollection(...));
 			}
 		};
 

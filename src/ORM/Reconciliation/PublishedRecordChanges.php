@@ -13,6 +13,7 @@ use ON\Data\Definition\Relation\ReferenceSide;
 use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Relation\RelationNavigator;
+use ON\Data\ORM\Relation\RelationSliceReconciler;
 use ON\Data\ORM\Sync\SyncObservationSnapshot;
 use ON\Data\Query\Exception\RelationLoaderException;
 use function ON\Data\Query\x;
@@ -137,7 +138,7 @@ final readonly class PublishedRecordChanges
 						}
 					}
 				}
-				RelationNavigator::reconcileBinding($relation, $binding, $store);
+				RelationSliceReconciler::reconcile($relation, $binding, $store);
 
 				yield $identity => ['members' => $binding->getMembers(), 'coverage' => $binding->getCoverage()];
 			}
