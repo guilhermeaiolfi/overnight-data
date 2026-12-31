@@ -224,10 +224,11 @@ final class RegistrySchemaBuilderTest extends TestCase
 		$definitions->collection('post')
 			->primaryKey('id')
 			->field('id', 'int')->end()
-			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->end()
+			->belongsTo('author', 'user')->innerKey('user_id')->outerKey('id')->onUpdate('cascade')->end()
 			->end();
 		$registry = $definitions->build();
 
+		self::assertSame([], $registry->getReferencingForeignKeys('user'));
 		$schema = (new RegistrySchemaBuilder())->build($registry);
 		self::assertSame([], $schema->getTable('post')?->foreignKeys);
 	}

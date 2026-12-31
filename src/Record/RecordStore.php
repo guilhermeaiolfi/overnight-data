@@ -220,6 +220,17 @@ final class RecordStore implements RecordIndexInterface
 		return $id;
 	}
 
+	/**
+	 * Includes collections tracked only for coverage of empty slices.
+	 *
+	 * @internal
+	 * @return list<CollectionInterface>
+	 */
+	public function getCollections(): array
+	{
+		return array_values($this->state->collections);
+	}
+
 	/** @internal */
 	public function contains(Record $record): bool
 	{

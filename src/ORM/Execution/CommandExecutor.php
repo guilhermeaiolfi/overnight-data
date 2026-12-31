@@ -441,6 +441,10 @@ final class CommandExecutor
 			);
 		}
 
+		if ($outcome->applied()) {
+			$this->bulk->refreshCascades($col, $updatedFields);
+		}
+
 		return $outcome;
 	}
 
@@ -471,9 +475,10 @@ final class CommandExecutor
 		$columns = $allColumns
 			? ['*']
 			: $col->getFields()->getColumnNames(array_values(array_unique([...$outcomeColumns, ...$keyColumns, ...array_keys($values), ...$generated])));
+		$assignments = array_diff_key($values, $identity);
 		$dbCmd = PersistenceCommand::update(
 			table: $col->getTable(),
-			values: $this->storage->encode($col, array_diff_key($values, $identity)),
+			values: $this->storage->encode($col, $assignments),
 			conditions: $conditions,
 			all: $cmd->allowsAll(),
 			returning: $columns,
@@ -506,6 +511,7 @@ final class CommandExecutor
 			} else {
 				$this->attempt->ingest($record, $finalValues);
 			}
+			$this->bulk->refreshCascades($col, [...array_keys($assignments), ...$generated]);
 		}
 
 		return $outcome;
