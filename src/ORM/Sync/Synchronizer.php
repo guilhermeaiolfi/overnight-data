@@ -38,7 +38,6 @@ use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Persistence\Session;
-use function ON\Data\ORM\Relation\foreignKeyFieldMap;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
 use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Support\FieldValues;
@@ -1330,7 +1329,8 @@ final class Synchronizer
 				continue;
 			}
 
-			$fk = foreignKeyFieldMap($relDef, $onOwner);
+			$keys = RelationTarget::requireFixed($relDef)->getKeyPairing();
+			$fk = ($onOwner ? $keys : $keys->reverse())->getMap();
 			foreach ($targets as $target) {
 				$child = $onOwner ? $owner : $target;
 				$parent = $onOwner ? $target : $owner;

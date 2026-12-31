@@ -256,6 +256,14 @@ final class Command
 		return $this->allowAll;
 	}
 
+	/** @param array<string, string> $fields @return array<string, string> */
+	public function getUpdatedInputs(array $fields): array
+	{
+		return $this->kind === ChangeOperation::Update
+			? array_filter($fields, $this->values->has(...))
+			: [];
+	}
+
 	public function after(Command ...$dependencies): self
 	{
 		$this->assertMutable();

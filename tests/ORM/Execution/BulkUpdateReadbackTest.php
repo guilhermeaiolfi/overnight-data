@@ -117,7 +117,8 @@ final class BulkUpdateReadbackTest extends TestCase
 
 		self::assertTrue($session->flush());
 		self::assertSame('same', $byId[1]->label);
-		self::assertSame('same', $record->get('label'));
+		self::assertSame('seed', $record->get('label'));
+		self::assertSame('same', $session->recordStore->find($items->getKey(1))->get('label'));
 		self::assertSame('seed', $byId[2]->label);
 		self::assertNull($session->recordStore->find($items->getKey(3)));
 		self::assertCount(3, $this->pdo->statements);

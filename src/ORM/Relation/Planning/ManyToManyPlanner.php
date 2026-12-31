@@ -18,9 +18,6 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use function ON\Data\ORM\Relation\m2mFieldMaps;
-use function ON\Data\ORM\Relation\mapRefs;
-use function ON\Data\ORM\Relation\pendingJoinInputs;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
@@ -56,16 +53,13 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		Planning $planning,
 		bool $replacement,
 	): void {
-		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mFieldMaps(
-			$relation->resolveSchema(),
-			$relation->getThrough()->resolveSchema(),
-		);
+		[$through, $ownerKey, $targetKey] = $this->endpoints($relation);
 		$target = $mutation->targets[0] ?? throw new RuntimeException('M2M link requires a target.');
 		$owner = $mutation->owner;
 		$ownerUpdate = $planning->primaryCommandFor($owner);
 		$targetUpdate = $planning->primaryCommandFor($target);
-		$ownerPending = pendingJoinInputs($ownerUpdate, $ownerKey);
-		$targetPending = pendingJoinInputs($targetUpdate, $targetKey);
+		$ownerPending = ($ownerUpdate?->getUpdatedInputs($ownerKey) ?? []);
+		$targetPending = ($targetUpdate?->getUpdatedInputs($targetKey) ?? []);
 		[$values, $agreements] = $this->mergeEndpointRefs($relation, $owner, $target, $ownerPending, $targetPending);
 
 		// Unique endpoints identify a link even when the through row cannot enter the store.
@@ -96,15 +90,20 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		}
 	}
 
+	/** @return array{CollectionInterface, array<string, string>, array<string, string>} */
+	private function endpoints(M2MRelation $relation): array
+	{
+		$pivot = $relation->resolveSchema();
+
+		return [$pivot->target, $pivot->keys->reverse()->getMap(), $relation->getThrough()->getKeyPairing()->getMap()];
+	}
+
 	private function planUnlink(
 		M2MRelation $relation,
 		RelationMutation $mutation,
 		Planning $planning,
 	): void {
-		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mFieldMaps(
-			$relation->resolveSchema(),
-			$relation->getThrough()->resolveSchema(),
-		);
+		[$through, $ownerKey, $targetKey] = $this->endpoints($relation);
 		$target = $mutation->targets[0] ?? throw new RuntimeException('M2M unlink requires a target.');
 		[$joinMap] = $this->mergeEndpointRefs($relation, $mutation->owner, $target, requireConfirmed: true);
 
@@ -136,7 +135,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		$planning->unlink($command, $mutation->owner, $relation->getName(), $target);
 		foreach ([[$mutation->owner, $ownerKey], [$target, $targetKey]] as [$endpoint, $key]) {
 			$update = $planning->primaryCommandFor($endpoint);
-			if ($update !== null && ! $update->isFrozen() && pendingJoinInputs($update, $key) !== []) {
+			if ($update !== null && ! $update->isFrozen() && $update->getUpdatedInputs($key) !== []) {
 				$update->after($command);
 			}
 		}
@@ -147,16 +146,13 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		RelationMutation $mutation,
 		Planning $planning,
 	): void {
-		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mFieldMaps(
-			$relation->resolveSchema(),
-			$relation->getThrough()->resolveSchema(),
-		);
+		[$through, $ownerKey, $targetKey] = $this->endpoints($relation);
 		$nonSharedTarget = array_diff_key($targetKey, $ownerKey);
 		if ($nonSharedTarget === []) {
 			throw new RuntimeException("M2M relation '{$relation->getName()}' has no non-shared target key columns.");
 		}
 
-		$ownerRefs = mapRefs($mutation->owner, $ownerKey);
+		$ownerRefs = $mutation->owner->references($ownerKey);
 		$coverage = RelationCoverage::Full;
 		$toLink = [];
 		foreach ($mutation->targets as $target) {
@@ -196,7 +192,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			$orBranches = [];
 			foreach ($mutation->targets as $t) {
 				$andParts = [];
-				foreach (mapRefs($t, $nonSharedTarget) as $pCol => $v) {
+				foreach ($t->references($nonSharedTarget) as $pCol => $v) {
 					$andParts[] = $del->field($pCol)->eq($v);
 				}
 				$orBranches[] = count($andParts) === 1 ? $andParts[0] : Expr::and(...$andParts);
@@ -242,17 +238,14 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		array $targetPending = [],
 		bool $requireConfirmed = false,
 	): array {
-		['through' => $through, 'ownerKey' => $ownerKey, 'targetKey' => $targetKey] = m2mFieldMaps(
-			$relation->resolveSchema(),
-			$relation->getThrough()->resolveSchema(),
-		);
-		$values = mapRefs($owner, $ownerKey);
+		[$through, $ownerKey, $targetKey] = $this->endpoints($relation);
+		$values = $owner->references($ownerKey);
 		$agreements = [];
 		foreach ($ownerPending as $col => $_) {
 			$values[$col] = $owner->ref($ownerKey[$col]);
 		}
 
-		foreach (mapRefs($target, $targetKey) as $col => $val) {
+		foreach ($target->references($targetKey) as $col => $val) {
 			if (isset($targetPending[$col])) {
 				$val = $target->ref($targetKey[$col]);
 			}

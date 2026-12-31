@@ -12,9 +12,6 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use function ON\Data\ORM\Relation\foreignKeyFieldMap;
-use function ON\Data\ORM\Relation\planForeignKey;
-use function ON\Data\ORM\Relation\relationOwnerCollection;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\Record\RecordStore;
@@ -29,14 +26,14 @@ final readonly class BelongsToPlanner implements RelationPlannerInterface
 			throw new RuntimeException('BelongsToPlanner requires BelongsToRelation.');
 		}
 
-		$fk = foreignKeyFieldMap($relation, onOwner: true);
+		$fk = new ForeignKeyPlanner($relation, $planning, onOwner: true);
 
 		if ($mutation->action === 'replace') {
 			if ($mutation->targets === []) {
 				if (! $relation->isNullable()) {
 					throw new RuntimeException(sprintf(
 						"Relation '%s.%s' cannot clear target by nulling foreign key because the relation is not nullable.",
-						relationOwnerCollection($relation)->getName(),
+						$relation->getRelationPath()->getSource()->getName(),
 						$relation->getName(),
 					));
 				}
@@ -44,9 +41,9 @@ final readonly class BelongsToPlanner implements RelationPlannerInterface
 				// When the current link is known in RecordStore, preserve a guard on the known value.
 				$child = $mutation->owner;
 				$cs = ChangeSet::update($child)
-					->set(array_fill_keys(array_keys($fk), null))
+					->set(array_fill_keys(array_keys($fk->fields), null))
 					->expect(ExpectedAffectedRows::zeroOrOne());
-				foreach (array_keys($fk) as $fkCol) {
+				foreach (array_keys($fk->fields) as $fkCol) {
 					$field = $fkCol;
 					if ($child->has($field) && $child->get($field) !== null) {
 						$cs->where(FieldRef::forCollection($child->collection, $field)->eq($child->get($field)), 'relation.guard');
@@ -60,7 +57,7 @@ final readonly class BelongsToPlanner implements RelationPlannerInterface
 			if (count($mutation->targets) > 1) {
 				throw new RuntimeException("BelongsTo relation '{$relation->getName()}' accepts at most one target.");
 			}
-			planForeignKey('link', $fk, $mutation->targets[0], $mutation->owner, $planning);
+			$fk->link($mutation->targets[0], $mutation->owner);
 
 			return;
 		}
@@ -69,20 +66,15 @@ final readonly class BelongsToPlanner implements RelationPlannerInterface
 		if ($mutation->action === 'unlink' && ! $relation->isNullable()) {
 			throw new RuntimeException(sprintf(
 				"Relation '%s.%s' cannot unlink target by nulling foreign key because the relation is not nullable.",
-				relationOwnerCollection($relation)->getName(),
+				$relation->getRelationPath()->getSource()->getName(),
 				$relation->getName(),
 			));
 		}
 
-		planForeignKey(
-			$mutation->action,
-			$fk,
-			$parent,
-			$mutation->owner,
-			$planning,
-			ownerRelation: $mutation->action === 'unlink' ? $relation->getName() : null,
-			unlinkOwner: $mutation->owner,
-			unlinkTarget: $parent,
-		);
+		if ($mutation->action === 'unlink') {
+			$fk->unlink($parent, $mutation->owner);
+		} else {
+			$fk->link($parent, $mutation->owner);
+		}
 	}
 }

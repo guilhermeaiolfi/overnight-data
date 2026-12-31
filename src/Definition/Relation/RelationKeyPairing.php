@@ -104,6 +104,12 @@ final class RelationKeyPairing
 		return $this->pairs;
 	}
 
+	/** @return array<string, string> Left field to right field. */
+	public function getMap(): array
+	{
+		return array_combine($this->leftFields, $this->rightFields);
+	}
+
 	public function count(): int
 	{
 		return count($this->pairs);

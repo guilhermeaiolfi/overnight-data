@@ -46,7 +46,6 @@ use ON\Data\ORM\Reconciliation\Reconciler;
 use ON\Data\ORM\Reconciliation\ReconciliationReport;
 use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
-use function ON\Data\ORM\Relation\relationOwnerCollection;
 use ON\Data\ORM\Relation\RelationReadback;
 use ON\Data\ORM\Representation\RepresentationAttacher;
 use ON\Data\ORM\Representation\RepresentationTracker;
@@ -575,23 +574,23 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		?string $orderSpec = null,
 	): array {
 		$this->attacher->recordStore->assertUnlocked('Cannot publish reads to the Session while flush writes are unpublished.');
-		$this->bindCollection(relationOwnerCollection($relation));
+		$this->bindCollection($relation->getRelationPath()->getSource());
 		$this->bindCollection(RelationTarget::requireFixed($relation)->getCollection());
 
 		$ownerRecord = $ownerDto === null ? null : $this->attacher->tracker->getRecord($ownerDto);
 		if ($ownerDto !== null && $ownerRecord === null) {
 			throw new RuntimeException('Owner DTO must be tracked before calling loadRelation().');
 		}
-		if ($ownerRecord !== null && $ownerRecord->collection !== relationOwnerCollection($relation)) {
+		if ($ownerRecord !== null && $ownerRecord->collection !== $relation->getRelationPath()->getSource()) {
 			throw new RuntimeException('Owner DTO belongs to a different collection.');
 		}
 		$names = $relation->getRelationPath()->ownerKeyPairing()->getLeftFields();
 		if (! array_is_list($ownerKeyValues) || count($names) !== count($ownerKeyValues)) {
 			throw new InvalidArgumentException('Expected the complete, ordered relation key.');
 		}
-		$ownerKeyValues = array_values(FieldValues::fromPhp(relationOwnerCollection($relation), array_combine($names, $ownerKeyValues), $this->gateway));
+		$ownerKeyValues = array_values(FieldValues::fromPhp($relation->getRelationPath()->getSource(), array_combine($names, $ownerKeyValues), $this->gateway));
 
-		$result = $this->query(relationOwnerCollection($relation))->fetchRelationByKey(
+		$result = $this->query($relation->getRelationPath()->getSource())->fetchRelationByKey(
 			$relation->getName(),
 			$ownerKeyValues,
 			$ownerRecord?->getKey(),
@@ -627,7 +626,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	/** @return array{members: list<Record>, coverage: RelationCoverage} */
 	public function navigate(RelationInterface $relation, Record $owner): array
 	{
-		$this->bindCollection(relationOwnerCollection($relation));
+		$this->bindCollection($relation->getRelationPath()->getSource());
 		$this->bindCollection($owner->collection);
 		if ($relation instanceof FixedTargetRelationInterface) {
 			$this->bindCollection($relation->getCollection());

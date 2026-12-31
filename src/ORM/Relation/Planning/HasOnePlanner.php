@@ -10,10 +10,6 @@ use ON\Data\Definition\Relation\RelationInterface;
 use ON\Data\ORM\Exception\RelationPersistenceException;
 use ON\Data\ORM\Hook\Planning;
 use ON\Data\ORM\Planning\ExpectedAffectedRows;
-use function ON\Data\ORM\Relation\foreignKeyFieldMap;
-use function ON\Data\ORM\Relation\mapRefs;
-use function ON\Data\ORM\Relation\planForeignKey;
-use function ON\Data\ORM\Relation\planInverseForeignKeyUnlink;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\Record\RelationCoverage;
@@ -63,16 +59,16 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 			return;
 		}
 
-		$fk = foreignKeyFieldMap($relation, onOwner: false);
-		$ownerValues = mapRefs($owner, $fk);
+		$fk = new ForeignKeyPlanner($relation, $planning);
+		$ownerValues = $owner->references($fk->fields);
 		$unlink = null;
 		if ($baseline !== null) {
 			$unlink = $planning->reuseUnlink($owner, $relation->getName(), $baseline)
-				?? planInverseForeignKeyUnlink($relation, $owner, $baseline, $fk, $planning, ExpectedAffectedRows::exactly(1));
+				?? $fk->unlink($owner, $baseline, ExpectedAffectedRows::exactly(1));
 		}
 
 		if ($target !== null) {
-			$link = planForeignKey('link', $fk, $owner, $target, $planning);
+			$link = $fk->link($owner, $target);
 			if ($unlink !== null) {
 				$link->after($unlink);
 			}
