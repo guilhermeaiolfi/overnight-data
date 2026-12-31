@@ -587,57 +587,7 @@ final class AtomicRecordStoreTest extends TestCase
 		self::assertSame([$existingBeta], $store->query($beta)->getAll());
 	}
 
-	public function testIngestAllIsAtomicAcrossUniqueCollisionsMovesAndSlices(): void
-	{
-		$definitions = new Definitions();
-		$items = $definitions->collection('items')->primaryKey('id')->unique('code');
-		$items->field('id', 'int');
-		$items->field('owner', 'int');
-		$items->field('code', 'string');
-		$items = $definitions->build()->getCollection('items');
-
-		$store = new RecordStore();
-		$first = $store->ingest($items, ['id' => 1, 'owner' => 7, 'code' => 'a']);
-		$second = $store->ingest($items, ['id' => 2, 'owner' => 7, 'code' => 'b']);
-		$slice = new RecordSlice($items, ['owner'], [7]);
-		$store->markCoverage($slice, Coverage::Full);
-
-		// Intra-batch collision between two new rows leaves store and coverage untouched.
-		try {
-			$store->ingestAll([
-				new Record($items, initialFields: ['id' => 1, 'owner' => 8, 'code' => 'x']),
-				new Record($items, initialFields: ['id' => 3, 'owner' => 8, 'code' => 'dup']),
-				new Record($items, initialFields: ['id' => 4, 'owner' => 8, 'code' => 'dup']),
-			], [
-				['slice' => new RecordSlice($items, ['owner'], [8]), 'coverage' => Coverage::Full, 'members' => []],
-			]);
-			self::fail('Expected intra-batch unique collision to fail.');
-		} catch (RuntimeException $error) {
-			self::assertStringContainsString("Identity collision on 'items'", $error->getMessage());
-		}
-
-		self::assertSame([$first, $second], $store->query($items)->getAll());
-		self::assertSame($first, $store->findUnique($items, ['code' => 'a']));
-		self::assertNull($store->find($items->getKey(3)));
-		self::assertNull($store->find($items->getKey(4)));
-		self::assertSame(Coverage::Full, $store->query($slice)->getCoverage());
-		self::assertSame(Coverage::Unknown, $store->query(new RecordSlice($items, ['owner'], [8]))->getCoverage());
-
-		// Intra-batch unique key move (row 1 vacates 'a' -> 'c', then row 3 claims 'a') preserves row 1's position.
-		$moved1 = new Record($items, initialFields: ['id' => 1, 'owner' => 7, 'code' => 'c']);
-		$claimed3 = new Record($items, initialFields: ['id' => 3, 'owner' => 7, 'code' => 'a']);
-		$store->ingestAll(
-			[$moved1, $claimed3],
-			[['slice' => $slice, 'coverage' => Coverage::Full, 'members' => [$moved1, $second, $claimed3]]],
-		);
-
-		self::assertSame([1, 2, 3], array_map(static fn (Record $r): mixed => $r->get('id'), $store->query($items)->getAll()));
-		self::assertSame([1, 2, 3], array_map(static fn (Record $r): mixed => $r->get('id'), $store->query($slice)->getAll()));
-		self::assertSame(1, $store->findUnique($items, ['code' => 'c'])?->get('id'));
-		self::assertSame(3, $store->findUnique($items, ['code' => 'a'])?->get('id'));
-	}
-
-	public function testIngestAllUnconfirmedPreservesConfirmationStateAndRejectsCompositeUniqueCollision(): void
+	public function testIdentifyAllPreservesConfirmationStateAndRejectsCompositeUniqueCollision(): void
 	{
 		$definitions = new Definitions();
 		$items = $definitions->collection('items')->primaryKey('tenant', 'id')->unique('id');
@@ -649,12 +599,12 @@ final class AtomicRecordStoreTest extends TestCase
 		$confirmed = $store->ingest($items, ['tenant' => 1, 'id' => 10]);
 		$identified = $store->identify($items->getKey(['tenant' => 1, 'id' => 20]));
 
-		// Collision on unique subset of composite PK fails atomically before registering any row.
+		// Collision on unique subset of composite PK fails atomically before registering any key.
 		try {
-			$store->ingestAll([
-				new Record($items, $items->getKey(['tenant' => 1, 'id' => 30])),
-				new Record($items, $items->getKey(['tenant' => 2, 'id' => 10])),
-			], confirm: false);
+			$store->identifyAll([
+				$items->getKey(['tenant' => 1, 'id' => 30]),
+				$items->getKey(['tenant' => 2, 'id' => 10]),
+			]);
 			self::fail('Expected composite unique subset collision to fail.');
 		} catch (RuntimeException $error) {
 			self::assertStringContainsString("Unique key violation in RecordStore on 'items'", $error->getMessage());
@@ -664,12 +614,24 @@ final class AtomicRecordStoreTest extends TestCase
 		self::assertTrue($store->isConfirmed($confirmed));
 		self::assertFalse($store->isConfirmed($identified));
 
-		// Valid unconfirmed batch marks only newly registered keys as unconfirmed.
-		$store->ingestAll([
-			new Record($items, $items->getKey(['tenant' => 1, 'id' => 10])),
-			new Record($items, $items->getKey(['tenant' => 1, 'id' => 20])),
-			new Record($items, $items->getKey(['tenant' => 1, 'id' => 30])),
-		], confirm: false);
+		// Intra-batch collision between two new keys also fails atomically.
+		try {
+			$store->identifyAll([
+				$items->getKey(['tenant' => 1, 'id' => 30]),
+				$items->getKey(['tenant' => 2, 'id' => 30]),
+			]);
+			self::fail('Expected intra-batch composite unique subset collision to fail.');
+		} catch (RuntimeException $error) {
+			self::assertStringContainsString("Unique key violation in RecordStore on 'items'", $error->getMessage());
+		}
+		self::assertNull($store->find($items->getKey(['tenant' => 1, 'id' => 30])));
+
+		// Valid batch marks only newly registered keys as unconfirmed.
+		$store->identifyAll([
+			$items->getKey(['tenant' => 1, 'id' => 10]),
+			$items->getKey(['tenant' => 1, 'id' => 20]),
+			$items->getKey(['tenant' => 1, 'id' => 30]),
+		]);
 
 		self::assertTrue($store->isConfirmed($confirmed));
 		self::assertFalse($store->isConfirmed($identified));

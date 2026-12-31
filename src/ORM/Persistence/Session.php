@@ -61,6 +61,7 @@ use ON\Data\ORM\Write\PendingBulkWrite;
 use ON\Data\ORM\Write\RelationHandle;
 use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\WriteIntent;
+use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Query\Result\WritableQuerySessionInterface;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\SelectQuery;
@@ -247,7 +248,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 	{
 		$this->assertCanWrite();
 		$prepared = $this->attacher->prepareQuery($bindings);
-		$this->recordStore->ingestAll($prepared['records'], $prepared['slices']);
+		$this->publishRead($prepared['records'], $prepared['relations']);
 		$this->attacher->attachPrepared($prepared['attachments']);
 	}
 
@@ -268,10 +269,44 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		$colDef = $this->bindCollection($schema->getCollection());
 		$normalizedKey = $identity !== null ? $this->normalizeKey($colDef, $identity) : null;
 		$prepared = $this->attacher->prepareAdopt($representation, $schema, $normalizedKey);
-		$this->recordStore->ingestAll($prepared['records'], confirm: false);
+		$this->recordStore->identifyAll($prepared['keys']);
 		$this->attacher->attachPrepared($prepared['attachments']);
 
 		return $this;
+	}
+
+	/**
+	 * @param list<Record> $records
+	 * @param list<array{RelationInterface, RelationBinding, ?Record}> $relations
+	 */
+	private function publishRead(array $records, array $relations): void
+	{
+		$keyed = [];
+		foreach ($records as $record) {
+			if (! $record->hasKey()) {
+				continue;
+			}
+			$this->bindCollection($record->collection);
+			$keyed[] = $record;
+		}
+		if ($keyed === [] && $relations === []) {
+			return;
+		}
+
+		$apply = function () use ($keyed, $relations): void {
+			foreach ($keyed as $record) {
+				$this->recordStore->ingest($record->collection, $record->getFields(), $record);
+			}
+			foreach ($relations as [$relation, $binding, $owner]) {
+				RelationNavigator::reconcileBinding($relation, $binding, $this->recordStore, $owner, $this->bindCollection(...));
+			}
+		};
+
+		if (count($keyed) <= 1 && $relations === []) {
+			$apply();
+		} else {
+			$this->recordStore->atomic($apply);
+		}
 	}
 
 	public function on(HookPointInterface $point, Closure $handler): static
@@ -570,25 +605,7 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 		);
 
 		$binding = $result['binding'];
-		$batchByIdentity = [];
-		foreach ($result['records'] as $record) {
-			if (! $record->hasKey()) {
-				continue;
-			}
-			$this->bindCollection($record->collection);
-			$identity = $record->getIdentity();
-			$batchByIdentity[$identity] = isset($batchByIdentity[$identity])
-				? $batchByIdentity[$identity]->withValues($record->getFields())
-				: $record;
-		}
-		$slices = RelationNavigator::collectSlices(
-			$relation,
-			$binding,
-			$this->recordStore,
-			bindCollection: $this->bindCollection(...),
-			batchByIdentity: $batchByIdentity,
-		);
-		$this->recordStore->ingestAll($result['records'], $slices);
+		$this->publishRead($result['records'], [[$relation, $binding, null]]);
 		$loaded = array_map($this->recordStore->getCurrent(...), $binding->getMembers());
 
 		if ($ownerDto !== null) {
