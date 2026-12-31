@@ -18,10 +18,6 @@ use ON\Data\Database\StorageValues;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\Field\Generator\When;
 use ON\Data\Key;
-use ON\Data\Mapper\Field\BigIntFieldType;
-use ON\Data\Mapper\Field\IntFieldType;
-use ON\Data\Mapper\StorageType;
-use ON\Data\Mapper\StorageTypeKind;
 use ON\Data\ORM\Hook\AfterExecution;
 use ON\Data\ORM\Hook\BeforeExecution;
 use ON\Data\ORM\Hook\CommandHook;
@@ -57,7 +53,6 @@ use ON\Database\Query\Write\WriteReadback;
 use ON\Database\Schema\SchemaNaming;
 use RuntimeException;
 use function sprintf;
-use function strtolower;
 
 /** @internal Resolves and executes a physical write and records its provisional outcome. */
 final class CommandExecutor
@@ -190,7 +185,7 @@ final class CommandExecutor
 
 		$pkCols = $col->hasPrimaryKey() ? $col->getPrimaryKey() : [];
 		$singlePk = \count($pkCols) === 1 ? $pkCols[0] : null;
-		$missingPk = $singlePk !== null && ! isset($resolved[$singlePk]) ? $singlePk : null;
+		$generatesKey = $singlePk !== null && ! isset($resolved[$singlePk]);
 
 		$returning = $cmd->returning->getAll();
 		$expected = [];
@@ -207,19 +202,6 @@ final class CommandExecutor
 			}
 		}
 		$endpoints = $cmd->getEndpoints();
-		$autoIncrement = false;
-		$sequence = null;
-		if ($endpoints === [] && $missingPk !== null) {
-			$field = $col->getPrimaryKeyFields()[0];
-			$generated = $field->isGeneratedWhen(When::INSERT);
-			$sequence = $generated ? $field->getGeneratorSequence() : null;
-			$storageType = $field->getDataType();
-			$integerIdentity = $storageType instanceof StorageType
-				? in_array($storageType->kind, [StorageTypeKind::INT, StorageTypeKind::BIGINT], true)
-				: in_array(strtolower($storageType ?? $field->getType()), [...IntFieldType::getNames(), ...BigIntFieldType::getNames()], true);
-			// A database generator can also describe a default or a trigger-generated value.
-			$autoIncrement = $field->isAutoIncrement() && $generated && ! $field->hasDefault() && $integerIdentity;
-		}
 		$storedValues = $this->storage->encode($col, $resolved);
 		$match = $col->getFields()->getColumnNames($endpoints);
 		$exact = [];
@@ -237,19 +219,15 @@ final class CommandExecutor
 		}
 		$returning = in_array('*', $returning, true) ? ['*'] : $col->getFields()->getColumnNames(array_values(array_unique([...$returning, ...$expected])));
 		$expected = $col->getFields()->getColumnNames($expected);
-		$missingPk = $missingPk === null ? null : $col->getFields()->get($missingPk)->getColumn();
-		$dbCmd = $resolved === []
-			? PersistenceCommand::insertDefaults($table, returning: $returning, generatedIdColumn: $missingPk)
-			: PersistenceCommand::insert($table, $storedValues, $returning, generatedIdColumn: $missingPk);
+		$dbCmd = $storedValues === []
+			? PersistenceCommand::insertDefaults($table, $returning)
+			: PersistenceCommand::insert($table, $storedValues, $returning);
 		$writeResult = $match === []
-			? $this->database->executeInsert($dbCmd, $col->getUniqueKeyColumns(), $autoIncrement, $sequence)
-			: $this->database->executeInsertOrMatch($dbCmd, $match);
+			? $this->database->insert($dbCmd)
+			: $this->database->insertOrMatch($dbCmd, $match);
 		$affected = $writeResult->affectedRows;
 		$matched = $match !== [] && $affected === 0 && $writeResult->matchedRows === 1;
 		$returnedRow = $writeResult->firstRow() ?? [];
-		if ($missingPk !== null && ! isset($returnedRow[$missingPk]) && $writeResult->generatedId !== null) {
-			$returnedRow[$missingPk] = $writeResult->generatedId;
-		}
 
 		if ($affected > 0 && array_diff($expected, array_keys($returnedRow)) !== []) {
 			throw new RuntimeException("Database-generated INSERT on '{$col->getName()}' requires RETURNING or a stable unique key.");
@@ -277,7 +255,7 @@ final class CommandExecutor
 			}
 		}
 		$generatedKey = null;
-		if ($missingPk !== null && $affected > 0) {
+		if ($generatesKey && $affected > 0) {
 			$pkVal = $resolved[$singlePk] ?? null;
 			if (! is_scalar($pkVal)) {
 				throw new RuntimeException("Database-generated INSERT on '{$col->getName()}' did not produce a valid primary key.");

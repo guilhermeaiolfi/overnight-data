@@ -55,9 +55,6 @@ class Collection extends DefinitionNode implements CollectionInterface
 	/** @var list<list<string>>|null */
 	private ?array $uniqueKeys = null;
 
-	/** @var list<list<string>>|null */
-	private ?array $uniqueKeyColumns = null;
-
 	/**
 	 * @param array<string, mixed> $values
 	 * @param array<string, array<string, mixed>> $rawChildren
@@ -591,24 +588,6 @@ class Collection extends DefinitionNode implements CollectionInterface
 
 		if ($this->isBuilt()) {
 			$this->uniqueKeys = $keys;
-		}
-
-		return $keys;
-	}
-
-	public function getUniqueKeyColumns(): array
-	{
-		if ($this->uniqueKeyColumns !== null) {
-			return $this->uniqueKeyColumns;
-		}
-
-		$keys = [];
-		foreach ($this->getUniqueKeys() as $fields) {
-			$keys[] = $this->fields->getColumnNames($fields);
-		}
-
-		if ($this->isBuilt()) {
-			$this->uniqueKeyColumns = $keys;
 		}
 
 		return $keys;

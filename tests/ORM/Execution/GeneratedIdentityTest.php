@@ -28,7 +28,6 @@ use ON\Database\ConnectionInterface;
 use ON\Database\Database;
 use ON\Database\DatabaseFamily;
 use ON\Database\Exception\UniqueConstraintViolation;
-use ON\Database\Exception\UnsafeWriteException;
 use ON\Database\Exception\UnsupportedOperationException;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -52,10 +51,20 @@ final class GeneratedIdentityTest extends TestCase
 		$connection = $this->connection(DatabaseFamily::PostgreSQL);
 		$connection->expects(self::never())->method('execute');
 		$connection->expects(self::never())->method('lastInsertId');
-		$connection->expects(self::once())->method('fetchAll')->with(
-			'INSERT INTO "notes" ("title") VALUES (?) RETURNING "note_key"',
-			['draft'],
-		)->willReturn([['note_key' => '42']]);
+		$connection->expects(self::exactly(3))->method('fetchAll')->willReturnCallback(static function (string $sql, array $params): array {
+			if (str_contains($sql, 'pg_catalog.pg_constraint')) {
+				return [['attname' => 'note_key']];
+			}
+			if (str_starts_with($sql, 'INSERT')) {
+				self::assertSame('INSERT INTO "notes" ("title") VALUES (?) RETURNING "note_key"', $sql);
+				self::assertSame(['draft'], $params);
+			} else {
+				self::assertStringContainsString('WHERE "notes"."note_key" = ?', $sql);
+				self::assertSame('42', $params[0]);
+			}
+
+			return [['note_key' => '42']];
+		});
 
 		[$session, $notes] = $this->fixture(new Database($connection), declaredIdentity: false);
 		$outcome = null;
@@ -71,12 +80,15 @@ final class GeneratedIdentityTest extends TestCase
 		self::assertSame(['title' => 'draft', 'noteId' => 42], $outcome->getRows()[0]);
 	}
 
-	public function testSequenceNameReachesTheFallbackForThePhysicalIdentity(): void
+	public function testDatabaseOwnsIdentityRecoveryEvenWhenTheFieldNamesASequence(): void
 	{
 		$connection = $this->connection(DatabaseFamily::MySQL);
 		$connection->expects(self::once())->method('execute')->willReturn(1);
-		$connection->expects(self::once())->method('lastInsertId')->with('notes_id_seq')->willReturn('7');
-		$connection->expects(self::never())->method('fetchAll');
+		$connection->expects(self::once())->method('lastInsertId')->with(null)->willReturn('7');
+		$connection->expects(self::exactly(2))->method('fetchAll')->willReturn(
+			[['key_name' => 'note_key', 'engine' => 'InnoDB', 'extra' => 'auto_increment']],
+			[['note_key' => 7]],
+		);
 		[$session, $notes] = $this->fixture(new Database($connection), sequence: 'notes_id_seq');
 		$intent = $session->create(['title' => 'draft'], $notes);
 
@@ -107,7 +119,10 @@ final class GeneratedIdentityTest extends TestCase
 			['draft'],
 		)->willReturn(1);
 		$connection->expects(self::once())->method('lastInsertId')->willReturn('42');
-		$connection->expects(self::once())->method('fetchAll')->willReturnCallback(static function (string $sql, array $params): array {
+		$connection->expects(self::exactly(2))->method('fetchAll')->willReturnCallback(static function (string $sql, array $params): array {
+			if (str_contains($sql, 'information_schema')) {
+				return [['key_name' => 'note_key', 'engine' => 'InnoDB', 'extra' => 'auto_increment']];
+			}
 			self::assertStringContainsString('`note_key`', $sql);
 			self::assertStringContainsString('`db_stamp`', $sql);
 			self::assertStringContainsString('WHERE', $sql);
@@ -148,7 +163,10 @@ final class GeneratedIdentityTest extends TestCase
 			[42, 'DRAFT'],
 		)->willReturn(1);
 		$connection->expects(self::never())->method('lastInsertId');
-		$connection->expects(self::once())->method('fetchAll')->willReturnCallback(static function (string $sql, array $params): array {
+		$connection->expects(self::exactly(2))->method('fetchAll')->willReturnCallback(static function (string $sql, array $params): array {
+			if (str_contains($sql, 'information_schema')) {
+				return [['key_name' => 'note_key', 'engine' => 'InnoDB', 'extra' => 'auto_increment']];
+			}
 			self::assertStringContainsString('FROM `notes`', $sql);
 			self::assertStringContainsString('WHERE', $sql);
 			self::assertSame(42, $params[0]);
@@ -170,7 +188,10 @@ final class GeneratedIdentityTest extends TestCase
 		$connection = $this->connection(DatabaseFamily::MySQL);
 		$connection->expects(self::never())->method('execute');
 		$connection->expects(self::never())->method('lastInsertId');
-		$connection->expects(self::never())->method('fetchAll');
+		$connection->expects(self::exactly(2))->method('fetchAll')->willReturn(
+			[['key_name' => 'note_key', 'engine' => 'InnoDB', 'extra' => '']],
+			[],
+		);
 		[$session, $notes] = $this->fixture(new Database($connection), generatedStamp: true, keyType: 'string');
 		$session->on(CommandHook::Enrich, static function (Command $command): void {
 			$command->returning->add('stamp');
@@ -251,7 +272,7 @@ final class GeneratedIdentityTest extends TestCase
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
-	public function testSqliteWithoutReturningReadsADefaultKeyByADeclaredUniqueKey(): void
+	public function testDatabaseDiscoversAnAlternateKeyWithoutAnOrmIndex(): void
 	{
 		$pdo = new class ('sqlite::memory:') extends PDO {
 			public function lastInsertId(?string $name = null): string|false
@@ -264,7 +285,7 @@ final class GeneratedIdentityTest extends TestCase
 			note_key TEXT PRIMARY KEY DEFAULT '0042',
 			title TEXT UNIQUE, db_stamp INTEGER DEFAULT 17
 		)");
-		[$session, $notes] = $this->fixture($database, generatedStamp: true, keyType: 'string', uniqueTitle: true);
+		[$session, $notes] = $this->fixture($database, generatedStamp: true, keyType: 'string');
 		$intent = $session->create(['title' => 'draft'], $notes);
 
 		self::assertTrue($session->flush());
@@ -292,7 +313,7 @@ final class GeneratedIdentityTest extends TestCase
 	}
 
 	#[RequiresPhpExtension('pdo_sqlite')]
-	public function testSqliteWithoutReturningRejectsAnAmbiguousLookup(): void
+	public function testAnOrmOnlyUniqueIndexCannotProveDatabaseUniqueness(): void
 	{
 		$database = Database::fromPdo(new PDO('sqlite::memory:'), insertReturning: false);
 		$database->sql("CREATE TABLE notes (note_key TEXT PRIMARY KEY DEFAULT '0042', title TEXT, db_stamp INTEGER DEFAULT 17)");
@@ -302,9 +323,9 @@ final class GeneratedIdentityTest extends TestCase
 
 		try {
 			$session->flush();
-			self::fail('Expected to reject a lookup that matched two rows.');
-		} catch (UnsafeWriteException $failure) {
-			self::assertStringContainsString('could not re-read exactly one row', $failure->getMessage());
+			self::fail('The physical table has no unique title index.');
+		} catch (UnsupportedOperationException $failure) {
+			self::assertStringContainsString('stable unique key', $failure->getMessage());
 		}
 
 		self::assertFalse($intent->hasKey());
