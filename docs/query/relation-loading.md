@@ -44,6 +44,10 @@ Scalar/`all()` selections at a level clear that level's default visible fields (
 
 Nested flat related fields (for example `$u->posts->author->name->as('authorName')` inside `$u->posts->select(...)`) compile into the nested `RepresentationSchema` with a relative `sourcePath`. **Non-field expressions** in nested `select()` (for example `x()->concat($u->posts->title, '!')->as('bang')`) work with JOIN or SEPARATE; they must be aliased. On both JOIN and SEPARATE loads, the runtime joins that related table into the level query (or reuses a loaded to-one child destination) and projects the value onto the nested payload under the alias — without creating a nested relation container unless that relation is also selected/loaded.
 
+A filter on a nested relation affects that selection alone. For example, if `$u->company->where(...)` excludes Acme, the nested `company` is `null` while `$u->company->name->as('companyName')` still returns `'Acme'` when the parent query can see it. Collection scopes still apply.
+
+Flat fields and private computation inputs can reuse a loaded to-one path only when every step is free of filters and pagination. Otherwise the parent query reads the value independently, which may require another join. A custom loader without a bound query source cannot supply that independent value and the fetch raises `RelationLoaderException`.
+
 Nested traversal works through dynamic relation refs:
 
 ```php

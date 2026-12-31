@@ -842,6 +842,24 @@ final class LoadRuntimeLifecycleTest extends TestCase
 		self::assertNotContains('author.id', $selectedFields);
 	}
 
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testConstrainedChildCannotSupplyAFlatFieldForAParentWithoutASqlSource(bool $paginate): void
+	{
+		$query = new SelectQuery($this->makeDynamicDescendantRegistry(FilePosts::class)->getCollection('users'), new DynamicDescendantExecutor());
+		$query->posts->select($query->posts->author->name->as('authorName'));
+		$author = $query->posts->author->select('id');
+		if ($paginate) {
+			$author->offset(1);
+		} else {
+			$author->where($author->id->eq(999));
+		}
+
+		$this->expectException(RelationLoaderException::class);
+		$this->expectExceptionMessage("Flat field 'authorName'");
+		$query->fetchAll();
+	}
+
 	public function testFileEnrichmentFinishesBeforeTheSqlChildAndResetsEachRead(): void
 	{
 		$query = new SelectQuery($this->makeDynamicDescendantRegistry(FilePosts::class)->getCollection('users'), new DynamicDescendantExecutor());
