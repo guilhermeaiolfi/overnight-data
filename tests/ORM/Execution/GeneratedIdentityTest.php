@@ -445,7 +445,7 @@ final class GeneratedIdentityTest extends TestCase
 		$db->sql("INSERT INTO notes VALUES (42, 'draft', 'stored', 'hidden')");
 		$definitions = new Definitions();
 		$notes = $definitions->collection('notes')->primaryKey('id')->policy($policy);
-		$notes->field('id', 'int')->column('note_id');
+		$notes->field('id', 'int')->column('note_id')->autoIncrement(true);
 		$notes->field('title', 'string');
 		$notes->field('note', 'string')->column('internal_note');
 		$notes->field('secret', 'string')->hidden(true);
@@ -487,7 +487,7 @@ final class GeneratedIdentityTest extends TestCase
 		$db->sql("INSERT INTO notes VALUES (42, 'draft')");
 		$definitions = new Definitions();
 		$notes = $definitions->collection('notes')->primaryKey('id')->policy(CreateOnlyNotes::class);
-		$notes->field('id', 'int');
+		$notes->field('id', 'int')->autoIncrement(true);
 		$notes->field('title', 'string');
 		$notes->index('title', unique: true);
 		$registry = $definitions->build();

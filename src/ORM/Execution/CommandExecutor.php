@@ -219,27 +219,33 @@ final class CommandExecutor
 			// A database generator can also describe a default or a trigger-generated value.
 			$autoIncrement = $field->isAutoIncrement() && $generated && ! $field->hasDefault() && $integerIdentity;
 		}
+		$storedValues = $this->storage->encode($col, $resolved);
 		$endpoints = $cmd->getEndpoints();
+		$match = $col->getFields()->getColumnNames($endpoints);
+		$exact = [];
 		if ($endpoints !== []) {
 			$required = [...$pkCols, ...$this->attempt->getReferencedFields($cmd), ...array_column($cmd->getAgreements(), 0)];
 			$returning = $cmd->returning->has('*') ? $col->getVisibleFields() : $returning;
-			$returning = [...$returning, ...array_diff($required, $endpoints)];
+			// An exact integral pair needs only existence. Read non-integral endpoints
+			// back to preserve stored spellings under database equality and custom codecs.
+			foreach ($endpoints as $index => $field) {
+				if (is_int($resolved[$field]) && $storedValues[$match[$index]] === $resolved[$field]) {
+					$exact[$field] = $resolved[$field];
+				}
+			}
+			$returning = [...array_diff($endpoints, array_keys($exact)), ...$returning, ...array_diff($required, $endpoints)];
 		}
 		$returning = in_array('*', $returning, true) ? ['*'] : $col->getFields()->getColumnNames(array_values(array_unique([...$returning, ...$expected])));
 		$expected = $col->getFields()->getColumnNames($expected);
 		$missingPk = $missingPk === null ? null : $col->getFields()->get($missingPk)->getColumn();
-		$storedValues = $this->storage->encode($col, $resolved);
 		$dbCmd = $resolved === []
 			? PersistenceCommand::insertDefaults($table, returning: $returning, generatedIdColumn: $missingPk)
 			: PersistenceCommand::insert($table, $storedValues, $returning, generatedIdColumn: $missingPk);
-		$writeResult = $this->database->executeInsert(
-			$dbCmd,
-			$col->getUniqueKeyColumns(),
-			$autoIncrement,
-			$sequence,
-			match: $col->getFields()->getColumnNames($endpoints),
-		);
+		$writeResult = $match === []
+			? $this->database->executeInsert($dbCmd, $col->getUniqueKeyColumns(), $autoIncrement, $sequence)
+			: $this->database->executeInsertOrMatch($dbCmd, $col->getUniqueKeyColumns(), $match, $autoIncrement, $sequence);
 		$affected = $writeResult->affectedRows;
+		$matched = $match !== [] && $affected === 0 && $writeResult->matchedRows === 1;
 		$returnedRow = $writeResult->firstRow() ?? [];
 		if ($missingPk !== null && ! isset($returnedRow[$missingPk]) && $writeResult->generatedId !== null) {
 			$returnedRow[$missingPk] = $writeResult->generatedId;
@@ -250,11 +256,12 @@ final class CommandExecutor
 		}
 
 		if ($scope !== null) {
-			$access?->verifyRows($col, $scope, [$writeResult->recovered ? $returnedRow : array_replace($storedValues, $returnedRow)]);
+			$confirmed = $matched ? array_intersect_key($storedValues, array_flip($match)) : $storedValues;
+			$access?->verifyRows($col, $scope, [$returnedRow + $confirmed]);
 		}
 
 		$row = $this->storage->decode($col, $returnedRow);
-		$resolved = $writeResult->recovered ? $row : array_replace($resolved, $row);
+		$resolved = $matched ? $row + $exact : array_replace($resolved, $row);
 		if ($nested !== null && $access !== null) {
 			$identity = array_intersect_key($resolved, array_fill_keys($pkCols, true));
 			if ($affected !== 1 || $pkCols === [] || count($identity) !== count($pkCols) || in_array(null, $identity, true)) {
