@@ -12,10 +12,8 @@ use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Join;
 use ON\Data\Query\QuerySourceInterface;
 use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Query\Selection\SelectionItem;
 use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
-use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\ValueNodeInterface;
 use UnitEnum;
@@ -199,15 +197,8 @@ final class ReadOperation
 			if ($expr->getSource() !== $source) {
 				throw AccessDeniedException::forUser($context->user);
 			}
-			$selections->removeWhere(static fn (SelectionItem $candidate) => $candidate === $item);
 			$readable = $this->execution->policies->readableFields($context);
-			foreach (array_intersect($context->collection->getVisibleFields(), $readable) as $name) {
-				$field = $source->field($name);
-				if ($source instanceof RelationRef && $selections->hasNamedExpression($name) && $selections->getNamedExpression($name) !== $field) {
-					throw new InvalidSchemaException("Representation schema already contains path '{$name}'.");
-				}
-				$selections->add($item->withExpression($source instanceof RelationRef ? $field->as($name) : $field));
-			}
+			$selections->expandStar($source, array_intersect($context->collection->getVisibleFields(), $readable));
 		}
 	}
 }

@@ -5,28 +5,20 @@ declare(strict_types=1);
 namespace ON\Data\Query\Selection;
 
 use BackedEnum;
-use InvalidArgumentException;
 use LogicException;
 use ON\Data\Database\Exception\UnsupportedQueryException;
-use ON\Data\Query\Exception\RelationLoaderException;
-use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Expression\AliasedExpression;
-use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
+use ON\Data\Query\Expression\SelectionExpressionInterface;
 use ON\Data\Query\Expression\StarExpression;
-use ON\Data\Query\Expression\SubqueryExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
-use ON\Data\Query\Relation\RelationRef;
-use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\QueryTags;
 use ON\Data\Query\Tag\TaggableItemTrait;
-use ON\Data\Schema\AbstractRelationNode;
 use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\ObjectNode;
 use ON\Data\Schema\RepresentationNodeInterface;
-use ON\Data\Schema\ValueNodeInterface;
 use ON\Database\Query\Tag\TagSet;
 
 final readonly class SelectionItem
@@ -44,7 +36,7 @@ final readonly class SelectionItem
 	 * @param array<string, mixed> $meta
 	 */
 	public function __construct(
-		private ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode $expression,
+		private SelectionExpressionInterface|RepresentationNodeInterface $expression,
 		BackedEnum|string|array|TagSet|null $tags = null,
 		private array $meta = [],
 		bool $resolved = false,
@@ -67,61 +59,7 @@ final readonly class SelectionItem
 		}
 	}
 
-	/**
-	 * Bind a fluent expression to its query level before inserting it.
-	 *
-	 * @internal
-	 * @param array<string, mixed> $meta
-	 */
-	public static function fromExpression(
-		SelectQuery|RelationRef $level,
-		ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|DeferredRef $expression,
-		?string $alias,
-		TagSet $tags,
-		array $meta,
-	): self {
-		if ($expression instanceof SelectQuery) {
-			if ($level instanceof RelationRef) {
-				throw new InvalidArgumentException('Subqueries cannot be selected directly on a relation wrapper.');
-			}
-			$expression = new SubqueryExpression($expression);
-		}
-		if ($expression instanceof DeferredRef) {
-			if ($expression->getSource() !== $level) {
-				throw RelationSelectionException::invalidRelationFieldReference($level->getPath(), $expression->getSelectionKey());
-			}
-			if ($alias !== null) {
-				throw new RelationLoaderException("Dynamic relation '{$expression->getSource()->getName()}' does not support aliased field paths.");
-			}
-
-			return new self($expression, $tags, $meta);
-		}
-
-		if ($alias !== null) {
-			if ($expression instanceof AliasedExpression) {
-				throw new InvalidArgumentException('Selection is already aliased.');
-			}
-			if ($expression instanceof StarExpression) {
-				throw new InvalidArgumentException('Star selections cannot be aliased.');
-			}
-			$expression = $expression->as($alias);
-		} elseif ($level instanceof RelationRef && $expression instanceof FieldRef && $expression->getSource() === $level) {
-			// A relation's own fields have local output names.
-			$expression = $expression->as($expression->getName());
-		}
-
-		$item = new self($expression, $tags, $meta);
-		if ($level instanceof RelationRef && ($field = $item->getFieldRef()) !== null) {
-			$source = $field->getSource();
-			if ($source !== $level && ! ($source instanceof RelationRef && $source->isUnder($level))) {
-				throw RelationSelectionException::invalidRelationFieldReference($level->getPath(), implode('.', $field->getPath()));
-			}
-		}
-
-		return $item;
-	}
-
-	public function getExpression(): ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode
+	public function getExpression(): SelectionExpressionInterface|RepresentationNodeInterface
 	{
 		return $this->expression;
 	}
@@ -179,16 +117,16 @@ final readonly class SelectionItem
 
 	public function getSqlExpression(): ValueExpressionInterface|AliasedExpression|StarExpression
 	{
-		if ($this->expression instanceof RepresentationNodeInterface || $this->expression instanceof DeferredRef) {
-			throw UnsupportedQueryException::forReason("Selection '{$this->getSelectionKey()}' requires query preparation before SQL translation.");
+		if ($this->expression instanceof ValueExpressionInterface || $this->expression instanceof AliasedExpression || $this->expression instanceof StarExpression) {
+			return $this->expression;
 		}
 
-		return $this->expression;
+		throw UnsupportedQueryException::forReason("Selection '{$this->getSelectionKey()}' requires query preparation before SQL translation.");
 	}
 
 	public function rebind(SourceMap $sources): self
 	{
-		if ($this->expression instanceof RepresentationNodeInterface) {
+		if (! $this->expression instanceof SelectionExpressionInterface) {
 			return $this;
 		}
 
@@ -197,7 +135,7 @@ final readonly class SelectionItem
 			return $this->withExpression($expression->as($this->selectionKey), resolved: true);
 		}
 
-		return $expression === $this->expression ? $this : $this->withExpression($expression, resolved: $this->aliasKind === AliasKind::Group);
+		return $expression === $this->expression ? $this : $this->withExpression($expression);
 	}
 
 	public function matches(self $other): bool
@@ -287,8 +225,8 @@ final readonly class SelectionItem
 		return $this->withMeta(array_merge($this->meta, $meta));
 	}
 
-	public function withExpression(ValueExpressionInterface|AliasedExpression|StarExpression|DeferredRef|ValueNodeInterface|AbstractRelationNode $expression, bool $resolved = false): self
+	public function withExpression(SelectionExpressionInterface|RepresentationNodeInterface $expression, ?bool $resolved = null): self
 	{
-		return new self($expression, $this->tags, $this->meta, $resolved);
+		return new self($expression, $this->tags, $this->meta, $resolved ?? $this->aliasKind === AliasKind::Group);
 	}
 }

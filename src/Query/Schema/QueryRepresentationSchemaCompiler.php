@@ -170,10 +170,8 @@ final class QueryRepresentationSchemaCompiler
 			}
 
 			if ($expression instanceof StarExpression) {
-				if ($expression->getSource() === $level) {
-					foreach (FieldNode::defaults($collection, $relation) as $field) {
-						$this->insertField($schema, $field);
-					}
+				foreach ($expression->resolve($level) as $field) {
+					$this->insertField($schema, $field);
 				}
 
 				continue;

@@ -40,17 +40,19 @@ Revisit full path retention if a feature needs to reconstruct the exact links se
 
 `getNodes()` exposes the ordered children. Queries and DTOs compile and lock each level, including relations that use default fields. When a newly added child supplies extra declared fields, tracking extends a separate copy and preserves its groups and computations. Reopening the schema preserves the nodes. Passing children to the constructor locks the entire tree. The one-argument constructor stays mutable for incremental assembly until locked.
 
-Application projections implement `ON\Data\Schema\SelectionInterface`:
+Use `ON\Data\Schema\SelectionInterface` to define an application projection.
 
 ```php
 interface SelectionInterface
 {
     /** @return list<RepresentationNodeInterface> */
-    public function compile(SelectionContext $context): array;
+    public function resolve(SelectionContext $context): array;
 }
 ```
 
-`SelectionContext` exposes `getCollection()`, `getOrigin()`, `field($source, as: ...)`, `object($name, $children)`, `relation($relation, $children, as: ...)`, and `computed($computed)` scoped to the active collection, relation origin, group prefix, and optional caller alias. Every emitted node is verified against collection definitions to enforce provenance, permissions, and collision rules.
+`SelectionContext` exposes `getCollection()`, `getOrigin()`, `field($source, as: ...)`, `object($name, $children)`, `relation($relation, $children, as: ...)`, and `computed($computed)` scoped to the active collection, relation origin, group prefix, and optional caller alias. Build every node through this context. It verifies the binding and rejects duplicate paths. A request can return zero or more nodes in order. An aliased request must return exactly one.
+
+Selection resolution finishes when the request has produced its nodes. For example, selecting a polymorphic relation produces a **deferred relation node** bound to the parent definition. When a read encounters a post or a video, the loader resolves the fields against that destination and applies its access checks. The parent schema stays unchanged.
 
 For PHP computed values, extend `abstract readonly class ON\Data\Schema\Computed` (which implements `SelectionInterface` via `$context->computed($this)`). Declare `name()`, `inputs()` (a list of logical field specs or a map of evaluator keys to logical field specs, including exposed relation fields and flat to-one paths), and `get(array $values): mixed`. All inputs are fetched privately and authorized before evaluation; inputs are never exposed publicly unless selected separately.
 
@@ -144,7 +146,7 @@ Two rows with different slots for product 10 yield two objects even if the query
 
 ### Inside the schema
 
-Use logical names or field definitions for fields. `RelationSelection`, `ObjectSelection`, `Computed`, and custom `SelectionInterface` classes describe composable projection requests compiled into concrete engine nodes (`FieldNode`, `ComputedNode`, `ObjectNode`, `RelationNode`, `DeferredRelationNode`). `getNodes()` returns selected top-level public children in presentation order. Selecting only `products.name` leaves just `name` in the child tree. `getNodes(flatten: true, includeImplicit: true)` also indexes grouped descendants and implicit identity fields used for tracking. Use `getRelation('author')->getRelatedSchema()->getField('name')` to inspect an unaliased `author.name` selection. For a presentation group such as `details.writer`, use `getField('details.writer')` on the current schema.
+Use logical names or field definitions for fields. `RelationSelection`, `ObjectSelection`, `Computed`, and custom `SelectionInterface` classes describe composable projection requests resolved into concrete engine nodes (`FieldNode`, `ComputedNode`, `ObjectNode`, `RelationNode`, `DeferredRelationNode`). `getNodes()` returns selected top-level public children in presentation order. Selecting only `products.name` leaves just `name` in the child tree. `getNodes(flatten: true, includeImplicit: true)` also indexes grouped descendants and implicit identity fields used for tracking. Use `getRelation('author')->getRelatedSchema()->getField('name')` to inspect an unaliased `author.name` selection. For a presentation group such as `details.writer`, use `getField('details.writer')` on the current schema.
 
 ### Rules
 

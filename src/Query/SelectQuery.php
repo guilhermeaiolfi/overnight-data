@@ -36,10 +36,10 @@ use ON\Data\Query\Exception\RelationQueryException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryExpressionException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
-use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
 use ON\Data\Query\Expression\RecordLiteral;
+use ON\Data\Query\Expression\SelectionExpressionInterface;
 use ON\Data\Query\Expression\SourceFieldExpression;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\SubqueryExpression;
@@ -508,7 +508,7 @@ final class SelectQuery implements QuerySourceInterface
 	/**
 	 * Wrap one or more selection items to attach an alias (`->as()`), tags (`->tag()`), or metadata (`->meta()`).
 	 */
-	public function selection(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|SelectionInterface ...$items): Selection
+	public function selection(string|SelectionExpressionInterface|SelectQuery|RelationRef|SelectionInterface ...$items): Selection
 	{
 		if ($items === []) {
 			throw new InvalidArgumentException('SelectQuery::selection() requires at least one item.');
@@ -520,7 +520,7 @@ final class SelectQuery implements QuerySourceInterface
 		return new Selection($this, $items);
 	}
 
-	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|SelectionInterface|Selection ...$expressions): self
+	public function select(string|SelectionExpressionInterface|SelectQuery|RelationRef|SelectionInterface|Selection ...$expressions): self
 	{
 		if ($expressions === []) {
 			throw new InvalidArgumentException('SelectQuery::select() requires at least one expression.');
@@ -532,7 +532,7 @@ final class SelectQuery implements QuerySourceInterface
 	/**
 	 * Replace this query's authored selections while preserving filters, joins, ordering, pagination, and relation constraints.
 	 */
-	public function reselect(string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|SelectionInterface|Selection ...$expressions): self
+	public function reselect(string|SelectionExpressionInterface|SelectQuery|RelationRef|SelectionInterface|Selection ...$expressions): self
 	{
 		if ($expressions === []) {
 			throw new InvalidArgumentException('SelectQuery::reselect() requires at least one expression.');
@@ -542,7 +542,7 @@ final class SelectQuery implements QuerySourceInterface
 	}
 
 	/**
-	 * @param array<array-key, string|ValueExpressionInterface|AliasedExpression|StarExpression|SelectQuery|RelationRef|SelectionInterface|Selection> $expressions
+	 * @param array<array-key, string|SelectionExpressionInterface|SelectQuery|RelationRef|SelectionInterface|Selection> $expressions
 	 */
 	private function applySelectionRequest(array $expressions, bool $replace): self
 	{
@@ -1118,7 +1118,7 @@ final class SelectQuery implements QuerySourceInterface
 			|| $this->relationRefs !== []
 			|| $this->joins !== []
 			|| ! $this->scopeContext->isEmpty()
-			|| $this->selections->hasValueNodes()
+			|| $this->selections->needsExpansion($this)
 		) {
 			return $this->copy();
 		}
@@ -1151,7 +1151,7 @@ final class SelectQuery implements QuerySourceInterface
 	/** @internal Prepare each statement independently, including derived sources. */
 	public function forSqlTranslation(): self
 	{
-		if (! $this->selections->hasValueNodes()) {
+		if (! $this->selections->needsExpansion($this)) {
 			return $this;
 		}
 
@@ -1163,8 +1163,12 @@ final class SelectQuery implements QuerySourceInterface
 
 	private function expandStreamableSelections(): void
 	{
-		// Related stars and streamable ObjectSelections expand onto the execution copy
-		// only, after access checks and schema compilation.
+		// Keep a single local star compact. Mixed selections can overlap its fields.
+		if (count($this->selections) > 1 && ! $this->isDerivedSource()) {
+			$this->selections->expandStar($this);
+		}
+
+		// Expand related stars and streamable groups only on the execution copy.
 		$items = [];
 		$changed = false;
 		foreach ($this->selections->getAll() as $item) {

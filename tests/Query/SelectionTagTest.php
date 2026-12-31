@@ -31,9 +31,28 @@ final class SelectionTagTest extends TestCase
 
 		$group = new SelectionItem($query->title->as('details.title'), resolved: true);
 		$list->add($group->withTags('first')->withMeta(['key' => 1]));
+		$list->add($group->withExpression($query->title->as('details.title'))->withTags('second'));
+		self::assertSame(['first', 'second'], $list->getAll()[1]->getTags());
 		$this->expectException(InvalidArgumentException::class);
 		$this->expectExceptionMessage("Query expression alias 'details.title' is already selected.");
 		$list->add(new SelectionItem($query->title->as('details.title')));
+	}
+
+	public function testExpandedStarLosesOnlyItsDefaultMarkerAndCombinesExplicitTags(): void
+	{
+		$query = $this->makeUsersQuery();
+		$copy = $query->copy();
+		$copy->getSelections()->expandStar($copy, ['title']);
+		self::assertSame(['on.user'], $copy->getSelections()->getAll()[0]->getTags());
+		self::assertTrue($query->getSelections()->hasDefault());
+
+		$query->reselect(
+			$query->selection($query->all())->tag([SelectionTag::DEFAULT, 'api']),
+			$query->selection('title')->tag('card'),
+		);
+		$query->getSelections()->expandStar($query, ['title']);
+		self::assertCount(1, $query->getSelections());
+		self::assertSame(['api', 'card'], $query->getSelections()->getAll()[0]->getTags());
 	}
 
 	public function testDefaultSelectionTagPromotesWhenExplicitlySelectedAndMergesOnDeduplication(): void

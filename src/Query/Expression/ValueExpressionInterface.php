@@ -7,12 +7,10 @@ namespace ON\Data\Query\Expression;
 use ON\Data\Query\Sort\Sort;
 use ON\Data\Query\SourceMap;
 
-interface ValueExpressionInterface
+interface ValueExpressionInterface extends SelectionExpressionInterface
 {
 	/** @return list<ValueExpressionInterface> */
 	public function getScalarInputs(): array;
-
-	public function getSelectionKey(): string;
 
 	public function rebind(SourceMap $sources): self;
 

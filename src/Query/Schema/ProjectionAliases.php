@@ -188,7 +188,7 @@ final class ProjectionAliases
 		} while (str_contains($tail, '.') && self::hasRelation($level, explode('.', $tail, 2)[0]));
 
 		assert($field instanceof FieldRef);
-		$level->getSelections()->apply([$item->withExpression($field->as($tail), resolved: true)], clearDefault: true);
+		$level->getSelections()->apply([$item->withExpression($field->as($tail))], clearDefault: true);
 		$level->load();
 	}
 

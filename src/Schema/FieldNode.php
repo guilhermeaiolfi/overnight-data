@@ -131,10 +131,8 @@ final class FieldNode implements ValueNodeInterface
 	{
 		$collection->assertBuilt('FieldNode::defaults()');
 		$fields = [];
-		foreach ($collection->getFields() as $field) {
-			if (! $field->isHidden()) {
-				$fields[] = self::bind($collection, $origin, $field, $field->getName());
-			}
+		foreach ($collection->getVisibleFields() as $name) {
+			$fields[] = self::bind($collection, $origin, $collection->getFields()->get($name), $name);
 		}
 
 		return $fields;

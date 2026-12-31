@@ -20,9 +20,9 @@ use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Exception\RelationSelectionException;
 use ON\Data\Query\Exception\UnknownQueryMemberException;
-use ON\Data\Query\Expression\AliasedExpression;
 use ON\Data\Query\Expression\DeferredRef;
 use ON\Data\Query\Expression\FieldRef;
+use ON\Data\Query\Expression\SelectionExpressionInterface;
 use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
 use ON\Data\Query\QuerySourceInterface;
@@ -55,6 +55,8 @@ final class RelationRef implements QuerySourceInterface
 	private ?LoaderInterface $loader = null;
 
 	private ?QuerySourceInterface $joinedSource = null;
+
+	private ?StarExpression $star = null;
 
 	/** @var list<array{RelationInterface, QuerySourceInterface}> */
 	private array $joinedSteps = [];
@@ -418,13 +420,13 @@ final class RelationRef implements QuerySourceInterface
 
 	public function star(): StarExpression
 	{
-		return new StarExpression($this);
+		return $this->star ??= new StarExpression($this);
 	}
 
 	/**
 	 * Wrap one or more selection items to attach an alias (`->as()`), tags (`->tag()`), or metadata (`->meta()`).
 	 */
-	public function selection(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface ...$items): Selection
+	public function selection(string|SelectionExpressionInterface|self|SelectionInterface ...$items): Selection
 	{
 		if ($items === []) {
 			throw RelationSelectionException::emptyRelationSelection($this->getPath());
@@ -440,7 +442,7 @@ final class RelationRef implements QuerySourceInterface
 	 * Append selections to this relation level, clearing its default star on
 	 * the first explicit non-bare-relation request — matching {@see SelectQuery::select()}.
 	 */
-	public function select(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface|Selection ...$expressions): self
+	public function select(string|SelectionExpressionInterface|self|SelectionInterface|Selection ...$expressions): self
 	{
 		return $this->applySelectionRequest($expressions, replace: false);
 	}
@@ -449,13 +451,13 @@ final class RelationRef implements QuerySourceInterface
 	 * Replace this relation level's authored selections while preserving its
 	 * filters, ordering, pagination, load strategy, and child relation constraints.
 	 */
-	public function reselect(string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface|Selection ...$expressions): self
+	public function reselect(string|SelectionExpressionInterface|self|SelectionInterface|Selection ...$expressions): self
 	{
 		return $this->applySelectionRequest($expressions, replace: true);
 	}
 
 	/**
-	 * @param array<array-key, string|ValueExpressionInterface|AliasedExpression|StarExpression|self|DeferredRef|SelectionInterface|Selection> $expressions
+	 * @param array<array-key, string|SelectionExpressionInterface|self|SelectionInterface|Selection> $expressions
 	 */
 	private function applySelectionRequest(array $expressions, bool $replace): self
 	{

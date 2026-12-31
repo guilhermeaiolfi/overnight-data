@@ -9,9 +9,13 @@ use BackedEnum;
 use Countable;
 use InvalidArgumentException;
 use IteratorAggregate;
+use ON\Data\Query\Expression\StarExpression;
 use ON\Data\Query\Expression\ValueExpressionInterface;
+use ON\Data\Query\Relation\RelationRef;
+use ON\Data\Query\SelectQuery;
 use ON\Data\Query\SourceMap;
 use ON\Data\Query\Tag\QueryTags;
+use ON\Data\Schema\Exception\InvalidSchemaException;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\ValueNodeInterface;
 use Traversable;
@@ -176,12 +180,54 @@ final class SelectionList implements IteratorAggregate, Countable
 		$this->rebuildAliases();
 	}
 
-	/** @internal */
-	public function hasValueNodes(): bool
+	/**
+	 * Expand in place on the execution copy, merging overlapping explicit fields
+	 * only after their own authorization. The default marker belongs to the star.
+	 *
+	 * @internal
+	 * @param array<int, string>|null $fields
+	 */
+	public function expandStar(SelectQuery|RelationRef $source, ?array $fields = null): void
+	{
+		foreach ($this->entries as $index => $entry) {
+			$expression = $entry->getExpression();
+			if (! $expression instanceof StarExpression || $expression->getSource() !== $source) {
+				continue;
+			}
+
+			$items = [];
+			if ($entry->isDefault()) {
+				$entry = $entry->withoutTags(SelectionTag::DEFAULT) ?? $entry->withTags(SelectionTag::USER);
+			}
+			foreach ($fields ?? $source->getCollection()->getVisibleFields() as $name) {
+				$field = $source->field($name);
+				if ($source instanceof RelationRef && $this->hasNamedExpression($name) && $this->getNamedExpression($name) !== $field) {
+					throw new InvalidSchemaException("Representation schema already contains path '{$name}'.");
+				}
+				$items[] = $entry->withExpression($source instanceof RelationRef ? $field->as($name) : $field);
+			}
+
+			$entries = $this->entries;
+			array_splice($entries, $index, 1, $items);
+			$this->replace(...$entries);
+
+			return;
+		}
+	}
+
+	/** @internal A lone local star already has a direct SQL translation. */
+	public function needsExpansion(SelectQuery $query): bool
 	{
 		foreach ($this->entries as $entry) {
-			if ($entry->getExpression() instanceof ValueNodeInterface) {
+			$expression = $entry->getExpression();
+			if ($expression instanceof ValueNodeInterface) {
 				return true;
+			}
+			if ($expression instanceof StarExpression) {
+				$source = $expression->getSource();
+				if ($source instanceof RelationRef || ($source === $query && count($this->entries) > 1)) {
+					return true;
+				}
 			}
 		}
 
@@ -197,7 +243,13 @@ final class SelectionList implements IteratorAggregate, Countable
 			}
 		}
 
-		return $this->hasValueNodes();
+		foreach ($this->entries as $entry) {
+			if ($entry->getExpression() instanceof ValueNodeInterface) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	public function hasTag(BackedEnum|string $pattern): bool

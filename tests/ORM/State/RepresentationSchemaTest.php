@@ -356,7 +356,7 @@ final class RepresentationSchemaTest extends TestCase
 
 		try {
 			$schema->addSelection(new class () implements SelectionInterface {
-				public function compile(SelectionContext $context): array
+				public function resolve(SelectionContext $context): array
 				{
 					return [
 						$context->field('email', 'extra'),

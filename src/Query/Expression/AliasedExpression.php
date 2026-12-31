@@ -7,7 +7,7 @@ namespace ON\Data\Query\Expression;
 use InvalidArgumentException;
 use ON\Data\Query\SourceMap;
 
-final readonly class AliasedExpression
+final readonly class AliasedExpression implements SelectionExpressionInterface
 {
 	private string $alias;
 

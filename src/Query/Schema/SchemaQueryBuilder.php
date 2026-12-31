@@ -262,7 +262,7 @@ final class SchemaQueryBuilder
 	 * @param array<string, mixed> $meta
 	 * @return list<SelectionItem>
 	 */
-	public static function compileSelection(SelectQuery|RelationRef $level, SelectionInterface $request, ?string $alias, TagSet $tags, array $meta): array
+	public static function resolveSelection(SelectQuery|RelationRef $level, SelectionInterface $request, ?string $alias, TagSet $tags, array $meta): array
 	{
 		if ($level instanceof SelectQuery && $level->isDerivedSource()) {
 			throw new InvalidArgumentException('Derived query sources do not support composable selections.');
@@ -274,7 +274,7 @@ final class SchemaQueryBuilder
 
 		$context = new SelectionContext($level->getCollection(), $origin, as: $alias);
 
-		return self::selectionItems($level, $context->compileSelection($request), $tags, $meta);
+		return self::selectionItems($level, $context->resolveSelection($request), $tags, $meta);
 	}
 
 	/**

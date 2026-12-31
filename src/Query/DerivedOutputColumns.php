@@ -34,7 +34,7 @@ final class DerivedOutputColumns
 	 */
 	public static function names(SelectQuery $query): array
 	{
-		$names = self::collectNames($query);
+		$names = self::collectNames($query->forSqlTranslation());
 		self::assertUnique($query, $names);
 
 		return $names;

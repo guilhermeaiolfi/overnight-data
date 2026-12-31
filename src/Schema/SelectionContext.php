@@ -15,11 +15,11 @@ use ReflectionUnionType;
 use WeakMap;
 
 /**
- * Compilation context passed to {@see SelectionInterface::compile()}.
+ * Resolution context passed to {@see SelectionInterface::resolve()}.
  *
  * Scoped to a collection, optional relation origin, group prefix, and optional
  * caller-supplied local destination override. All built-in and custom selections
- * compile through this context and are verified against definitions.
+ * resolve through this context and are verified against definitions.
  */
 final readonly class SelectionContext
 {
@@ -82,7 +82,7 @@ final readonly class SelectionContext
 
 		$nextPrefix = [...$this->prefix, $local];
 		$resolvedPath = implode('.', $nextPrefix);
-		$compiled = [];
+		$childrenByName = [];
 
 		foreach ($children as $key => $child) {
 			$childAs = is_string($key) ? $key : null;
@@ -94,7 +94,7 @@ final readonly class SelectionContext
 			if (is_string($child) || $child instanceof FieldInterface) {
 				$nodes = [$childContext->field($child)];
 			} elseif ($child instanceof SelectionInterface) {
-				$nodes = $childContext->compileSelection($child);
+				$nodes = $childContext->resolveSelection($child);
 			} else {
 				$label = (string) $key;
 
@@ -109,14 +109,14 @@ final readonly class SelectionContext
 				if ((string) (int) $childName === $childName) {
 					throw new InvalidSchemaException("Invalid child name '{$childName}' on '{$resolvedPath}'.");
 				}
-				if (isset($compiled[$childName])) {
+				if (isset($childrenByName[$childName])) {
 					throw new InvalidSchemaException("Duplicate child '{$childName}' on '{$resolvedPath}'.");
 				}
-				$compiled[$childName] = $node;
+				$childrenByName[$childName] = $node;
 			}
 		}
 
-		return $this->bound(new ObjectNode($resolvedPath, $compiled));
+		return $this->bound(new ObjectNode($resolvedPath, $childrenByName));
 	}
 
 	/**
@@ -211,14 +211,14 @@ final readonly class SelectionContext
 	}
 
 	/**
-	 * Compile a selection and verify every emitted node against definitions and context constraints.
+	 * Resolve a selection and verify every emitted node against definitions and context constraints.
 	 *
 	 * @internal
 	 * @return list<RepresentationNodeInterface>
 	 */
-	public function compileSelection(SelectionInterface $selection): array
+	public function resolveSelection(SelectionInterface $selection): array
 	{
-		$nodes = $selection->compile($this);
+		$nodes = $selection->resolve($this);
 		if (! array_is_list($nodes)) {
 			throw new InvalidSchemaException(sprintf(
 				"Selection '%s' must return an ordered list of representation nodes.",
