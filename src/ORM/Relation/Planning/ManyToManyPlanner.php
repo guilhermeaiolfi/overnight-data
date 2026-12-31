@@ -25,7 +25,6 @@ use ON\Data\ORM\Write\RelationLink;
 use ON\Data\Record\KeyTuple;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
-use ON\Data\Record\RelationCoverage;
 use ON\Data\Record\ValueRef;
 use ON\Database\Query\Expr;
 use RuntimeException;
@@ -161,7 +160,6 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		}
 
 		$ownerRefs = array_map($mutation->owner->ref(...), $ownerKey);
-		$coverage = RelationCoverage::Full;
 		$toLink = [];
 		foreach ($mutation->targets as $target) {
 			[$join] = $this->mergeEndpointRefs($relation, $mutation->owner, $target);
@@ -170,9 +168,6 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			$values = KeyTuple::extract($fields, $join);
 			if (! $unique && $values !== null && ! $planning->getRecords()->query(new RecordSlice($through, $fields, $values))->isEmpty()) {
 				// Retain every existing item and its attributes, including unseen siblings.
-				$knownCoverage ??= $planning->getRecords()->query($through)->where($mutation->owner->references($ownerKey))->getCoverage();
-				$coverage = $knownCoverage === RelationCoverage::Full ? RelationCoverage::Full : RelationCoverage::Partial;
-
 				continue;
 			}
 			if (! $unique && ! $planning->isCreating($mutation->owner) && ! $planning->isCreating($target)) {
@@ -211,10 +206,6 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 
 		foreach ($toLink as $t) {
 			$this->planLink($relation, RelationMutation::link($mutation->owner, $t, $mutation->payload), $planning, replacement: true);
-		}
-
-		if ($through->hasPrimaryKey()) {
-			$planning->coverage($through, $ownerRefs, $coverage);
 		}
 	}
 

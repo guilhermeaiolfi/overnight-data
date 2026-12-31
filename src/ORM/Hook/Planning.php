@@ -13,19 +13,17 @@ use ON\Data\ORM\Relation\Planning\RelationPlannerInterface;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
-use ON\Data\ORM\Write\RelationLink;
 use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordStore;
-use ON\Data\Record\RelationCoverage;
 use ON\Database\Query\SelectBuilder;
 
 final class Planning
 {
 	use HookScope;
 
-	private RelationLink|RelationReplace|null $intent = null;
+	private ?RelationMutation $mutation = null;
 	private ?RecordIndexInterface $records = null;
 
 	/** @internal Run a relation planner with the same scoped capabilities as a planning hook. */
@@ -38,16 +36,14 @@ final class Planning
 	): void {
 		$scope = new self($attempt);
 		$scope->records = $records;
-		$scope->intent = $mutation->source ?? ($mutation->action === 'replace'
-			? new RelationReplace($relation->getName(), $mutation->targets)
-			: new RelationLink($relation->getName(), $mutation->action, $mutation->targets[0]));
+		$scope->mutation = $mutation;
 
 		try {
 			$planner->plan($relation, $mutation, $scope);
 		} finally {
 			$scope->attempt = null;
 			$scope->records = null;
-			$scope->intent = null;
+			$scope->mutation = null;
 		}
 	}
 
@@ -84,14 +80,16 @@ final class Planning
 	public function canMerge(Command $command): bool
 	{
 		$this->active();
-		if (! $this->intent instanceof RelationReplace || $this->intent->submissionPhase === null) {
+		$intent = $this->mutation?->source;
+		if (! $intent instanceof RelationReplace || $intent->submissionPhase === null) {
 			return true;
 		}
 		// A later replacement needs its own link after the intervening writes.
 		if ($command->kind !== ChangeOperation::Create) {
 			return false;
 		}
-		foreach ($command->getRealizedItems() as $item) {
+		foreach ($this->active()->plan->getMutations($command) as $mutation) {
+			$item = $mutation->source;
 			if ($item instanceof RelationReplace && $item->submissionPhase !== null) {
 				return false;
 			}
@@ -128,12 +126,6 @@ final class Planning
 		$this->bind($command);
 	}
 
-	/** @internal @param array<string, mixed> $fields */
-	public function coverage(CollectionInterface $collection, array $fields, RelationCoverage $coverage): void
-	{
-		$this->active()->markCoverageOnCommit($collection, array_keys($fields), array_values($fields), $coverage);
-	}
-
 	public function primaryCommandFor(Record $record): ?Command
 	{
 		return $this->active()->primaryCommandFor($record);
@@ -147,7 +139,11 @@ final class Planning
 
 	private function bind(?Command $command): ?Command
 	{
-		return $this->intent === null ? $command : $command?->realizes($this->intent);
+		if ($command !== null && $this->mutation !== null) {
+			$this->active()->plan->bind($command, $this->mutation);
+		}
+
+		return $command;
 	}
 
 	public function replacePrimaryCommand(ChangeSet $source, Command $replacement): void

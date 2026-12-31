@@ -9,6 +9,7 @@ use function array_values;
 use function is_array;
 use LogicException;
 use ON\Data\ORM\Representation\RepresentationTracker;
+use ON\Data\Query\Result\RelationBinding;
 use ON\Data\Record\Record;
 use ON\Data\Schema\FieldNode;
 use WeakMap;
@@ -29,12 +30,14 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 
 	/** @var WeakMap<object, array<string, mixed>> */
 	private WeakMap $relations;
+	/** @var array<array-key, array<string, true>> Selected or discovered relations across projections. */
+	private array $observed = [];
 
 	/** @var WeakMap<object, array<string, FieldNode>> */
 	private WeakMap $extendedFields;
 
-	/** @var list<DiscoveredRelation> */
-	private array $newRelations = [];
+	/** @var WeakMap<object, array<string, RelationBinding>> */
+	private WeakMap $bindings;
 
 	/** @var list<CreatedDto> */
 	private array $createdDtos = [];
@@ -53,6 +56,7 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 		$this->equivalent = new WeakMap();
 		$this->scalars = new WeakMap();
 		$this->relations = new WeakMap();
+		$this->bindings = new WeakMap();
 		$this->extendedFields = new WeakMap();
 	}
 
@@ -91,11 +95,17 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 		$this->scalars[$dto] = $values;
 	}
 
-	public function recordRelation(object $dto, string $relationPath, mixed $value): void
+	public function recordRelation(object $dto, string $relationPath, mixed $value, Record $owner, string $name): void
 	{
 		$this->assertOpen();
+		$this->observed[$owner->getIdentity()][$name] = true;
 		$this->relations[$dto] ??= [];
 		$this->relations[$dto][$relationPath] = is_array($value) ? array_values($value) : $value;
+	}
+
+	public function observes(Record $owner, string $name): bool
+	{
+		return isset($this->observed[$owner->getIdentity()][$name]);
 	}
 
 	/** @var array<array-key, array<string, list<Record>>> */
@@ -159,10 +169,11 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 		return $this->extendedFields[$dto] ?? [];
 	}
 
-	public function recordNewRelation(DiscoveredRelation $relation): void
+	public function recordBinding(object $dto, string $property, RelationBinding $binding): void
 	{
 		$this->assertOpen();
-		$this->newRelations[] = $relation;
+		$this->bindings[$dto] ??= [];
+		$this->bindings[$dto][$property] = $binding;
 	}
 
 	/**
@@ -195,8 +206,8 @@ final class SyncObservationSnapshot implements SyncObservationInterface
 		}
 	}
 
-	public function newRelations(): array
+	public function getRelationBindings(object $dto): array
 	{
-		return $this->newRelations;
+		return $this->bindings[$dto] ?? [];
 	}
 }

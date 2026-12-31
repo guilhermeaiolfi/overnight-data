@@ -69,7 +69,6 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 			foreach ($targets as $child) {
 				$fk->link($owner, $child);
 			}
-			$planning->coverage($childCol, $fkMap, RelationCoverage::Full);
 
 			return;
 		}
@@ -124,8 +123,6 @@ final readonly class HasManyPlanner implements RelationPlannerInterface
 		foreach ($targets as $child) {
 			$fk->link($owner, $child);
 		}
-
-		$planning->coverage($childCol, $fkMap, RelationCoverage::Full);
 	}
 
 	/**

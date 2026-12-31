@@ -30,7 +30,7 @@ use ON\Data\ORM\Persistence\SessionAccess;
 use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Reconciliation\PublishedRecordChanges;
-use ON\Data\Record\RecordSlice;
+use ON\Data\ORM\Sync\SyncObservationSnapshot;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\ValueRef;
 use ON\Data\Support\ServiceResolverInterface;
@@ -87,6 +87,7 @@ final class FlushExecutor
 		?Closure $onCommitted = null,
 		?Closure $onReconciliationFailed = null,
 		?Closure $onDiscarded = null,
+		?SyncObservationSnapshot $observations = null,
 	): bool {
 		if ($this->indeterminate) {
 			throw new LogicException('Transaction outcome is indeterminate. Verify the database and open a new Session.');
@@ -99,7 +100,7 @@ final class FlushExecutor
 
 		try {
 			$this->assertIdleConnection();
-			$execute = function (?RecordStore $working) use ($attempt, $hooks, $services, $rollback, &$callbackStarted, &$stage): array {
+			$execute = function (?RecordStore $working) use ($attempt, $hooks, $services, $rollback, $observations, &$callbackStarted, &$stage): PublishedRecordChanges {
 				$callbackStarted = true;
 				$working ??= new RecordStore();
 				$attempt->useTransaction($working);
@@ -145,13 +146,7 @@ final class FlushExecutor
 				}
 
 				$stage = 'execution';
-				foreach ($attempt->pendingCoverageMarks() as $mark) {
-					$values = [];
-					foreach ($mark['values'] as $value) {
-						$values[] = $value instanceof ValueRef ? $attempt->readReference($value) : $value;
-					}
-					$working->markCoverage(new RecordSlice($mark['collection'], $mark['columns'], $values), $mark['coverage']);
-				}
+				$publication = PublishedRecordChanges::capture($attempt, $working, $observations);
 
 				$stage = 'before_commit';
 				$handlers = $hooks?->handlersForAttempt(ReportHook::BeforeCommit, $attempt->participatingCollections()) ?? [];
@@ -167,11 +162,11 @@ final class FlushExecutor
 
 				$stage = 'commit';
 
-				return $attempt->getChangedFields();
+				return $publication;
 			};
 
-			$transaction = fn (?RecordStore $working): array => $this->database->transaction(static fn () => $execute($working));
-			$publishedFields = $attempt->recordStore === null
+			$transaction = fn (?RecordStore $working): PublishedRecordChanges => $this->database->transaction(static fn () => $execute($working));
+			$publication = $attempt->recordStore === null
 				? $transaction(null)
 				: $attempt->recordStore->transaction($transaction);
 		} catch (Throwable $e) {
@@ -208,18 +203,17 @@ final class FlushExecutor
 			$attempt->useTransaction(null);
 		}
 
-		return $this->completeCommit($attempt, $publishedFields, $hooks, $onCommitted, $onReconcile, $onReconciliationFailed);
+		return $this->completeCommit($attempt, $publication, $hooks, $onCommitted, $onReconcile, $onReconciliationFailed);
 	}
 
 	/**
-	 * @param array<array-key, array<string, true>> $publishedFields
 	 * @param ?Closure(): void $onCommitted
 	 * @param ?Closure(PublishedRecordChanges): void $onReconcile
 	 * @param ?Closure(Throwable): void $onReconciliationFailed
 	 */
 	private function completeCommit(
 		Attempt $attempt,
-		array $publishedFields,
+		PublishedRecordChanges $publication,
 		?HookRegistry $hooks,
 		?Closure $onCommitted,
 		?Closure $onReconcile,
@@ -243,7 +237,7 @@ final class FlushExecutor
 				$attempt->recordStore?->unlock();
 			}
 
-			$onReconcile?->__invoke(new PublishedRecordChanges($publishedFields, $attempt->appliedUnlinks(), $attempt));
+			$onReconcile?->__invoke($publication);
 			$reconciled = true;
 		} catch (Throwable $e) {
 			$postCommitError = $e;

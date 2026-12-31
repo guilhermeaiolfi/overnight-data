@@ -204,7 +204,7 @@ final class LoadRuntime
 		return $this->getBuilder()->processRoot($this->rootBranch, $rows);
 	}
 
-	/** @return array<int|string, array{members: list<Record>, coverage: RelationCoverage}> */
+	/** @return array<int|string, array{members: list<Record>, coverage: RelationCoverage, slices: array}> */
 	public function fetchMembership(string $name): array
 	{
 		try {
@@ -220,7 +220,11 @@ final class LoadRuntime
 				foreach ($branch->returnsMany() ? $items : ($items === null ? [] : [$items]) as $item) {
 					$members[] = is_array($item) ? $item['target'] : $item;
 				}
-				$result[$owner->getIdentity()] = ['members' => $members, 'coverage' => $level->getCoverage($owner)];
+				$result[$owner->getIdentity()] = [
+					'members' => $members,
+					'coverage' => $level->getCoverage($owner),
+					'slices' => $level->getSlices($owner),
+				];
 			}
 
 			return $result;

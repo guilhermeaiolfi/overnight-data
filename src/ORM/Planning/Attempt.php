@@ -33,7 +33,6 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
-use ON\Data\Record\RelationCoverage;
 use ON\Data\Record\ValueRef;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Query\SelectBuilder;
@@ -63,7 +62,7 @@ final class Attempt
 	/** @var list<ChangeSet> */
 	private array $scheduled = [];
 
-	private readonly Plan $plan;
+	public readonly Plan $plan;
 
 	private ?Command $planningPrimary = null;
 
@@ -108,9 +107,6 @@ final class Attempt
 
 		return $removed;
 	}
-
-	/** @var list<array{collection: CollectionInterface, columns: list<string>, values: list<mixed>, coverage: RelationCoverage}> */
-	private array $coverageOnCommit = [];
 
 	/** @var array<int, bool> ChangeSet object IDs whose strategy has already been replaced. */
 	private array $replacedStrategies = [];
@@ -169,35 +165,6 @@ final class Attempt
 	public function reference(Key $key): Record
 	{
 		return ($this->references ??= new RecordStore())->identify($key);
-	}
-
-	/**
-	 * Record a coverage mark to publish into RecordStore only after COMMIT.
-	 *
-	 * @param list<string> $columns
-	 * @param list<mixed> $values
-	 */
-	public function markCoverageOnCommit(
-		CollectionInterface $collection,
-		array $columns,
-		array $values,
-		RelationCoverage $coverage,
-	): void {
-		$this->coverageOnCommit[] = [
-			'collection' => $collection,
-			'columns' => $columns,
-			'values' => $values,
-			'coverage' => $coverage,
-		];
-	}
-
-	/**
-	 * @internal
-	 * @return list<array{collection: CollectionInterface, columns: list<string>, values: list<mixed>, coverage: RelationCoverage}>
-	 */
-	public function pendingCoverageMarks(): array
-	{
-		return $this->coverageOnCommit;
 	}
 
 	/**
@@ -653,13 +620,13 @@ final class Attempt
 		return $batch;
 	}
 
-	public function query(CollectionInterface $collection, Closure $check): SelectQuery
+	public function query(CollectionInterface $collection, ?Closure $check = null): SelectQuery
 	{
 		if ($this->transaction === null || $this->query === null) {
 			throw new LogicException('Transaction queries require an active Session flush.');
 		}
 
-		return ($this->query)($collection, $check);
+		return ($this->query)($collection, $check ?? fn () => $this->transaction ?? throw new LogicException('Transaction has ended.'));
 	}
 
 	public function useTransaction(?RecordStore $store): void

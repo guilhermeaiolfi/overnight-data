@@ -921,7 +921,7 @@ final class SelectQuery implements QuerySourceInterface
 
 	/**
 	 * @internal Read scoped membership without projecting DTOs.
-	 * @return array<int|string, array{members: list<Record>, coverage: RelationCoverage}>
+	 * @return array<int|string, array{members: list<Record>, coverage: RelationCoverage, slices: array}>
 	 */
 	public function fetchMembership(string $name): array
 	{

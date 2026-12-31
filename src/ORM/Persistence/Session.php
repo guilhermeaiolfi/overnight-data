@@ -37,8 +37,6 @@ use ON\Data\ORM\Hook\HookDispatcher;
 use ON\Data\ORM\Hook\HookPointInterface;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\HooksInterface;
-use ON\Data\ORM\Hook\PlanHook;
-use ON\Data\ORM\Hook\ReportHook;
 use ON\Data\ORM\Hook\SyncHook;
 use ON\Data\ORM\Hook\TransactionQueryExecutor;
 use ON\Data\ORM\Planning\Attempt;
@@ -48,7 +46,6 @@ use ON\Data\ORM\Reconciliation\Reconciler;
 use ON\Data\ORM\Reconciliation\ReconciliationReport;
 use ON\Data\ORM\Relation\RelationDispatcher;
 use ON\Data\ORM\Relation\RelationMetadataResolver;
-use ON\Data\ORM\Relation\RelationReadback;
 use ON\Data\ORM\Representation\RepresentationAttacher;
 use ON\Data\ORM\Representation\RepresentationTracker;
 use ON\Data\ORM\Support\FieldValues;
@@ -848,10 +845,6 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			return $collection === null ? [] : $install($collection, $hooks);
 		});
 
-		$readback = new RelationReadback();
-		$hooks->on(PlanHook::Plan, fn (ChangeSet $change) => $readback->observe($change, $this->representations));
-		$hooks->on(ReportHook::BeforeCommit, fn () => $readback->fetch($this));
-
 		$stage = 'execution';
 		/** @var list<WriteIntent|PendingBulkWrite|ChangeSet|Record|PendingReplacement|array{owner: Record, change: RelationLink}> $batch */
 		$batch = [];
@@ -932,11 +925,11 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$forceRollback,
 			$hooks,
 			$this->services,
-			onReconcile: function (PublishedRecordChanges $publication) use ($evidence, $readback): void {
+			observations: $evidence,
+			onReconcile: function (PublishedRecordChanges $publication) use ($evidence): void {
 				$evidence->acceptEquivalent($this->representations);
 				$this->lastReconciliation = $this->reconciler->reconcile(
 					$this->representations,
-					$readback,
 					$publication,
 					$evidence,
 				);

@@ -50,7 +50,7 @@ final class NestedWriteAuthorizationTest extends TestCase
 
 	#[TestWith([false])]
 	#[TestWith([true])]
-	public function testInverseObservationDoesNotAuthorizeAnExtraRealizedLink(bool $extraLink): void
+	public function testInverseObservationDoesNotAuthorizeADifferentParent(bool $extraLink): void
 	{
 		[$database, $session, $news] = $this->fixture(withInverse: true);
 		$observed = [];
@@ -59,15 +59,12 @@ final class NestedWriteAuthorizationTest extends TestCase
 				$observed[] = $link->relation;
 			}
 		});
-		$session->forCollection('images')->on(CommandHook::Enrich, static function (Command $command) use ($news, $extraLink): void {
+		$session->forCollection('images')->on(CommandHook::Enrich, static function (Command $command) use ($extraLink): void {
 			$links = array_values(array_filter($command->getObservedItems(), static fn ($item) => $item instanceof RelationLink));
 			self::assertCount(1, $links);
 			self::assertSame('news', $links[0]->relation);
 			if ($extraLink) {
-				$child = $command->getRecord();
-				self::assertNotNull($child);
-				$extra = ChangeSet::relational($child, Origin::Inferred);
-				$command->realizes($extra->link('news', new Record($news), Origin::Inferred));
+				$command->values->set('news_id', 99, Origin::Inferred);
 			}
 		});
 		$this->submit($session, $news, (object) ['caption' => 'Cover']);

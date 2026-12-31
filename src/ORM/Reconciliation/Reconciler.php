@@ -19,10 +19,8 @@ use function ON\Data\Mapper\map;
 use ON\Data\Mapper\Policy\RejectUnknownKeysPolicy;
 use ON\Data\Mapper\PropertySnapshot;
 use ON\Data\ORM\Relation\RelationDispatcher;
-use ON\Data\ORM\Relation\RelationReadback;
 use ON\Data\ORM\Representation\RepresentationAttacher;
 use ON\Data\ORM\Representation\RepresentationTracker;
-use ON\Data\ORM\Sync\DiscoveredRelation;
 use ON\Data\ORM\Sync\SyncObservationInterface;
 use ON\Data\Query\Result\MaterializedFields;
 use ON\Data\Query\Result\RecordRepresentation;
@@ -61,7 +59,6 @@ final class Reconciler
 	 */
 	public function reconcile(
 		RepresentationTracker $representations,
-		RelationReadback $readback,
 		PublishedRecordChanges $publication,
 		SyncObservationInterface $evidence,
 	): ReconciliationReport {
@@ -89,17 +86,16 @@ final class Reconciler
 			$createdDtoIds[spl_object_id($dto)] = true;
 		}
 
-		$this->seedCommittedRelationBaselines($representations, $evidence->newRelations(), $publication);
 		foreach ($representations->participating($evidence) as $dto => ['tracked' => $tracked]) {
 			$representations->attach($dto, $this->refreshSources($tracked, $publication->fields));
 		}
 
 		foreach ($representations->participating($evidence) as $dto => ['tracked' => $tracked, 'includeRelations' => $includeRelations]) {
 			$dtoOid = spl_object_id($dto);
-			$reconcileRelations = $includeRelations && $tracked->getRelations() !== [];
+			$relations = $includeRelations ? $tracked->getRelations() + $evidence->getRelationBindings($dto) : [];
 			$reconcileScalars = ! isset($createdDtoIds[$dtoOid])
 				&& array_filter($tracked->getSources(), static fn (Record $record): bool => isset($publication->fields[$record->getIdentity()])) !== [];
-			if (! $reconcileScalars && ! $reconcileRelations) {
+			if (! $reconcileScalars && $relations === []) {
 				continue;
 			}
 
@@ -117,14 +113,14 @@ final class Reconciler
 				$tracked = $this->reconcileScalars($dto, $tracked, $reader, $publication->fields, $evidence, $issues);
 			}
 
-			if ($reconcileRelations) {
+			if ($relations !== []) {
 				$tracked = $this->reconcileRelations(
 					$dto,
 					$tracked,
 					$reader->read($dto),
 					$reader,
 					$representations,
-					$readback,
+					$relations,
 					$publication,
 					$evidence,
 					$issues,
@@ -137,49 +133,12 @@ final class Reconciler
 		return new ReconciliationReport($issues);
 	}
 
-	/** @param list<DiscoveredRelation> $relations */
-	private function seedCommittedRelationBaselines(RepresentationTracker $representations, array $relations, PublishedRecordChanges $publication): void
-	{
-		foreach ($relations as $relation) {
-			$tracked = $representations->getRepresentation($relation->dto);
-			$property = $relation->property;
-			if ($tracked === null || $representations->isIgnored($relation->dto) || $tracked->getRelation($property) !== null) {
-				continue;
-			}
-			$members = array_filter(array_map($publication->getRecord(...), $relation->members), fn (Record $member): bool => ! $this->records->isDeleted($member));
-			if ($members === [] && $relation->members !== []) {
-				continue;
-			}
-
-			$singular = $relation->singular;
-			$representations->trackRelation(
-				$relation->dto,
-				$property,
-				$singular ? RelationCoverage::Full : RelationCoverage::Partial,
-				$members,
-				singular: $singular,
-				filtered: ! $singular,
-				relationName: $relation->relationName,
-			);
-		}
-	}
-
 	/** @param array<array-key, array<string, true>> $published */
 	private function refreshSources(RecordRepresentation $view, array $published): RecordRepresentation
 	{
 		$current = fn (Record $record): Record => isset($published[$record->getIdentity()]) ? $this->records->getCurrent($record) : $record;
-		$relations = $view->getRelationBaselines();
-		foreach ($relations as $path => $entry) {
-			$relations[$path]['members'] = array_map($current, $entry['members']);
-			foreach ($entry['occurrences'] ?? [] as $id => $pair) {
-				$relations[$path]['occurrences'][$id] = array_map($current, $pair);
-			}
-		}
 
-		return $view->withBindings(
-			relations: array_map(RelationBinding::fromObservation(...), $relations),
-			sources: array_map($current, $view->getSources()),
-		);
+		return $view->withBindings(sources: array_map($current, $view->getSources()));
 	}
 
 	/**
@@ -382,6 +341,7 @@ final class Reconciler
 
 	/**
 	 * @param array<string, mixed> $props
+	 * @param array<string, RelationBinding> $relations
 	 * @param list<ReconciliationIssue> $issues
 	 */
 	private function reconcileRelations(
@@ -390,12 +350,19 @@ final class Reconciler
 		array $props,
 		PropertySnapshot $reader,
 		RepresentationTracker $representations,
-		RelationReadback $readback,
+		array $relations,
 		PublishedRecordChanges $publication,
 		SyncObservationInterface $evidence,
 		array &$issues,
 	): RecordRepresentation {
-		$baselines = $tracked->getRelationBaselines();
+		$baselines = [];
+		foreach ($relations as $path => $binding) {
+			$baselines[$path] = $binding->getObservation();
+			$baselines[$path]['members'] = array_map($publication->getRecord(...), $binding->getMembers());
+			foreach ($baselines[$path]['occurrences'] ?? [] as $identity => $pair) {
+				$baselines[$path]['occurrences'][$identity] = array_map($publication->getRecord(...), $pair);
+			}
+		}
 		$rec = $tracked->getRootRecord();
 		$ownerUnlinks = $publication->unlinks[$rec->getIdentity()] ?? [];
 		foreach ($baselines as $relProp => $meta) {
@@ -413,7 +380,7 @@ final class Reconciler
 				continue;
 			}
 
-			$nav = $readback->getMembership($rec, $relDef);
+			$nav = $publication->getMembership($rec, $relDef);
 			if ($nav === null) {
 				$nav = RelationDispatcher::navigate($relDef, $rec, $this->records, $this->services);
 			} else {

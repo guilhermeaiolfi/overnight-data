@@ -19,7 +19,6 @@ use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\FieldRef;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
-use ON\Data\ORM\Write\RelationReplace;
 use ON\Data\Query\Condition\ConditionTag;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
@@ -66,9 +65,6 @@ final class Command
 
 	/** @var list<Command> Commands that must execute before this one (deduplicated by identity). */
 	private array $after = [];
-
-	/** @var list<ChangeSet|RelationLink|RelationReplace> */
-	private array $realizes = [];
 
 	/** @var list<ChangeSet|RelationLink> */
 	private array $observes = [];
@@ -136,8 +132,6 @@ final class Command
 				$cmd->explicitUserConditions[] = $userCondition;
 			}
 		}
-
-		$cmd->realizes($change);
 
 		return $cmd;
 	}
@@ -288,24 +282,6 @@ final class Command
 	public function getDependencies(): array
 	{
 		return $this->after;
-	}
-
-	public function realizes(ChangeSet|RelationLink|RelationReplace ...$items): self
-	{
-		$this->assertMutable();
-		foreach ($items as $item) {
-			if (! in_array($item, $this->realizes, true)) {
-				$this->realizes[] = $item;
-			}
-		}
-
-		return $this;
-	}
-
-	/** @return list<ChangeSet|RelationLink|RelationReplace> */
-	public function getRealizedItems(): array
-	{
-		return $this->realizes;
 	}
 
 	/** @internal Records inverse observations for a relation effect this command realizes. */

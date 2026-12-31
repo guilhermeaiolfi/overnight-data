@@ -86,7 +86,5 @@ final readonly class HasOnePlanner implements RelationPlannerInterface
 					->expect(ExpectedAffectedRows::exactly(1));
 			}
 		}
-
-		$planning->coverage($relation->getCollection(), $ownerValues, RelationCoverage::Full);
 	}
 }

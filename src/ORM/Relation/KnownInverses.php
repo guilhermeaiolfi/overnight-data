@@ -29,7 +29,6 @@ use ON\Data\Query\Relation\Loader\MatchesByKeyInterface;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
-use function spl_object_id;
 
 /** Exposes inverse deltas to hooks and to the commands that perform the write. */
 final class KnownInverses
@@ -42,7 +41,6 @@ final class KnownInverses
 		Attempt $attempt,
 		?HookRegistry $hooks,
 	): void {
-		$sources = [];
 		$explicit = [];
 		foreach ($changes as $change) {
 			$owner = $change->getRecord();
@@ -50,7 +48,6 @@ final class KnownInverses
 				continue;
 			}
 			foreach ($change->getRelations() as $delta) {
-				$sources[spl_object_id($delta)] = $owner;
 				$explicit[$owner->getIdentity()][$delta->relation][] = $delta;
 			}
 		}
@@ -58,9 +55,10 @@ final class KnownInverses
 		$observations = [];
 		$links = [];
 		foreach ($commands as $command) {
-			foreach ($command->getRealizedItems() as $delta) {
-				$owner = $sources[spl_object_id($delta)] ?? null;
-				if ($owner === null) {
+			foreach ($attempt->plan->getMutations($command) as $mutation) {
+				$owner = $mutation->owner;
+				$delta = $mutation->source;
+				if ($delta === null) {
 					continue;
 				}
 				$relation = $owner->collection->getRelation($delta->relation);

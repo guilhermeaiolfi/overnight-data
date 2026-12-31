@@ -16,6 +16,7 @@ use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
+use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -41,6 +42,31 @@ final class CorrelatedPublicationTest extends TestCase
 			yield $label => [$exclusive, $bulk, false];
 			yield str_replace('before', 'after', $label) => [$exclusive, $bulk, true];
 		}
+	}
+
+	public function testLaterBulkMoveInvalidatesTheEmptySliceEvenWhenTheIncomingRowWasNeverLoaded(): void
+	{
+		[$database, $registry, $session] = $this->fixture(false);
+		$authors = $registry->getCollection('authors');
+		$posts = $registry->getCollection('posts');
+		$owner = $session->load($authors, ['id' => 2]);
+		$relation = $authors->getRelation('posts');
+		$session->loadRelation($relation, [2]);
+		$slice = $session->recordStore->query($posts)->where('author', 2);
+		self::assertSame(RelationCoverage::Full, $slice->getCoverage());
+
+		$session->relation($owner, 'posts')->replace([]);
+		$bulk = $session->bulk($posts);
+		$bulk->where($bulk->field('id')->eq(10))->update(['author' => 2]);
+		self::assertFalse($session->flush(forceRollback: true));
+		self::assertSame(RelationCoverage::Full, $slice->getCoverage());
+		self::assertTrue($slice->isEmpty());
+
+		self::assertTrue($session->flush());
+		self::assertSame(['id' => 10], $database->fetchOne('SELECT id FROM posts WHERE author_id = 2'));
+		self::assertNotSame(RelationCoverage::Full, $slice->getCoverage());
+		self::assertSame([10], array_map(static fn (Record $row) => $row->get('id'), $session->loadRelation($relation, [2])));
+		self::assertSame(RelationCoverage::Full, $slice->getCoverage());
 	}
 
 	#[DataProvider('replaceOrders')]
