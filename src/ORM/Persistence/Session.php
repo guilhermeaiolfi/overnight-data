@@ -157,7 +157,6 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$this->database,
 			$this->access,
 			$this->gateway,
-			$this->execution->behaviors,
 		);
 		$this->attacher = new RepresentationAttacher($this->recordStore, $this->representations, $this->gateway, $this->bindCollection(...));
 		$this->reconciler = new Reconciler($this->gateway, $this->services, $this->attacher, $this->recordStore);
@@ -868,10 +867,11 @@ final class Session implements HooksInterface, WritableQuerySessionInterface
 			$this->execution->user,
 			defaults: [FieldGenerators::class => []],
 		);
-		$hooks = $this->hooks->forAttempt(function (string $name, HookRegistry $hooks) use ($install): array {
+		$hooks = $this->hooks->forAttempt(function (string $name, CollectionHooks $hooks) use ($install): void {
 			$collection = $this->registry?->resolveCollection($name);
-
-			return $collection === null ? [] : $install($collection, $hooks);
+			if ($collection !== null) {
+				$install($collection, $hooks);
+			}
 		});
 
 		$stage = 'execution';

@@ -8,7 +8,7 @@ use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\ORM\Hook\HooksInterface;
 
-/** Registers collection-local V2 hooks for one flush attempt. */
+/** Registers collection-local hooks for one flush attempt. */
 interface WriteBehaviorInterface
 {
 	/** @param array<string, mixed> $options */

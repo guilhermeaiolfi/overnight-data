@@ -13,10 +13,10 @@ use ON\Data\Definition\DefinitionMetadata;
 use ON\Data\Definition\Registry;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
-use ON\Data\ORM\Hook\HookRegistry;
+use ON\Data\ORM\Hook\HooksInterface;
 use ON\Data\Support\ServiceResolverInterface;
 use ON\Data\Support\SimpleServiceResolver;
-use ReflectionClass;
+use ReflectionMethod;
 use UnitEnum;
 use WeakMap;
 
@@ -270,61 +270,27 @@ final class BehaviorResolver
 	 * @internal
 	 * @param Closure(): DataRuntime $runtime
 	 * @param array<class-string<Behavior>, array<string, mixed>> $defaults
-	 * @return Closure(CollectionInterface, HookRegistry): array<class-string, true>
+	 * @return Closure(CollectionInterface, HooksInterface): void
 	 */
 	public function writeHookInstaller(Closure $runtime, mixed $user, array $defaults = []): Closure
 	{
 		$handlers = new BehaviorHandlers($this->services);
 		$defaults = $this->activeRegistrations($defaults);
 
-		return function (CollectionInterface $collection, HookRegistry $hooks) use ($runtime, $user, $handlers, $defaults): array {
-			$registered = [];
-			$name = $collection->getName();
+		return function (CollectionInterface $collection, HooksInterface $hooks) use ($runtime, $user, $handlers, $defaults): void {
 			$registrations = $this->registryRegistrations($collection->getRegistry()) + $this->collectionRegistrations($collection);
 			foreach (array_replace($defaults, $registrations) as $class => $options) {
-				if (! is_a($class, WriteBehaviorInterface::class, true)) {
-					continue;
-				}
-				$handler = $handlers->get($class);
-				$count = $hooks->collectionHandlerCount($name);
-				$handler->register($hooks->forCollection($collection), $collection, $options, $user, $runtime());
-				if ($hooks->collectionHandlerCount($name) > $count) {
-					$registered[$class] = true;
-				}
-			}
-
-			return $registered;
-		};
-	}
-
-	/**
-	 * @internal Reject legacy write lifecycle methods that the ORM persistence session cannot dispatch.
-	 * @param array<class-string, true> $registered
-	 */
-	public function assertSupportsSessionWrites(CollectionInterface $collection, array $registered = []): void
-	{
-		$registrations = [
-			RegistryBehavior::class => $this->registryRegistrations($collection->getRegistry()),
-			Behavior::class => $this->collectionRegistrations($collection),
-		];
-		foreach ($registrations as $base => $specs) {
-			foreach ($specs as $class => $_) {
-				if (isset($registered[$class])) {
-					continue;
-				}
-				$handler = new ReflectionClass($class);
-				foreach (['handle', 'beforeFlush', 'planOperation', 'transform', 'beforeCommit', 'afterCommit', 'afterFlushCommit', 'afterFlushRollback'] as $method) {
-					if ($handler->hasMethod($method) && $handler->getMethod($method)->getDeclaringClass()->getName() !== $base) {
-						throw new LogicException(sprintf(
-							"Cannot write to collection '%s' through ORM Persistence Session while legacy behavior %s::%s() is active.",
-							$collection->getName(),
-							$class,
-							$method,
-						));
+				// An ignored delete transformation could turn a soft delete into a physical one.
+				foreach (['beforeFlush', 'planOperation', 'transform', 'beforeCommit', 'afterCommit', 'afterFlushCommit', 'afterFlushRollback'] as $method) {
+					if (method_exists($class, $method) && (new ReflectionMethod($class, $method))->isPublic()) {
+						throw new LogicException("Unsupported write callback {$class}::{$method}() on '{$collection->getName()}'. Register hooks through WriteBehaviorInterface.");
 					}
 				}
+				if (is_a($class, WriteBehaviorInterface::class, true)) {
+					$handlers->get($class)->register($hooks, $collection, $options, $user, $runtime());
+				}
 			}
-		}
+		};
 	}
 
 	/** @return array<class-string<RegistryBehavior>, array<string, mixed>> */

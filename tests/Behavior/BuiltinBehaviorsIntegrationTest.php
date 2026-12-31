@@ -331,6 +331,30 @@ final class BuiltinBehaviorsIntegrationTest extends TestCase
 		self::assertSame([['title' => 'Root']], $this->list($admin, 'posts', ['title']));
 	}
 
+	public function testGlobalSoftDeletesApplyAcrossCollectionsAndSessions(): void
+	{
+		$definitions = new Definitions();
+		$definitions->use(SoftDeletes::class);
+		foreach (['articles', 'replies'] as $name) {
+			$definitions->collection($name)->primaryKey('id')->field('id', 'int');
+			$this->pdo->exec("CREATE TABLE {$name} (id INTEGER PRIMARY KEY, deleted_at TEXT)");
+			$this->pdo->exec("INSERT INTO {$name} (id) VALUES (1)");
+		}
+		$registry = $definitions->build($this->services);
+		$writer = $this->runtime->session($registry);
+		foreach ($registry->getCollections() as $collection) {
+			$writer->delete($writer->identify($collection, 1));
+		}
+		self::assertTrue($writer->flush());
+
+		$reader = $this->runtime->session($registry);
+		foreach ($registry->getCollections() as $collection) {
+			self::assertSame([], $reader->query($collection)->fetchAll());
+			$trash = SoftDeletes::trashed($this->runtime, $collection);
+			self::assertSame([['id' => 1]], $trash->select($trash->field('id'))->fetchAll());
+		}
+	}
+
 	public function testTrashPermissionsAndRowGuardsAreIndependentOfNormalCrud(): void
 	{
 		$admin = $this->runtime->forUser($this->admin);

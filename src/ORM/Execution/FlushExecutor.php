@@ -12,7 +12,6 @@ use function is_object;
 use function json_encode;
 use const JSON_THROW_ON_ERROR;
 use LogicException;
-use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Database\StorageValues;
 use ON\Data\Mapper\ConversionGateway;
 use ON\Data\ORM\Hook\AfterExecution;
@@ -54,7 +53,6 @@ final class FlushExecutor
 		private readonly Database $database,
 		private readonly ?SessionAccess $access = null,
 		?ConversionGateway $gateway = null,
-		private readonly ?BehaviorResolver $behaviors = null,
 	) {
 		$this->storage = new StorageValues($gateway ?? ConversionGateway::createDefault());
 	}
@@ -111,16 +109,9 @@ final class FlushExecutor
 				while ($ordered !== []) {
 					$stage = 'planning';
 					$attempt->checkRelations($this->access);
-					if ($this->behaviors !== null) {
-						$checkedCollections = [];
-						foreach ($ordered as $command) {
-							$collection = $command->getCollection();
-							$name = $collection->getName();
-							if (! isset($checkedCollections[$name])) {
-								$this->behaviors->assertSupportsSessionWrites($collection, $hooks?->installFor($name) ?? []);
-								$checkedCollections[$name] = true;
-							}
-						}
+					// Include collections introduced by relation planners before executing the round.
+					foreach ($ordered as $command) {
+						$hooks?->installFor($command->getCollection()->getName());
 					}
 
 					foreach ($ordered as $command) {
