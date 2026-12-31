@@ -23,7 +23,7 @@ use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordStore;
 use ON\Database\Query\SelectBuilder;
 
-final class Planning extends HookScope
+final class Planning extends FlushScope
 {
 	private ?RelationMutationInterface $mutation = null;
 	private ?RelationLink $link = null;
@@ -171,6 +171,7 @@ final class Planning extends HookScope
 	public function replacePrimaryCommand(ChangeSet $source, Command $replacement): void
 	{
 		$this->active()->replacePrimaryCommand($source, $replacement);
+		$this->reportProgress();
 		$this->bind($replacement);
 	}
 }

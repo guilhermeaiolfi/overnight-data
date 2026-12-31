@@ -11,5 +11,6 @@ final class AfterExecution extends TransactionReads
 	public function schedule(ChangeSet $change): void
 	{
 		$this->active()->schedule($change);
+		$this->reportProgress();
 	}
 }

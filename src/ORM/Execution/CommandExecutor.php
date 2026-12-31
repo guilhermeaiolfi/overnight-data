@@ -140,7 +140,7 @@ final class CommandExecutor
 		$verifyMatch = ! $cmd->getExpectedRows()->accepts(0)
 			&& ($cmd->permission !== null || ($scope !== null && $this->access->hidesWriteTarget($col, $scope)));
 		if ($before && $conditions !== null) {
-			BeforeExecution::dispatch($before, $cmd, $this->attempt);
+			(new BeforeExecution($this->attempt))->dispatch($before, $cmd);
 		}
 
 		return match ($cmd->kind) {
@@ -160,7 +160,7 @@ final class CommandExecutor
 		$col = $record->collection;
 		$table = $col->getTable();
 		if ($creation === null && $before !== []) {
-			BeforeExecution::dispatch($before, $cmd, $this->attempt);
+			(new BeforeExecution($this->attempt))->dispatch($before, $cmd);
 		}
 		$resolved = $this->resolveValues($cmd->values->getAll());
 		$this->assertAgreements($col, $resolved, $cmd->getAgreements());
@@ -179,7 +179,7 @@ final class CommandExecutor
 			}
 			$nested = $access->forNestedCreate($cmd, $creation, $this->attempt, $payloads, $resolved);
 			if ($before !== []) {
-				BeforeExecution::dispatch($before, $cmd, $this->attempt);
+				(new BeforeExecution($this->attempt))->dispatch($before, $cmd);
 			}
 		}
 
@@ -581,7 +581,7 @@ final class CommandExecutor
 			}
 		}
 		foreach ($views as [$handler, $fields]) {
-			AfterExecution::dispatch([$handler], $project($fields), $this->attempt);
+			(new AfterExecution($this->attempt))->dispatch([$handler], $project($fields));
 		}
 
 		return $outcome;

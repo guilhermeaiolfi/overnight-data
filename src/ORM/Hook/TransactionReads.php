@@ -10,7 +10,7 @@ use ON\Data\Query\SelectQuery;
 use ON\Data\Record\Record;
 
 /** The command results and SQL connection of this transaction only. */
-abstract class TransactionReads extends HookScope
+abstract class TransactionReads extends FlushScope
 {
 	public function getRecord(Key $key): ?Record
 	{

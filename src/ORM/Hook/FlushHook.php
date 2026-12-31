@@ -6,6 +6,7 @@ namespace ON\Data\ORM\Hook;
 
 use Closure;
 use DateTimeImmutable;
+use ON\Data\Hook\HookScope;
 
 /** @implements HookPointInterface<Closure(DateTimeImmutable, HookScope): (Closure|null|void)> */
 enum FlushHook implements HookPointInterface

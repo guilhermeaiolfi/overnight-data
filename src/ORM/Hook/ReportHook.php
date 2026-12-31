@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ON\Data\ORM\Hook;
 
 use Closure;
+use ON\Data\Hook\HookScope;
 use ON\Data\ORM\Execution\Outcome;
 
 /** @implements HookPointInterface<Closure(list<Outcome>, HookScope): (Closure|null|void)> */
