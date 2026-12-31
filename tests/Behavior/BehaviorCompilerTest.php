@@ -9,7 +9,6 @@ use LogicException;
 use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BehaviorResolver;
 use ON\Data\Behavior\RegistryBehavior;
-use ON\Data\DataRuntime;
 use ON\Data\DataRuntimeProvider;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\DefinitionMetadata;
@@ -23,8 +22,7 @@ use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\CollectionPolicyInterface;
 use ON\Data\Policy\PolicyGate;
 use ON\Data\Policy\PolicyResolver;
-use ON\Data\Support\ServiceResolverInterface;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use stdClass;
@@ -33,11 +31,9 @@ final class BehaviorCompilerTest extends TestCase
 {
 	public function testGlobalFiltersHiddenRulesPivotRulesAndLocalOverridesAreOrderIndependent(): void
 	{
-		$counter = new CompilerCounter();
-		$services = $this->createHookServices($counter);
 		$definitions = $this->createHookDefinitions();
 
-		$registry = $definitions->build($services);
+		$registry = $definitions->build();
 
 		foreach (['outside', 'excluded', 'hidden', 'pivot', 'disabled'] as $name) {
 			$collection = $registry->resolveCollection($name);
@@ -55,19 +51,14 @@ final class BehaviorCompilerTest extends TestCase
 			['afterDefineCollections' => ['disabled', 'override', 'hiddenOptIn', 'included', 'excluded', 'hidden', 'pivot', 'outside']],
 			$registry->getMetadata('probe.summary'),
 		);
-		self::assertSame(3, $counter->defineCalls);
-		self::assertSame(3, $counter->validateCalls);
-		self::assertSame(1, $counter->registryDefineCalls);
-		self::assertSame(1, $counter->registryAfterDefineCalls);
+		self::assertSame(['override', 'hiddenOptIn', 'included'], $registry->getMetadata('probe.validated'));
 	}
 
 	public function testCacheRoundTripRestoresPlainSpecsWithoutReplayingHooksOrLeakingBookkeeping(): void
 	{
-		$coldCounter = new CompilerCounter();
-		$coldServices = $this->createHookServices($coldCounter);
 		$definitions = $this->createHookDefinitions();
 
-		$cold = $definitions->build($coldServices);
+		$cold = $definitions->build();
 		$exported = $cold->toArray();
 
 		// Strict cacheability: var_export() round-trips cleanly with zero objects or bookkeeping keys.
@@ -93,11 +84,10 @@ final class BehaviorCompilerTest extends TestCase
 			$exported['collections']['override']['values']['metadata']['data']['behaviors'] ?? null,
 		);
 
-		// Warm restore into a brand new service container replays ZERO hooks.
-		$warmCounter = new CompilerCounter();
-		$warmDefineField = new CompilerDefineFieldBehavior($warmCounter);
-		$warmRegistryBehavior = new CompilerRecordingRegistryBehavior($warmCounter);
-		$warmServices = (new SimpleServiceResolver())
+		// Resolve fresh runtime handlers against the cached schema.
+		$warmDefineField = new CompilerDefineFieldBehavior();
+		$warmRegistryBehavior = new CompilerRecordingRegistryBehavior();
+		$container = (new SimpleContainer())
 			->instance(CompilerDefineFieldBehavior::class, $warmDefineField)
 			->instance(CompilerRecordingRegistryBehavior::class, $warmRegistryBehavior);
 
@@ -107,7 +97,7 @@ final class BehaviorCompilerTest extends TestCase
 		$override = $warm->getCollection('override');
 		self::assertNotNull($override);
 
-		$behaviors = new BehaviorResolver($warmServices);
+		$behaviors = new BehaviorResolver($container);
 		self::assertSame(
 			[[$warmDefineField, ['field' => 'local']]],
 			$behaviors->forCollection($override),
@@ -116,11 +106,7 @@ final class BehaviorCompilerTest extends TestCase
 			[[$warmRegistryBehavior, ['tag' => 'cached']]],
 			$behaviors->forRegistry($warm),
 		);
-		self::assertTrue((new PolicyGate(new PolicyResolver($warmServices)))->can(new OperationContext($override, Action::Get)));
-		self::assertSame(0, $warmCounter->defineCalls);
-		self::assertSame(0, $warmCounter->validateCalls);
-		self::assertSame(0, $warmCounter->registryDefineCalls);
-		self::assertSame(0, $warmCounter->registryAfterDefineCalls);
+		self::assertTrue((new PolicyGate(new PolicyResolver($container)))->can(new OperationContext($override, Action::Get)));
 	}
 
 	public function testSourceRoundTripPreservesPendingDeclarationsAndRepeatedBuildsDoNotMutateAuthoringGraph(): void
@@ -128,8 +114,8 @@ final class BehaviorCompilerTest extends TestCase
 		$definitions = $this->createHookDefinitions();
 		$snapshotBefore = $definitions->toArray();
 
-		$first = $definitions->build($this->createHookServices(new CompilerCounter()));
-		$second = $definitions->build($this->createHookServices(new CompilerCounter()));
+		$first = $definitions->build();
+		$second = $definitions->build();
 
 		// Authoring graph is untouched by repeated builds.
 		self::assertSame($snapshotBefore, $definitions->toArray());
@@ -141,76 +127,54 @@ final class BehaviorCompilerTest extends TestCase
 
 		// Pending policy/use/without declarations survive Definitions::toArray() -> Definitions::fromArray().
 		$restoredDefinitions = Definitions::fromArray($snapshotBefore);
-		$fromRestored = $restoredDefinitions->build($this->createHookServices(new CompilerCounter()));
+		$fromRestored = $restoredDefinitions->build();
 		self::assertSame($first->toArray(), $fromRestored->toArray());
 	}
 
 	public function testDynamicCollectionsRegistryAfterDefineOrderingAndMidBuildWithout(): void
 	{
-		$log = [];
-
-		$orderProbe = new class ($log) extends RegistryBehavior {
-			/** @param list<string> $log */
-			public function __construct(private array &$log)
+		$orderProbe = new class () extends RegistryBehavior {
+			public static function define(Definitions $definitions, array $options): void
 			{
+				CompilerTrace::record($definitions, 'reg:order.define');
 			}
 
-			public function define(Definitions $definitions, array $options): void
+			public static function afterDefine(Definitions $definitions, array $options): void
 			{
-				$this->log[] = 'reg:order.define';
-			}
-
-			public function afterDefine(Definitions $definitions, array $options): void
-			{
-				$this->log[] = 'reg:order.afterDefine:' . implode(',', array_keys($definitions->getCollections()));
+				CompilerTrace::record($definitions, 'reg:order.afterDefine:' . implode(',', array_keys($definitions->getCollections())));
 			}
 		};
 
 		$removedBeforeBuild = new class () extends RegistryBehavior {
-			public function define(Definitions $definitions, array $options): void
+			public static function define(Definitions $definitions, array $options): void
 			{
 				throw new RuntimeException('Pre-build removed registry behavior must not run.');
 			}
 		};
 
-		$removedMidBuild = new class ($log) extends RegistryBehavior {
-			/** @param list<string> $log */
-			public function __construct(private array &$log)
+		$removedMidBuild = new class () extends RegistryBehavior {
+			public static function define(Definitions $definitions, array $options): void
 			{
+				CompilerTrace::record($definitions, 'reg:midRemoved.define');
 			}
 
-			public function define(Definitions $definitions, array $options): void
+			public static function afterDefine(Definitions $definitions, array $options): void
 			{
-				$this->log[] = 'reg:midRemoved.define';
-			}
-
-			public function afterDefine(Definitions $definitions, array $options): void
-			{
-				$this->log[] = 'reg:midRemoved.afterDefine';
+				CompilerTrace::record($definitions, 'reg:midRemoved.afterDefine');
 			}
 		};
 
-		$remover = new class ($removedMidBuild::class) extends RegistryBehavior {
-			/** @param class-string<RegistryBehavior> $target */
-			public function __construct(private readonly string $target)
+		$remover = new class () extends RegistryBehavior {
+			public static function define(Definitions $definitions, array $options): void
 			{
-			}
-
-			public function define(Definitions $definitions, array $options): void
-			{
-				$definitions->without($this->target);
+				$definitions->without($options['target']);
 			}
 		};
 
-		$createSharedFiles = new class ($log) extends RegistryBehavior {
-			/** @param list<string> $log */
-			public function __construct(private array &$log)
+		$createSharedFiles = new class () extends RegistryBehavior {
+			public static function define(Definitions $definitions, array $options): void
 			{
-			}
-
-			public function define(Definitions $definitions, array $options): void
-			{
-				$this->log[] = 'reg:files.define';
+				CompilerTrace::record($definitions, 'reg:files.define');
 				$definitions->collection('files')
 					->policy(AllowAllPolicy::class)
 					->primaryKey('id')
@@ -218,15 +182,10 @@ final class BehaviorCompilerTest extends TestCase
 			}
 		};
 
-		$spawnDynamicCollection = new class ($log) extends Behavior {
-			/** @param list<string> $log */
-			public function __construct(private array &$log)
+		$spawnDynamicCollection = new class () extends Behavior {
+			public static function define(Collection $collection, array $options): void
 			{
-			}
-
-			public function define(Collection $collection, array $options): void
-			{
-				$this->log[] = 'col:' . $collection->getName() . '.define';
+				CompilerTrace::record($collection->getDefinitions(), 'col:' . $collection->getName() . '.define');
 				$definitions = $collection->getDefinitions();
 				if (! $definitions->hasCollection('uuid_files')) {
 					$definitions->collection('uuid_files')
@@ -236,19 +195,11 @@ final class BehaviorCompilerTest extends TestCase
 				}
 			}
 
-			public function validate(Collection $collection, array $options): void
+			public static function validate(Collection $collection, array $options): void
 			{
-				$this->log[] = 'col:' . $collection->getName() . '.validate';
+				CompilerTrace::record($collection->getDefinitions(), 'col:' . $collection->getName() . '.validate');
 			}
 		};
-
-		$services = (new SimpleServiceResolver())
-			->instance($createSharedFiles::class, $createSharedFiles)
-			->instance($orderProbe::class, $orderProbe)
-			->instance($removedBeforeBuild::class, $removedBeforeBuild)
-			->instance($removedMidBuild::class, $removedMidBuild)
-			->instance($remover::class, $remover)
-			->instance($spawnDynamicCollection::class, $spawnDynamicCollection);
 
 		$definitions = new Definitions();
 		$definitions
@@ -257,7 +208,7 @@ final class BehaviorCompilerTest extends TestCase
 			->use($removedBeforeBuild::class)
 			->without($removedBeforeBuild::class)
 			->use($removedMidBuild::class)
-			->use($remover::class);
+			->use($remover::class, ['target' => $removedMidBuild::class]);
 
 		$definitions->collection('article')
 			->policy(AllowAllPolicy::class)
@@ -266,7 +217,7 @@ final class BehaviorCompilerTest extends TestCase
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->end();
 
-		$registry = $definitions->build($services);
+		$registry = $definitions->build();
 
 		self::assertFalse(BehaviorResolver::hasOnRegistry($registry, $removedBeforeBuild::class));
 		self::assertFalse(BehaviorResolver::hasOnRegistry($registry, $removedMidBuild::class));
@@ -282,27 +233,11 @@ final class BehaviorCompilerTest extends TestCase
 			'col:article.define',
 			'col:article.validate',
 			'reg:order.afterDefine:article,files,uuid_files',
-		], $log);
+		], $registry->getMetadata('trace'));
 	}
 
 	public function testRelationGeneratedFieldsExistBeforeBehaviorValidationAndOfflineBuildSkipsDb(): void
 	{
-		$dbOpened = false;
-		$runtimeProvider = new DataRuntimeProvider(static function () use (&$dbOpened): DataRuntime {
-			$dbOpened = true;
-
-			throw new RuntimeException('Database must not be resolved during offline definition build.');
-		});
-
-		$services = (new SimpleServiceResolver())
-			->instance(DataRuntimeProvider::class, $runtimeProvider)
-			->factory(
-				CompilerSlugLikeBehavior::class,
-				static fn (ServiceResolverInterface $s): CompilerSlugLikeBehavior => new CompilerSlugLikeBehavior(
-					$s->resolve(DataRuntimeProvider::class),
-				),
-			);
-
 		$definitions = new Definitions();
 		// Out-of-order belongsTo: posts references categories before categories is defined,
 		// and SlugLike validates uniqueBy => 'category_id' which is generated by BelongsToRelation::generate().
@@ -322,9 +257,8 @@ final class BehaviorCompilerTest extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->end();
 
-		$registry = $definitions->build($services);
+		$registry = $definitions->build();
 
-		self::assertFalse($dbOpened, 'Offline build must never invoke DataRuntimeProvider::get().');
 		$posts = $registry->getCollection('posts');
 		self::assertNotNull($posts);
 		self::assertTrue($posts->hasField('category_id'));
@@ -340,7 +274,7 @@ final class BehaviorCompilerTest extends TestCase
 			->field('title', 'string')->end();
 
 		try {
-			$broken->build($services);
+			$broken->build();
 			self::fail('Expected unknown uniqueBy field to fail validation.');
 		} catch (InvalidArgumentException $exception) {
 			self::assertStringContainsString("Unknown slug grouping field 'missing_group'", $exception->getMessage());
@@ -349,104 +283,39 @@ final class BehaviorCompilerTest extends TestCase
 		self::assertFalse($broken->getCollection('posts')?->hasField('slug'));
 	}
 
-	public function testTransientFactoryMaintainsPerBuildIdentityAndIsolatesRepeatedBuilds(): void
+	public function testRepeatedBuildsAndCacheRestorationNeverConstructRuntimeHandlers(): void
 	{
-		$createdBehaviors = [];
-		$createdRegistries = [];
-		$observed = [];
-
-		$services = (new SimpleServiceResolver())
-			->factory(
-				CompilerFactoryIdentityBehavior::class,
-				static function () use (&$createdBehaviors, &$observed): CompilerFactoryIdentityBehavior {
-					$instance = new CompilerFactoryIdentityBehavior($observed);
-					$createdBehaviors[] = $instance;
-
-					return $instance;
-				},
-			)
-			->factory(
-				CompilerFactoryIdentityRegistryBehavior::class,
-				static function () use (&$createdRegistries, &$observed): CompilerFactoryIdentityRegistryBehavior {
-					$instance = new CompilerFactoryIdentityRegistryBehavior($observed);
-					$createdRegistries[] = $instance;
-
-					return $instance;
-				},
-			);
-
 		$definitions = new Definitions();
-		$definitions->use(CompilerFactoryIdentityRegistryBehavior::class);
-		$definitions->collection('items')
-			->use(CompilerFactoryIdentityBehavior::class)
-			->primaryKey('id')
-			->field('id', 'int')->end();
+		$definitions->use(CompilerOfflineRegistryBehavior::class);
+		$definitions->collection('items')->use(CompilerOfflineBehavior::class);
 
-		$definitions->build($services);
-		$build1 = $observed;
-		$observed = [];
-
-		$definitions->build($services);
-		$build2 = $observed;
-
-		// One factory call per build; define+validate and define+afterDefine share one instance per build.
-		self::assertCount(2, $createdBehaviors);
-		self::assertCount(2, $createdRegistries);
-		self::assertNotSame($createdBehaviors[0], $createdBehaviors[1]);
-		self::assertNotSame($createdRegistries[0], $createdRegistries[1]);
-
-		self::assertSame($createdBehaviors[0], $build1['col.define']);
-		self::assertSame($createdBehaviors[0], $build1['col.validate']);
-		self::assertSame($createdRegistries[0], $build1['reg.define']);
-		self::assertSame($createdRegistries[0], $build1['reg.afterDefine']);
-
-		self::assertSame($createdBehaviors[1], $build2['col.define']);
-		self::assertSame($createdBehaviors[1], $build2['col.validate']);
-		self::assertSame($createdRegistries[1], $build2['reg.define']);
-		self::assertSame($createdRegistries[1], $build2['reg.afterDefine']);
+		$registry = $definitions->build();
+		self::assertTrue($registry->getCollection('items')->hasField('code'));
+		self::assertTrue($registry->getMetadata('ready'));
+		self::assertSame($registry->toArray(), $definitions->build()->toArray());
+		self::assertSame($registry->toArray(), Registry::fromArray($registry->toArray())->toArray());
 	}
 
 	public function testBehaviorOrderingPreservesGlobalPositionsAndOverrides(): void
 	{
-		$order = [];
-		$a = new class ($order) extends Behavior {
-			/** @param list<string> $order */
-			public function __construct(private array &$order)
+		$a = new class () extends Behavior {
+			public static function define(Collection $collection, array $options): void
 			{
-			}
-
-			public function define(Collection $collection, array $options): void
-			{
-				$this->order[] = 'A:' . ($options['tag'] ?? '');
+				CompilerTrace::record($collection->getDefinitions(), 'A:' . ($options['tag'] ?? ''));
 			}
 		};
-		$b = new class ($order) extends Behavior {
-			/** @param list<string> $order */
-			public function __construct(private array &$order)
+		$b = new class () extends Behavior {
+			public static function define(Collection $collection, array $options): void
 			{
-			}
-
-			public function define(Collection $collection, array $options): void
-			{
-				$this->order[] = 'B:' . ($options['tag'] ?? '');
+				CompilerTrace::record($collection->getDefinitions(), 'B:' . ($options['tag'] ?? ''));
 			}
 		};
-		$c = new class ($order) extends Behavior {
-			/** @param list<string> $order */
-			public function __construct(private array &$order)
+		$c = new class () extends Behavior {
+			public static function define(Collection $collection, array $options): void
 			{
-			}
-
-			public function define(Collection $collection, array $options): void
-			{
-				$this->order[] = 'C:' . ($options['tag'] ?? '');
+				CompilerTrace::record($collection->getDefinitions(), 'C:' . ($options['tag'] ?? ''));
 			}
 		};
-
-		$services = (new SimpleServiceResolver())
-			->instance($a::class, $a)
-			->instance($b::class, $b)
-			->instance($c::class, $c);
 
 		$definitions = new Definitions();
 		$definitions
@@ -458,9 +327,9 @@ final class BehaviorCompilerTest extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->end();
 
-		$registry = $definitions->build($services);
+		$registry = $definitions->build();
 
-		self::assertSame(['A:localA', 'B:globalB', 'C:localC'], $order);
+		self::assertSame(['A:localA', 'B:globalB', 'C:localC'], $registry->getMetadata('trace'));
 		self::assertSame(
 			[$a::class, $b::class, $c::class],
 			array_keys($registry->getCollection('items')?->getMetadata(DefinitionMetadata::BEHAVIORS) ?? []),
@@ -513,7 +382,7 @@ final class BehaviorCompilerTest extends TestCase
 
 		// Late policy/use inside afterDefine() is rejected rather than silently dropped or leaked.
 		$lateRegistry = new class () extends RegistryBehavior {
-			public function afterDefine(Definitions $definitions, array $options): void
+			public static function afterDefine(Definitions $definitions, array $options): void
 			{
 				$definitions->collection('late')->policy(AllowAllPolicy::class);
 			}
@@ -524,13 +393,13 @@ final class BehaviorCompilerTest extends TestCase
 		$lateDefs->collection('late')->primaryKey('id')->field('id', 'int')->end();
 
 		$this->expectException(LogicException::class);
-		$lateDefs->build((new SimpleServiceResolver())->instance($lateRegistry::class, $lateRegistry));
+		$lateDefs->build();
 	}
 
 	public function testLateGlobalDeclarationsAreRejectedEvenWithoutCollections(): void
 	{
 		$late = new class () extends RegistryBehavior {
-			public function afterDefine(Definitions $definitions, array $options): void
+			public static function afterDefine(Definitions $definitions, array $options): void
 			{
 				$definitions->use(CompilerDefineFieldBehavior::class);
 			}
@@ -543,7 +412,7 @@ final class BehaviorCompilerTest extends TestCase
 	public function testBehaviorCannotChangeOptionsAfterGeneratingItsFields(): void
 	{
 		$behavior = new class () extends Behavior {
-			public function define(Collection $collection, array $options): void
+			public static function define(Collection $collection, array $options): void
 			{
 				$collection->field($options['field'], 'string');
 				$collection->use(self::class, ['field' => 'different']);
@@ -580,40 +449,20 @@ final class BehaviorCompilerTest extends TestCase
 
 		return $definitions;
 	}
-
-	private function createHookServices(CompilerCounter $counter): SimpleServiceResolver
-	{
-		return (new SimpleServiceResolver())
-			->instance(CompilerDefineFieldBehavior::class, new CompilerDefineFieldBehavior($counter))
-			->instance(CompilerRecordingRegistryBehavior::class, new CompilerRecordingRegistryBehavior($counter));
-	}
 }
 
-final class CompilerCounter
+final class CompilerTrace
 {
-	public int $defineCalls = 0;
-
-	public int $validateCalls = 0;
-
-	public int $registryDefineCalls = 0;
-
-	public int $registryAfterDefineCalls = 0;
+	public static function record(Definitions $definitions, string $event): void
+	{
+		$definitions->metadata('trace', [...$definitions->getMetadata('trace', []), $event]);
+	}
 }
 
 final class CompilerRecordingRegistryBehavior extends RegistryBehavior
 {
-	public function __construct(private readonly CompilerCounter $counter)
+	public static function afterDefine(Definitions $definitions, array $options): void
 	{
-	}
-
-	public function define(Definitions $definitions, array $options): void
-	{
-		$this->counter->registryDefineCalls++;
-	}
-
-	public function afterDefine(Definitions $definitions, array $options): void
-	{
-		$this->counter->registryAfterDefineCalls++;
 		$definitions->metadata('probe.summary', [
 			'afterDefineCollections' => array_keys($definitions->getCollections()),
 		]);
@@ -622,19 +471,15 @@ final class CompilerRecordingRegistryBehavior extends RegistryBehavior
 
 final class CompilerDefineFieldBehavior extends Behavior
 {
-	public function __construct(private readonly CompilerCounter $counter)
+	public static function define(Collection $collection, array $options): void
 	{
-	}
-
-	public function define(Collection $collection, array $options): void
-	{
-		$this->counter->defineCalls++;
 		$collection->field((string) $options['field'], 'string');
 	}
 
-	public function validate(Collection $collection, array $options): void
+	public static function validate(Collection $collection, array $options): void
 	{
-		$this->counter->validateCalls++;
+		$definitions = $collection->getDefinitions();
+		$definitions->metadata('probe.validated', [...$definitions->getMetadata('probe.validated', []), $collection->getName()]);
 	}
 }
 
@@ -644,7 +489,7 @@ final class CompilerSlugLikeBehavior extends Behavior
 	{
 	}
 
-	public function define(Collection $collection, array $options): void
+	public static function define(Collection $collection, array $options): void
 	{
 		$field = is_string($options['field'] ?? null) ? $options['field'] : 'slug';
 		$from = (array) ($options['from'] ?? 'title');
@@ -660,7 +505,7 @@ final class CompilerSlugLikeBehavior extends Behavior
 		$collection->unique($group === null ? [$field] : [$group, $field]);
 	}
 
-	public function validate(Collection $collection, array $options): void
+	public static function validate(Collection $collection, array $options): void
 	{
 		$from = (array) ($options['from'] ?? 'title');
 		foreach ($from as $source) {
@@ -676,38 +521,28 @@ final class CompilerSlugLikeBehavior extends Behavior
 	}
 }
 
-final class CompilerFactoryIdentityBehavior extends Behavior
+final class CompilerOfflineBehavior extends Behavior
 {
-	/** @param array<string, object> $observed */
-	public function __construct(private array &$observed)
+	public function __construct()
 	{
+		throw new RuntimeException('A build cannot instantiate a collection behavior.');
 	}
 
-	public function define(Collection $collection, array $options): void
+	public static function define(Collection $collection, array $options): void
 	{
-		$this->observed['col.define'] = $this;
-	}
-
-	public function validate(Collection $collection, array $options): void
-	{
-		$this->observed['col.validate'] = $this;
+		$collection->field('code', 'string');
 	}
 }
 
-final class CompilerFactoryIdentityRegistryBehavior extends RegistryBehavior
+final class CompilerOfflineRegistryBehavior extends RegistryBehavior
 {
-	/** @param array<string, object> $observed */
-	public function __construct(private array &$observed)
+	public function __construct()
 	{
+		throw new RuntimeException('A build cannot instantiate a registry behavior.');
 	}
 
-	public function define(Definitions $definitions, array $options): void
+	public static function afterDefine(Definitions $definitions, array $options): void
 	{
-		$this->observed['reg.define'] = $this;
-	}
-
-	public function afterDefine(Definitions $definitions, array $options): void
-	{
-		$this->observed['reg.afterDefine'] = $this;
+		$definitions->metadata('ready', $definitions->getCollection('items')->hasField('code'));
 	}
 }

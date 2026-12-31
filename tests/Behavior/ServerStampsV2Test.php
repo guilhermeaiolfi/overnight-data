@@ -38,7 +38,7 @@ final class ServerStampsV2Test extends TestCase
 				return $user === null ? null : 'actor-' . (string) $user;
 			}
 		};
-		$services = BuiltinBehaviors::resolver(clock: $clock, actors: $actors);
+		$container = BuiltinBehaviors::container(clock: $clock, actors: $actors);
 		$pdo = new PDO('sqlite::memory:');
 		$pdo->exec('CREATE TABLE items (
 			id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
@@ -54,9 +54,9 @@ final class ServerStampsV2Test extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('name', 'string')->end();
-		$items = $defs->build($services)->getCollection('items');
+		$items = $defs->build()->getCollection('items');
 		self::assertNotNull($items);
-		$runtime = (new SqlRuntimeFactory())->create($pdo)->withServices($services);
+		$runtime = (new SqlRuntimeFactory())->create($pdo)->withContainer($container);
 		$insert = $runtime->forUser(13)->session();
 		$insert->create([
 			'name' => 'initial',
@@ -106,7 +106,7 @@ final class ServerStampsV2Test extends TestCase
 	#[DataProvider('creationStamps')]
 	public function testCreationStampsRejectUpdates(string $field, mixed $value): void
 	{
-		$services = BuiltinBehaviors::resolver();
+		$container = BuiltinBehaviors::container();
 		$pdo = new PDO('sqlite::memory:');
 		$pdo->exec('CREATE TABLE items (id INTEGER PRIMARY KEY, created_at TEXT, updated_at TEXT, created_by INTEGER, updated_by INTEGER)');
 		$pdo->exec('INSERT INTO items (id) VALUES (1)');
@@ -116,9 +116,9 @@ final class ServerStampsV2Test extends TestCase
 			->use(Blameable::class)
 			->primaryKey('id')
 			->field('id', 'int')->end();
-		$items = $defs->build($services)->getCollection('items');
+		$items = $defs->build()->getCollection('items');
 		self::assertNotNull($items);
-		$session = (new SqlRuntimeFactory())->create($pdo)->withServices($services)->session();
+		$session = (new SqlRuntimeFactory())->create($pdo)->withContainer($container)->session();
 		$session->update([$field => $value], $items)->identity(1);
 
 		$this->expectException(AccessDeniedException::class);

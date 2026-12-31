@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace ON\Data\Behavior;
 
 use Closure;
-use InvalidArgumentException;
 use LogicException;
 use ON\Data\DataRuntime;
 use ON\Data\Definition\Collection\CollectionInterface;
@@ -13,9 +12,10 @@ use ON\Data\Definition\DefinitionMetadata;
 use ON\Data\Definition\Registry;
 use ON\Data\Operation\Action;
 use ON\Data\Operation\OperationContext;
+use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\HooksInterface;
-use ON\Data\Support\ServiceResolverInterface;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
+use Psr\Container\ContainerInterface;
 use UnitEnum;
 use WeakMap;
 
@@ -25,66 +25,52 @@ use WeakMap;
  */
 final class BehaviorResolver
 {
-	private ServiceResolverInterface $services;
+	private readonly ContainerInterface $container;
+	private readonly BehaviorSet $runtime;
 
-	private readonly RuntimeBehaviors $runtime;
+	/** @var array<class-string<RegistryBehavior>, array<string, mixed>> */
+	private array $registry = [];
+	/** @var array<class-string, array<string, mixed>> */
+	private array $global = [];
 
 	/** @var WeakMap<OperationContext, BehaviorHandlers> */
 	private WeakMap $operationHandlers;
 
 	/** @param list<class-string>|null $disabled Null disables all behavior dispatch. */
 	public function __construct(
-		?ServiceResolverInterface $services = null,
-		private ?array $disabled = [],
+		?ContainerInterface $container = null,
+		private readonly ?array $disabled = [],
+		?BehaviorSet $behaviors = null,
+		private readonly bool $authorized = false,
 	) {
-		$this->services = $services ?? new SimpleServiceResolver();
-		$this->runtime = new RuntimeBehaviors();
+		$this->container = $container ?? new SimpleContainer();
+		$this->runtime = $behaviors ?? BehaviorSet::empty();
+		foreach ($this->runtime->getRegistrations() as $class => $options) {
+			if (is_a($class, RegistryBehavior::class, true)) {
+				$this->registry[$class] = $options;
+			} elseif (is_a($class, Behavior::class, true) || is_a($class, WriteBehaviorInterface::class, true)) {
+				$this->global[$class] = $options;
+			}
+		}
 		$this->operationHandlers = new WeakMap();
 	}
 
-	/**
-	 * Create an isolated resolver view that shares runtime-only behavior registrations
-	 * while keeping independent service bindings, disabled handlers, and operation-local state.
-	 *
-	 * @param list<class-string>|null $disabled Null disables all behavior dispatch.
-	 */
-	public function derive(ServiceResolverInterface $services, ?array $disabled = []): self
+	public function getBehaviors(): BehaviorSet
 	{
-		$derived = clone $this;
-		$derived->services = $services;
-		$derived->disabled = $disabled;
-		$derived->operationHandlers = new WeakMap();
-
-		return $derived;
+		return $this->runtime;
 	}
 
-	/** @internal */
-	public function getServices(): ServiceResolverInterface
-	{
-		return $this->services;
-	}
-
-	/**
-	 * Check whether any non-disabled runtime-only behavior applies to the given registry.
-	 */
+	/** Write-only registrations never require a read middleware pipeline. */
 	public function hasActiveRuntimeBehaviors(Registry $registry): bool
 	{
-		if ($this->disabled === null) {
-			return false;
-		}
-
-		foreach ($this->runtime->registry as $class => $_) {
-			if (! in_array($class, $this->disabled, true)) {
+		foreach ($this->activeRegistrations($this->runtime->getRegistrations()) as $class => $_) {
+			if (is_a($class, Behavior::class, true) || is_a($class, RegistryBehavior::class, true)) {
 				return true;
 			}
 		}
-
-		foreach ($this->runtime->collections as $collectionName => $behaviors) {
-			if ($registry->resolveCollection($collectionName) === null) {
-				continue;
-			}
-			foreach ($behaviors as $class => $_) {
-				if (! in_array($class, $this->disabled, true)) {
+		foreach ($this->runtime->getCollections() as $name => $entries) {
+			foreach ($this->activeRegistrations($entries) as $class => $_) {
+				if (is_a($class, Behavior::class, true) && $registry->resolveCollection($name) !== null) {
 					return true;
 				}
 			}
@@ -121,12 +107,13 @@ final class BehaviorResolver
 	/**
 	 * Check whether a collection has the given behavior via compiled metadata or runtime registration.
 	 *
-	 * @param class-string<Behavior> $behavior
+	 * @param class-string<Behavior|WriteBehaviorInterface> $behavior
 	 */
 	public function hasForCollection(CollectionInterface $collection, string $behavior): bool
 	{
 		return self::has($collection, $behavior)
-			|| array_key_exists($behavior, $this->runtime->collections[$collection->getName()] ?? []);
+			|| isset($this->runtime->getCollections()[$collection->getName()][$behavior])
+			|| isset($this->global[$behavior]);
 	}
 
 	/**
@@ -137,45 +124,7 @@ final class BehaviorResolver
 	public function hasForRegistry(Registry $registry, string $behavior): bool
 	{
 		return self::hasOnRegistry($registry, $behavior)
-			|| array_key_exists($behavior, $this->runtime->registry);
-	}
-
-	/**
-	 * Attach a collection behavior at runtime without mutating the sealed {@see Registry}.
-	 *
-	 * @param class-string<Behavior> $behavior
-	 * @param array<string, mixed> $options
-	 */
-	public function registerForCollection(CollectionInterface|string $collection, string $behavior, array $options = []): self
-	{
-		if ($collection instanceof CollectionInterface) {
-			$collection->assertBuilt(self::class);
-			$collectionName = $collection->getName();
-		} else {
-			$collectionName = trim($collection);
-			if ($collectionName === '') {
-				throw new InvalidArgumentException('Collection name cannot be empty.');
-			}
-		}
-
-		BehaviorHandlers::registrations([$behavior => $options], Behavior::class);
-		$this->runtime->collections[$collectionName][$behavior] = $options;
-
-		return $this;
-	}
-
-	/**
-	 * Attach a registry behavior at runtime without mutating the sealed {@see Registry}.
-	 *
-	 * @param class-string<RegistryBehavior> $behavior
-	 * @param array<string, mixed> $options
-	 */
-	public function registerForRegistry(string $behavior, array $options = []): self
-	{
-		BehaviorHandlers::registrations([$behavior => $options], RegistryBehavior::class);
-		$this->runtime->registry[$behavior] = $options;
-
-		return $this;
+			|| isset($this->registry[$behavior]);
 	}
 
 	public function operationFor(
@@ -245,7 +194,7 @@ final class BehaviorResolver
 		$scope = $this->handlersFor($context);
 		$handlers = [];
 		foreach ($this->registryRegistrations($registry) as $class => $options) {
-			$handlers[] = [$scope->get($class), $options];
+			$handlers[] = [$scope->resolve($class), $options];
 		}
 
 		return $handlers;
@@ -259,7 +208,9 @@ final class BehaviorResolver
 		$scope = $this->handlersFor($context);
 		$handlers = [];
 		foreach ($this->collectionRegistrations($collection) as $class => $options) {
-			$handlers[] = [$scope->get($class), $options];
+			if (is_a($class, Behavior::class, true)) {
+				$handlers[] = [$scope->resolve($class), $options];
+			}
 		}
 
 		return $handlers;
@@ -267,47 +218,54 @@ final class BehaviorResolver
 
 	/**
 	 * @internal
+	 * @param Closure(string): ?CollectionInterface $collection
 	 * @param Closure(): DataRuntime $runtime
-	 * @param array<class-string<Behavior>, array<string, mixed>> $defaults
-	 * @return Closure(CollectionInterface, HooksInterface): void
 	 */
-	public function writeHookInstaller(Closure $runtime, mixed $user, array $defaults = []): Closure
+	public function forAttempt(HookRegistry $base, Closure $collection, Closure $runtime, mixed $user): HookRegistry
 	{
-		$handlers = new BehaviorHandlers($this->services);
-		$defaults = $this->activeRegistrations($defaults);
-
-		return function (CollectionInterface $collection, HooksInterface $hooks) use ($runtime, $user, $handlers, $defaults): void {
-			$registrations = $this->registryRegistrations($collection->getRegistry()) + $this->collectionRegistrations($collection);
-			foreach (array_replace($defaults, $registrations) as $class => $options) {
+		$handlers = new BehaviorHandlers($this->container);
+		$hooks = $base->forAttempt(function (string $name, HooksInterface $hooks) use ($runtime, $user, $handlers, $collection): void {
+			$owner = $collection($name);
+			if ($owner === null) {
+				return;
+			}
+			$registrations = $this->registryRegistrations($owner->getRegistry()) + $this->collectionRegistrations($owner);
+			foreach ($registrations as $class => $options) {
 				if (is_a($class, WriteBehaviorInterface::class, true)) {
-					$handlers->get($class)->register($hooks, $collection, $options, $user, $runtime());
+					$handlers->resolve($class)->register($hooks, $owner, $options, $user, $runtime());
 				}
 			}
-		};
+		});
+		foreach ($this->activeRegistrations($this->runtime->getRegistrations()) as $class => $options) {
+			if (is_a($class, FlushBehaviorInterface::class, true)) {
+				$handlers->resolve($class)->registerFlush($hooks, $options, $user);
+			}
+		}
+
+		return $hooks;
 	}
 
 	/** @return array<class-string<RegistryBehavior>, array<string, mixed>> */
 	private function registryRegistrations(Registry $registry): array
 	{
-		return $this->activeRegistrations(array_replace(
-			BehaviorHandlers::registrations($registry->getMetadata(DefinitionMetadata::REGISTRY_BEHAVIORS, []), RegistryBehavior::class),
-			$this->runtime->registry,
-		));
+		$compiled = BehaviorHandlers::registrations($registry->getMetadata(DefinitionMetadata::REGISTRY_BEHAVIORS, []), RegistryBehavior::class);
+
+		return $this->activeRegistrations($this->authorized ? $compiled + $this->registry : array_replace($compiled, $this->registry));
 	}
 
-	/** @return array<class-string<Behavior>, array<string, mixed>> */
+	/** @return array<class-string, array<string, mixed>> */
 	private function collectionRegistrations(CollectionInterface $collection): array
 	{
 		$collection->assertBuilt(self::class);
+		$compiled = BehaviorHandlers::registrations($collection->getMetadata(DefinitionMetadata::BEHAVIORS, []), Behavior::class);
+		$local = $this->runtime->getCollections()[$collection->getName()] ?? [];
+		$entries = $this->authorized ? $compiled + $local : array_replace($compiled, $local);
 
-		return $this->activeRegistrations(array_replace(
-			BehaviorHandlers::registrations($collection->getMetadata(DefinitionMetadata::BEHAVIORS, []), Behavior::class),
-			$this->runtime->collections[$collection->getName()] ?? [],
-		));
+		return $this->activeRegistrations(array_replace($this->global, $entries));
 	}
 
 	/**
-	 * @template T of Behavior|RegistryBehavior
+	 * @template T of object
 	 * @param array<class-string<T>, array<string, mixed>> $specs
 	 * @return array<class-string<T>, array<string, mixed>>
 	 */
@@ -323,9 +281,9 @@ final class BehaviorResolver
 	private function handlersFor(?OperationContext $context): BehaviorHandlers
 	{
 		if ($context === null) {
-			return new BehaviorHandlers($this->services);
+			return new BehaviorHandlers($this->container);
 		}
 
-		return $this->operationHandlers[$context] ??= new BehaviorHandlers($this->services);
+		return $this->operationHandlers[$context] ??= new BehaviorHandlers($this->container);
 	}
 }

@@ -34,7 +34,7 @@ final class SoftDeletesV2Test extends TestCase
 
 	protected function setUp(): void
 	{
-		$services = BuiltinBehaviors::resolver();
+		$container = BuiltinBehaviors::container();
 		$definitions = new Definitions();
 		$definitions->collection('posts')->primaryKey('id')
 			->field('id', 'int')->end()
@@ -43,11 +43,11 @@ final class SoftDeletesV2Test extends TestCase
 			->policy(SoftDeletesV2Policy::class);
 		$definitions->use(SoftDeletes::class);
 
-		$this->posts = $definitions->build($services)->getCollection('posts');
+		$this->posts = $definitions->build()->getCollection('posts');
 		$this->database = Database::sqliteMemory();
 		$this->database->sql('CREATE TABLE posts (id INTEGER PRIMARY KEY, tenant INTEGER, title TEXT, deleted_at TEXT)');
 		$this->database->sql("INSERT INTO posts VALUES (1, 1, 'Visible', NULL), (2, 2, 'Other tenant', NULL), (3, 1, 'Protected', NULL)");
-		$this->runtime = DataRuntime::fromDatabase($this->database, services: $services);
+		$this->runtime = DataRuntime::fromDatabase($this->database, container: $container);
 	}
 
 	public function testBulkDeletesAreLogicalAndUseTheOrdinaryDeletePermission(): void

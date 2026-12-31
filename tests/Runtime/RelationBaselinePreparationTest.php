@@ -20,7 +20,7 @@ use ON\Data\Query\Scope\ScopeSet;
 use function ON\Data\Query\x;
 use ON\Data\Schema\FieldNode;
 use ON\Data\Schema\RepresentationSchema;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
 use stdClass;
@@ -29,7 +29,7 @@ final class RelationBaselinePreparationTest extends TestCase
 {
 	private Database $db;
 	private Registry $registry;
-	private SimpleServiceResolver $services;
+	private SimpleContainer $container;
 
 	protected function setUp(): void
 	{
@@ -37,7 +37,7 @@ final class RelationBaselinePreparationTest extends TestCase
 		$this->db->sql('CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)');
 		$this->db->sql('CREATE TABLE profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, bio TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1)');
 
-		$this->services = new SimpleServiceResolver();
+		$this->container = new SimpleContainer();
 		$definitions = new Definitions();
 		$definitions->collection('users')->policy(AllowAllPolicy::class)
 			->primaryKey('id')
@@ -53,7 +53,7 @@ final class RelationBaselinePreparationTest extends TestCase
 			->field('active', 'int')->default(1)->end();
 
 
-		$this->registry = $definitions->build($this->services);
+		$this->registry = $definitions->build();
 	}
 
 	public function testScopedSessionRejectsReplacementEvenWhenVisibleSliceIsEmpty(): void
@@ -64,7 +64,7 @@ final class RelationBaselinePreparationTest extends TestCase
 		$profiles = $this->registry->getCollection('profiles');
 
 		foreach ([1, 2] as $id) {
-			$session = DataRuntime::fromDatabase($this->db)->withServices($this->services)->forUser(null)->session($this->registry);
+			$session = DataRuntime::fromDatabase($this->db)->withContainer($this->container)->forUser(null)->session($this->registry);
 			self::assertSame([], $session->loadRelation($users->getRelation('profile'), [$id]));
 			$replacement = $session->create(['bio' => 'New'], $profiles);
 			$session->relation($session->identify($users, $id), 'profile')->set($replacement);

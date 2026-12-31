@@ -36,7 +36,7 @@ final class RelationDefinitionTest extends TestCase
 		$definitions = new Definitions();
 		$definitions->collection('profile')->primaryKey('id')
 			->field('id', 'int')->end()
-			->field('user_id', 'string')->end();
+			->field('user_id', 'int')->end();
 		$users = $definitions->collection('user')->primaryKey('id')->field('id', 'int')->end();
 		$users->hasOne('profile', 'profile')->innerKey('id')->outerKey('user_id')->end();
 

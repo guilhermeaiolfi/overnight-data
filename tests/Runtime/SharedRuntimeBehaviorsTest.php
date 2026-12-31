@@ -13,7 +13,7 @@ use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Query\FieldSourceInterface;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeSet;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
 use PHPUnit\Framework\TestCase;
 
@@ -28,16 +28,16 @@ final class SharedRuntimeBehaviorsTest extends TestCase
 			->field('id', 'int')->end()->field('title', 'string')->end()
 			->field('visible', 'int')->default(1)->end()->end()->build();
 		$articles = $registry->getCollection('articles');
-		$services = new SimpleServiceResolver();
-		$runtime = DataRuntime::fromDatabase($database, services: $services);
+		$container = new SimpleContainer();
+		$runtime = DataRuntime::fromDatabase($database, container: $container);
 		$scoped = $runtime->withScopes(ScopeSet::empty()->with(
 			$articles,
 			new Scope('visible', static fn (FieldSourceInterface $source) => $source->field('visible')->eq(1)),
 		))->forUser(null);
 		$first = $scoped->session($registry);
 		$second = $scoped->session($registry);
-		self::assertSame($services, $first->services);
-		self::assertSame($services, $second->services);
+		self::assertSame($container, $first->container);
+		self::assertSame($container, $second->container);
 
 		$first->forCollection($articles)->on(CommandHook::Enrich, static function (Command $command): void {
 			$command->values->set('title', strtoupper((string) $command->values->get('title')));

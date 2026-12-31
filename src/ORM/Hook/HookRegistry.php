@@ -8,13 +8,11 @@ use Closure;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Hook\DispatchMode;
 use ON\Data\Hook\HookDispatcher;
-use ON\Data\ORM\Behavior\BehaviorInterface;
 use ON\Data\ORM\Planning\Attempt;
 use Throwable;
 
 /**
  * Central registry of session and collection hooks.
- * Supports on(HookPointInterface, Closure) and use(BehaviorInterface) on a session or specific collection.
  */
 final class HookRegistry implements HooksInterface
 {
@@ -58,13 +56,6 @@ final class HookRegistry implements HooksInterface
 	public function on(HookPointInterface $point, Closure $handler): static
 	{
 		$this->sessionHandlers[self::pointKey($point)][] = $handler;
-
-		return $this;
-	}
-
-	public function use(BehaviorInterface $behavior): static
-	{
-		$behavior->register($this);
 
 		return $this;
 	}

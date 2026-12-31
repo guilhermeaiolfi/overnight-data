@@ -160,6 +160,7 @@ final class RegistryStorageTest extends TestCase
 			[],
 			['kind' => Registry::FORMAT_KIND, 'collections' => []],
 			['kind' => Registry::FORMAT_KIND, 'version' => '1', 'collections' => []],
+			['kind' => Registry::FORMAT_KIND, 'version' => 4, 'collections' => []],
 			['kind' => Registry::FORMAT_KIND, 'version' => 99, 'collections' => []],
 			['kind' => Registry::FORMAT_KIND, 'version' => Registry::FORMAT_VERSION],
 			['kind' => Registry::FORMAT_KIND, 'version' => Registry::FORMAT_VERSION, 'collections' => 'invalid'],

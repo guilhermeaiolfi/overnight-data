@@ -29,10 +29,10 @@ use ON\Data\ORM\Sync\Synchronizer;
 use ON\Data\Query\Result\RecordRepresentation;
 use ON\Data\Record\Record;
 use ON\Data\Record\ValueRef;
-use ON\Data\Schema\ComputedNode;
-use ON\Data\Schema\ExpressionNode;
-use ON\Data\Schema\FieldNode;
+use ON\Data\Schema\ObjectNode;
+use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
+use ON\Data\Schema\ValueNodeInterface;
 use function sprintf;
 use stdClass;
 use Throwable;
@@ -568,15 +568,20 @@ final class WriteIntent
 		CollectionInterface $collection,
 		?RepresentationSchema $schema,
 	): ?stdClass {
+		$nodes = $schema?->getNodes(includeImplicit: true) ?? [];
 		$relations = [];
 		foreach ($data as $key => $value) {
 			$path = (string) $key;
-			$node = $schema?->find($path);
-			if ($node instanceof FieldNode || $node instanceof ExpressionNode || $node instanceof ComputedNode) {
+			$node = $nodes[$path] ?? null;
+			if ($node instanceof ValueNodeInterface) {
+				if ($node instanceof ObjectNode) {
+					$node->assertShape($value);
+				}
+
 				continue;
 			}
 
-			$mapping = $schema?->hasRelation($path) ? $schema->getRelation($path) : null;
+			$mapping = $node instanceof RelationNode ? $node : null;
 			if ($mapping === null && $collection->hasField($path)) {
 				continue;
 			}

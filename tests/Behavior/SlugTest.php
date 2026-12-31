@@ -54,7 +54,7 @@ final class SlugTest extends TestCase
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->end();
 
-		$registry = $defs->build(BuiltinBehaviors::resolver());
+		$registry = $defs->build();
 
 		$posts = $registry->getCollection('posts');
 		self::assertNotNull($posts);
@@ -81,7 +81,7 @@ final class SlugTest extends TestCase
 			->field('id', 'int')->end();
 
 		try {
-			$unknownFrom->build(BuiltinBehaviors::resolver());
+			$unknownFrom->build();
 			self::fail('Expected unknown slug source to fail.');
 		} catch (InvalidArgumentException $error) {
 			self::assertStringContainsString("Unknown slug source 'missing_title'", $error->getMessage());
@@ -95,7 +95,7 @@ final class SlugTest extends TestCase
 			->field('title', 'string')->end();
 
 		try {
-			$unknownGroup->build(BuiltinBehaviors::resolver());
+			$unknownGroup->build();
 			self::fail('Expected unknown slug grouping field to fail.');
 		} catch (InvalidArgumentException $error) {
 			self::assertStringContainsString("Unknown slug grouping field 'missing_group'", $error->getMessage());
@@ -109,7 +109,7 @@ final class SlugTest extends TestCase
 			->field('title', 'string')->end();
 
 		try {
-			$sameField->build(BuiltinBehaviors::resolver());
+			$sameField->build();
 			self::fail('Expected destination colliding with source to fail.');
 		} catch (InvalidArgumentException $error) {
 			self::assertStringContainsString('distinct from its destination', $error->getMessage());
@@ -159,15 +159,15 @@ final class SlugTest extends TestCase
 			->field('section', 'string')->end()
 			->field('title', 'string')->end();
 
-		$services = BuiltinBehaviors::resolver(tenants: new class () implements TenantResolverInterface {
+		$container = BuiltinBehaviors::container(tenants: new class () implements TenantResolverInterface {
 			public function resolve(mixed $user): int|string|null
 			{
 				return is_int($user) ? $user : null;
 			}
 		});
-		$articles = $defs->build($services)->getCollection('articles');
+		$articles = $defs->build()->getCollection('articles');
 		self::assertNotNull($articles);
-		$runtime = (new SqlRuntimeFactory())->create($pdo)->withServices($services);
+		$runtime = (new SqlRuntimeFactory())->create($pdo)->withContainer($container);
 		$first = $runtime->forUser(7)->session();
 		$first->create(['section' => 'news', 'title' => 'Hello'], $articles);
 		$first->create(['section' => 'news', 'title' => 'Hello'], $articles);
@@ -230,10 +230,10 @@ final class SlugTest extends TestCase
 			->belongsTo('category', 'categories')->innerKey('category_id')->outerKey('id')->nullable(false)->end();
 
 		$runtime = (new SqlRuntimeFactory())->create($pdo);
-		$services = BuiltinBehaviors::resolver();
-		$registry = $defs->build($services);
+		$container = BuiltinBehaviors::container();
+		$registry = $defs->build();
 
-		return [$runtime->withServices($services), $registry];
+		return [$runtime->withContainer($container), $registry];
 	}
 
 	/** @param array<string, mixed> $data */
@@ -369,11 +369,11 @@ final class SlugTest extends TestCase
 			->field('title', 'string')->end();
 
 		$base = (new SqlRuntimeFactory())->create($pdo);
-		$services = BuiltinBehaviors::resolver(
-			services: [$spy::class => $spy],
+		$container = BuiltinBehaviors::container(
+			bindings: [$spy::class => $spy],
 		);
-		$registry = $defs->build($services);
-		$request = $base->withServices($services)->forUser(null);
+		$registry = $defs->build();
+		$request = $base->withContainer($container)->forUser(null);
 		$articles = $registry->getCollection('articles');
 		self::assertNotNull($articles);
 
@@ -410,7 +410,6 @@ spl_autoload_register(static function (string $class) use ($root): void {
 });
 require $root . '/src/Query/functions.php';
 
-use ON\Data\Behavior\BuiltinBehaviors;
 use ON\Data\Behavior\Slug;
 use ON\Data\Behavior\Timestamps;
 use ON\Data\Definition\Definitions;
@@ -424,13 +423,13 @@ if ($hasNative) {
 // Building without Slug MUST succeed without intl/mbstring!
 $withoutSlug = new Definitions();
 $withoutSlug->collection('plain')->use(Timestamps::class)->primaryKey('id')->field('id', 'int')->end();
-$withoutSlug->build(BuiltinBehaviors::resolver());
+$withoutSlug->build();
 
 // Building WITH Slug MUST fail with a descriptive RuntimeException!
 $withSlug = new Definitions();
 $withSlug->collection('posts')->use(Slug::class)->primaryKey('id')->field('id', 'int')->end()->field('title', 'string')->end();
 try {
-	$withSlug->build(BuiltinBehaviors::resolver());
+	$withSlug->build();
 	fwrite(STDERR, "Expected Slug build to fail without Normalizer and mbstring.\n");
 	exit(2);
 } catch (RuntimeException $e) {
@@ -455,7 +454,6 @@ declare(strict_types=1);
 $root = $argv[1];
 require $root . '/vendor/autoload.php';
 
-use ON\Data\Behavior\BuiltinBehaviors;
 use ON\Data\Behavior\Slug;
 use ON\Data\Definition\Definitions;
 
@@ -466,7 +464,7 @@ $defs->collection('posts')
 	->field('id', 'int')->end()
 	->field('title', 'string')->end();
 
-$registry = $defs->build(BuiltinBehaviors::resolver());
+$registry = $defs->build();
 echo $registry->getCollection('posts')->hasField('slug') ? "OK_POLYFILL\n" : "MISSING\n";
 PHP;
 

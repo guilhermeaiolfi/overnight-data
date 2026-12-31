@@ -36,7 +36,7 @@ final class Auditable extends Behavior implements WriteBehaviorInterface
 	) {
 	}
 
-	public function define(Collection $collection, array $options): void
+	public static function define(Collection $collection, array $options): void
 	{
 		if (! is_bool($options['failSilently'] ?? true)) {
 			throw new InvalidArgumentException('Auditable failSilently must be a boolean.');

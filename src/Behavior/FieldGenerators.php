@@ -29,7 +29,7 @@ use ON\Data\Record\ValueRef;
 use RuntimeException;
 
 /** Runs PHP generators after ordinary assignments, before the command is frozen. */
-final class FieldGenerators extends Behavior implements WriteBehaviorInterface
+final class FieldGenerators implements WriteBehaviorInterface
 {
 	public function register(HooksInterface $hooks, CollectionInterface $collection, array $options, mixed $user, DataRuntime $runtime): void
 	{

@@ -25,7 +25,7 @@ abstract class RegistryBehavior
 	 *
 	 * @param array<string, mixed> $options
 	 */
-	public function define(Definitions $definitions, array $options): void
+	public static function define(Definitions $definitions, array $options): void
 	{
 	}
 
@@ -35,7 +35,7 @@ abstract class RegistryBehavior
 	 *
 	 * @param array<string, mixed> $options
 	 */
-	public function afterDefine(Definitions $definitions, array $options): void
+	public static function afterDefine(Definitions $definitions, array $options): void
 	{
 	}
 

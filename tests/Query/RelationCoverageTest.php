@@ -12,16 +12,19 @@ use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Registry;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\Policy\Exception\AccessDeniedException;
+use ON\Data\Query\Exception\RelationLoaderException;
 use ON\Data\Query\Scope\Scope;
 use ON\Data\Query\Scope\ScopeContext;
 use ON\Data\Query\Scope\ScopeSet;
 use ON\Data\Query\SelectQuery;
+use function ON\Data\Query\x;
 use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RelationCoverage;
 use ON\Database\Database;
 use PDO;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 
@@ -76,6 +79,40 @@ final class RelationCoverageTest extends TestCase
 		$links->field('tagId', 'int')->column('tag_id');
 		$links->field('note', 'string');
 		$this->registry = $defs->build();
+	}
+
+	#[TestWith(['int', [1, 2]])]
+	#[TestWith(['bool', [true, false]])]
+	#[TestWith(['float', [1.5, 2.5]])]
+	#[TestWith(['string', ['1', '01']])]
+	public function testMatchingKeyTypesAgreeOnLoadedMembersAndFullCoverage(string $type, array $values): void
+	{
+		$column = is_string($values[0]) ? 'TEXT' : 'NUMERIC';
+		$this->pdo->exec("ALTER TABLE users ADD COLUMN code {$column}; ALTER TABLE posts ADD COLUMN owner_code {$column}");
+		foreach ($values as $index => $value) {
+			$key = is_bool($value) ? (int) $value : $value;
+			$this->pdo->prepare('UPDATE users SET code = ? WHERE id = ?')->execute([$key, $index + 1]);
+			$this->pdo->prepare('UPDATE posts SET owner_code = ? WHERE id = ?')->execute([$key, 10 * ($index + 1)]);
+		}
+		$definitions = new Definitions();
+		$users = $definitions->collection('users')->primaryKey('id')->field('id', 'int')->end()->field('code', $type)->end();
+		$definitions->collection('posts')->primaryKey('id')->field('id', 'int')->end()->field('owner', $type)->column('owner_code');
+		$users->hasMany('posts', 'posts')->innerKey('code')->outerKey('owner');
+		$user = $definitions->build()->getCollection('users');
+
+		$query = new SelectQuery($user, $this->executor);
+		$query->select('id')->where(x()->exists($query->relatedQuery($query->posts)));
+		$query->posts->select('id', 'owner')->separate();
+		$owners = $this->fetch($query);
+		self::assertEqualsCanonicalizing([1, 2], array_column($owners, 'id'));
+		$records = $this->session->representations;
+		foreach ($owners as $dto) {
+			self::assertSame([10 * $dto->id], array_column($dto->posts, 'id'));
+			self::assertSame($values[$dto->id - 1], $dto->posts[0]->owner);
+			$result = $this->session->navigate($user->getRelation('posts'), $records->getRecord($dto));
+			self::assertSame([$records->getRecord($dto->posts[0])], $result['members']);
+			self::assertSame(RelationCoverage::Full, $result['coverage']);
+		}
 	}
 
 	public function testRootWritableProjectionFetchesAnImplicitIdentity(): void
@@ -290,6 +327,55 @@ final class RelationCoverageTest extends TestCase
 		self::assertSame(['postId' => 10, 'id' => 1, 'name' => 'Ada'], $query->fetchOne(10));
 		self::assertSame([], $query->getJoins());
 		self::assertSame(['postId' => 30, 'id' => 2, 'name' => 'Bia'], $query->fetchOne(30));
+	}
+
+	public function testRepeatedReadsSkipNullRootIdentitiesWithoutPublishingRecords(): void
+	{
+		// A nullable source such as a view can return NULL for the declared identity.
+		$this->pdo->exec('DROP TABLE users; CREATE TABLE users (id INTEGER); INSERT INTO users VALUES (NULL)');
+		$query = $this->query('users')->select('id');
+		$query->posts->select('id', 'authorId')->separate();
+
+		for ($attempt = 0; $attempt < 2; ++$attempt) {
+			self::assertSame([], $this->fetch($query));
+			self::assertSame([], $this->rows('users'));
+			self::assertSame([], $this->rows('posts'));
+		}
+
+		$this->pdo->exec('UPDATE users SET id = 1');
+		[$user] = $this->fetch($query);
+		self::assertSame([['id' => 1]], $this->rows('users'));
+		self::assertEqualsCanonicalizing([10, 20], array_column($user->posts, 'id'));
+		$this->assertCoverage('posts', 'authorId', RelationCoverage::Full, 1);
+	}
+
+	public function testIncompleteSeparateChildLeavesPriorMembershipIntactUntilRetry(): void
+	{
+		$this->pdo->exec('ALTER TABLE posts RENAME TO original_posts;
+			CREATE TABLE posts AS SELECT * FROM original_posts');
+		$query = $this->query('users')->select('id');
+		$query->posts->select('id', 'authorId')->separate();
+		$this->fetch($query, 1);
+		$users = $this->rows('users');
+		$posts = $this->rows('posts');
+
+		$this->pdo->exec('UPDATE posts SET id = NULL WHERE id = 50');
+
+		try {
+			$this->fetch($query, 2);
+			self::fail('Expected a separate child with no identity to fail.');
+		} catch (RelationLoaderException $error) {
+			self::assertStringContainsString('Incomplete identity for posts', $error->getMessage());
+		}
+		self::assertSame($users, $this->rows('users'));
+		self::assertSame($posts, $this->rows('posts'));
+		$this->assertCoverage('posts', 'authorId', RelationCoverage::Full, 1);
+		$this->assertCoverage('posts', 'authorId', RelationCoverage::Unknown, 2);
+
+		$this->pdo->exec('UPDATE posts SET id = 50 WHERE id IS NULL');
+		[$user] = $this->fetch($query, 2);
+		self::assertEqualsCanonicalizing([30, 40, 50], array_column($user->posts, 'id'));
+		$this->assertCoverage('posts', 'authorId', RelationCoverage::Full, 1, 2);
 	}
 
 	public function testFailedChildQueryRollsBackLoadedRecords(): void

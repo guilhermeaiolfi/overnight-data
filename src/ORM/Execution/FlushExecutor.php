@@ -34,9 +34,9 @@ use ON\Data\ORM\Reconciliation\PublishedRecordChanges;
 use ON\Data\ORM\Sync\SyncObservationSnapshot;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\ValueRef;
-use ON\Data\Support\ServiceResolverInterface;
 use ON\Database\Database;
 use ON\Database\Exception\TransactionException;
+use Psr\Container\ContainerInterface;
 use RuntimeException;
 use function spl_object_id;
 use Throwable;
@@ -82,7 +82,7 @@ final class FlushExecutor
 		Attempt $attempt,
 		bool $forceRollback = false,
 		?HookRegistry $hooks = null,
-		?ServiceResolverInterface $services = null,
+		?ContainerInterface $container = null,
 		?Closure $onReconcile = null,
 		?Closure $onCommitted = null,
 		?Closure $onReconciliationFailed = null,
@@ -100,7 +100,7 @@ final class FlushExecutor
 
 		try {
 			$this->assertIdleConnection();
-			$execute = function (?RecordStore $working) use ($attempt, $hooks, $services, $rollback, $observations, &$callbackStarted, &$stage): PublishedRecordChanges {
+			$execute = function (?RecordStore $working) use ($attempt, $hooks, $container, $rollback, $observations, &$callbackStarted, &$stage): PublishedRecordChanges {
 				$callbackStarted = true;
 				$working ??= new RecordStore();
 				$attempt->useTransaction($working);
@@ -134,7 +134,7 @@ final class FlushExecutor
 					}
 
 					$stage = 'planning';
-					$attempt->planScheduled($hooks, $services);
+					$attempt->planScheduled($hooks, $container);
 					$ordered = $attempt->order();
 				}
 

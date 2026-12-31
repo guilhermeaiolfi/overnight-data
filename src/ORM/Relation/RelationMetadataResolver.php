@@ -20,8 +20,8 @@ use ON\Data\ORM\Relation\Planning\HasManyPlanner;
 use ON\Data\ORM\Relation\Planning\HasOnePlanner;
 use ON\Data\ORM\Relation\Planning\ManyToManyPlanner;
 use ON\Data\ORM\Relation\Planning\RelationPlannerInterface;
-use ON\Data\Support\ServiceResolverInterface;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
+use Psr\Container\ContainerInterface;
 use RuntimeException;
 use function sprintf;
 
@@ -30,14 +30,14 @@ final class RelationMetadataResolver
 {
 	public static function plannerFor(
 		RelationInterface $relation,
-		?ServiceResolverInterface $services = null,
+		?ContainerInterface $container = null,
 	): ?RelationPlannerInterface {
 		$class = self::plannerClass($relation, $relation->getRelationPath()->getSource());
 
 		if ($class === null) {
 			return null;
 		}
-		$planner = ($services ?? new SimpleServiceResolver())->resolve($class);
+		$planner = ($container ?? new SimpleContainer())->get($class);
 		if (! $planner instanceof RelationPlannerInterface) {
 			throw new RuntimeException(sprintf(
 				"Resolved service '%s' for relation '%s.%s' must implement %s.",

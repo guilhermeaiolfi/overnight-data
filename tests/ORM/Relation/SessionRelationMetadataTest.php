@@ -40,7 +40,7 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordIndexInterface;
 use ON\Data\Record\RecordNavigatorInterface;
 use ON\Data\Record\RelationCoverage;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -127,12 +127,12 @@ final class SessionRelationMetadataTest extends TestCase
 	{
 		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => MetadataServiceQueryLoader::class]);
 		$resolutions = 0;
-		$services = (new SimpleServiceResolver())->factory(MetadataServiceQueryLoader::class, static function () use (&$resolutions): MetadataServiceQueryLoader {
+		$container = (new SimpleContainer())->factory(MetadataServiceQueryLoader::class, static function () use (&$resolutions): MetadataServiceQueryLoader {
 			++$resolutions;
 
 			return new MetadataServiceQueryLoader(2);
 		});
-		$session = new Session($database, $registry, services: $services);
+		$session = new Session($database, $registry, container: $container);
 		$owners = $registry->getCollection('owners');
 		$relation = $owners->getRelation('children');
 		[$member] = $session->loadRelation($relation, [10]);
@@ -163,11 +163,11 @@ final class SessionRelationMetadataTest extends TestCase
 			localMetadata: ['query.loader' => MetadataServiceQueryLoader::class],
 			authorizeReads: true,
 		);
-		$services = (new SimpleServiceResolver())->factory(
+		$container = (new SimpleContainer())->factory(
 			MetadataServiceQueryLoader::class,
 			static fn (): MetadataServiceQueryLoader => new MetadataServiceQueryLoader(2),
 		);
-		$runtime = DataRuntime::fromDatabase($database)->withServices($services)->forUser('reader');
+		$runtime = DataRuntime::fromDatabase($database)->withContainer($container)->forUser('reader');
 		$query = $runtime->query($registry->getCollection('owners'));
 		$query->select($query->field('id'));
 		$query->relation('children')->select('id')->separate();
@@ -183,11 +183,11 @@ final class SessionRelationMetadataTest extends TestCase
 	public function testNavigationFollowsRecordKeysWithoutConstructingTheSqlLoader(string $loader): void
 	{
 		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => $loader]);
-		$services = (new SimpleServiceResolver())->factory(
+		$container = (new SimpleContainer())->factory(
 			$loader,
 			static fn () => throw new RuntimeException('Navigation must not instantiate the SQL loader.'),
 		);
-		$session = new Session($database, $registry, services: $services);
+		$session = new Session($database, $registry, container: $container);
 		$owners = $registry->getCollection('owners');
 		$owner = $session->load($owners, ['id' => 10]);
 		$child = $session->load($registry->getCollection('children'), ['id' => 1, 'ownerId' => 10]);
@@ -403,8 +403,8 @@ final class SessionRelationMetadataTest extends TestCase
 	{
 		[$database, $registry] = $this->fixture(localMetadata: ['query.loader' => SelectedChildLoader::class]);
 		$loader = new SelectedChildLoader(2);
-		$services = (new SimpleServiceResolver())->factory(SelectedChildLoader::class, static fn () => $loader);
-		$session = new Session($database, $registry, services: $services);
+		$container = (new SimpleContainer())->factory(SelectedChildLoader::class, static fn () => $loader);
+		$session = new Session($database, $registry, container: $container);
 		$owners = $registry->getCollection('owners');
 		$query = $session->query($owners)->select('id');
 		$query->children->select('id', 'label');
@@ -481,7 +481,7 @@ final class SessionRelationMetadataTest extends TestCase
 	): void {
 		[$database, $registry] = $this->fixture($registryMetadata, ['query.loader' => null] + $localMetadata, $relationType);
 		$resolutions = [];
-		$services = (new SimpleServiceResolver())
+		$container = (new SimpleContainer())
 			->factory(MetadataRelationPlanner::class, static function () use (&$resolutions): MetadataRelationPlanner {
 				$resolutions[] = 'registry';
 
@@ -492,7 +492,7 @@ final class SessionRelationMetadataTest extends TestCase
 
 				return new MetadataLocalRelationPlanner('local');
 			});
-		$session = new Session($database, $registry, services: $services);
+		$session = new Session($database, $registry, container: $container);
 		$owners = $registry->getCollection('owners');
 		self::assertTrue(RelationMetadataResolver::hasPlanner($owners->getRelation('children')));
 		$session->relation($session->identify($owners, 10), 'children')->attach(3);

@@ -39,7 +39,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 {
 	private const int LENGTH = 191;
 
-	public function define(Collection $collection, array $options): void
+	public static function define(Collection $collection, array $options): void
 	{
 		self::assertCapabilities();
 		[$field, , $group] = self::parseOptions($options);
@@ -48,7 +48,7 @@ final class Slug extends Behavior implements WriteBehaviorInterface
 		$collection->unique($group === null ? [$field] : [$group, $field]);
 	}
 
-	public function validate(Collection $collection, array $options): void
+	public static function validate(Collection $collection, array $options): void
 	{
 		[, $from, $group] = self::parseOptions($options);
 

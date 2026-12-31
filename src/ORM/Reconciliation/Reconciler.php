@@ -32,7 +32,7 @@ use ON\Data\Schema\ComputedNode;
 use ON\Data\Schema\RelationNode;
 use ON\Data\Schema\RepresentationSchema;
 use ON\Data\Schema\ValueNodeInterface;
-use ON\Data\Support\ServiceResolverInterface;
+use Psr\Container\ContainerInterface;
 use function sort;
 use function spl_object_id;
 
@@ -48,7 +48,7 @@ final class Reconciler
 {
 	public function __construct(
 		private readonly ConversionGateway $gateway,
-		private readonly ServiceResolverInterface $services,
+		private readonly ContainerInterface $container,
 		private readonly RepresentationAttacher $attacher,
 		private readonly RecordStore $records,
 	) {
@@ -382,7 +382,7 @@ final class Reconciler
 
 			$nav = $publication->getMembership($rec, $relDef);
 			if ($nav === null) {
-				$nav = RelationNavigator::navigate($relDef, $rec, $this->records, $this->services);
+				$nav = RelationNavigator::navigate($relDef, $rec, $this->records, $this->container);
 			} else {
 				$nav['members'] = array_map($this->records->getCurrent(...), $nav['members']);
 				if ($meta['coverage'] === RelationCoverage::Full) {

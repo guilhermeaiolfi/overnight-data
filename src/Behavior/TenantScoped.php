@@ -50,7 +50,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 	{
 	}
 
-	public function define(Collection $collection, array $options): void
+	public static function define(Collection $collection, array $options): void
 	{
 		$type = $options['type'] ?? 'int';
 		if (! is_string($type) || trim($type) === '') {
@@ -61,7 +61,7 @@ final class TenantScoped extends Behavior implements WriteBehaviorInterface
 		$collection->getDefinitions()->removeMetadata(self::REFERENCES);
 	}
 
-	public function validate(Collection $collection, array $options): void
+	public static function validate(Collection $collection, array $options): void
 	{
 		// Index both directions once after key generation, without hydrating unrelated
 		// collections in a cached registry on every write.
