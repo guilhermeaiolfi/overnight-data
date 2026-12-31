@@ -9,7 +9,6 @@ use ON\Data\Hook\HookDispatcher;
 use ON\Data\ORM\Hook\HookRegistry;
 use ON\Data\ORM\Hook\RelationHook;
 use ON\Data\ORM\Hook\RelationObservation;
-use ON\Data\ORM\Relation\KnownInverses;
 use ON\Data\ORM\Write\ChangeSet;
 use ON\Data\ORM\Write\Origin;
 use ON\Data\ORM\Write\RelationLink;
@@ -81,7 +80,10 @@ final class ObservedRelations
 			foreach ($attempt->plan->getPlannedMutations($command) as $mutation) {
 				$collection = $mutation->getOwner()->collection;
 				$name = $collection->getName();
-				$list = $handlers[$name] ??= [KnownInverses::observe(...), ...$hooks->handlersFor(RelationHook::Planned, $name)];
+				$list = $handlers[$name] ??= $hooks->handlersFor(RelationHook::Planned, $name);
+				if ($list === []) {
+					continue;
+				}
 				$links = new ArrayObject();
 				$relation = $collection->getRelation($mutation->getRelation());
 				$scope = new RelationObservation($attempt, $relation, $command->getRecord(), $links);

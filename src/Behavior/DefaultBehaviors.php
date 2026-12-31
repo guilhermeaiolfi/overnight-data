@@ -8,6 +8,8 @@ final class DefaultBehaviors implements BehaviorBundleInterface
 {
 	public function compose(BehaviorSet $behaviors): BehaviorSet
 	{
-		return $behaviors->with(FieldGenerators::class);
+		return $behaviors
+			->with(FieldGenerators::class)
+			->with(InverseRelations::class);
 	}
 }

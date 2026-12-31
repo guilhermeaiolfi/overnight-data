@@ -510,11 +510,11 @@ final class Attempt
 		}
 
 		$round = array_slice($this->plan->getCommands(), $roundStart);
-		if ($this->plannedRelations === []) {
+		if ($hooks === null || $this->plannedRelations === []) {
 			return $round;
 		}
 
-		$observations = ObservedRelations::collect($changeSets, $round, $this, $hooks ?? new HookRegistry());
+		$observations = ObservedRelations::collect($changeSets, $round, $this, $hooks);
 		if ($observations === []) {
 			return $round;
 		}
