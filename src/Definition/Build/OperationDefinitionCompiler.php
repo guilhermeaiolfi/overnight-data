@@ -14,7 +14,6 @@ use ON\Data\Definition\DefinitionMetadata;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Relation\CollectionContributorInterface;
 use ON\Data\Policy\CollectionPolicyInterface;
-use ON\Data\Support\ServiceResolverInterface;
 use ReflectionClass;
 
 /**
@@ -24,8 +23,6 @@ use ReflectionClass;
  */
 final class OperationDefinitionCompiler
 {
-	private readonly BehaviorHandlers $handlers;
-
 	/** @var array<class-string<RegistryBehavior>, array<string, mixed>> */
 	private array $registryBehaviors = [];
 
@@ -34,11 +31,6 @@ final class OperationDefinitionCompiler
 
 	/** @var array<string, array<class-string<Behavior>, array<string, mixed>>> */
 	private array $collections = [];
-
-	public function __construct(ServiceResolverInterface $services)
-	{
-		$this->handlers = new BehaviorHandlers($services);
-	}
 
 	public function beforeGenerate(DefinitionBuildContext $context): void
 	{
@@ -53,7 +45,7 @@ final class OperationDefinitionCompiler
 			}
 
 			$defined[$next] = $pending[$next];
-			$this->handlers->get($next)->define($definitions, $pending[$next]);
+			$next::define($definitions, $pending[$next]);
 		}
 
 		foreach ($pending as $class => $options) {
@@ -125,7 +117,7 @@ final class OperationDefinitionCompiler
 			$collection->metadata(DefinitionMetadata::BEHAVIORS, $behaviors);
 		}
 		foreach (array_diff_key($behaviors, $previous) as $class => $options) {
-			$this->handlers->get($class)->define($collection, $options);
+			$class::define($collection, $options);
 		}
 	}
 
@@ -134,12 +126,12 @@ final class OperationDefinitionCompiler
 		$this->assertDeclarationsFinal($definitions);
 		foreach ($definitions->getCollections() as $name => $collection) {
 			foreach ($this->collections[$name] as $class => $options) {
-				$this->handlers->get($class)->validate($collection, $options);
+				$class::validate($collection, $options);
 			}
 		}
 
 		foreach ($this->registryBehaviors as $class => $options) {
-			$this->handlers->get($class)->afterDefine($definitions, $options);
+			$class::afterDefine($definitions, $options);
 		}
 		$this->assertDeclarationsFinal($definitions);
 	}

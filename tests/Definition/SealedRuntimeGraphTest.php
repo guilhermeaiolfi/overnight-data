@@ -7,6 +7,7 @@ namespace Tests\ON\Data\Definition;
 use LogicException;
 use ON\Data\Behavior\Behavior;
 use ON\Data\Behavior\BehaviorResolver;
+use ON\Data\Behavior\BehaviorSet;
 use ON\Data\Definition\Collection\Collection;
 use ON\Data\Definition\Definitions;
 use ON\Data\Definition\Display\BooleanDisplay;
@@ -310,7 +311,7 @@ final class SealedRuntimeGraphTest extends TestCase
 			'BehaviorResolver::has' => fn () => BehaviorResolver::has($unbuiltUsers, SealedNoopBehavior::class),
 			'BehaviorResolver::forCollection' => fn () => (new BehaviorResolver())->forCollection($unbuiltUsers),
 			'BehaviorResolver::operationFor' => fn () => (new BehaviorResolver())->operationFor($unbuiltUsers, Action::List),
-			'BehaviorResolver::registerForCollection' => fn () => (new BehaviorResolver())->registerForCollection($unbuiltUsers, SealedNoopBehavior::class),
+			'BehaviorSet::forCollection' => fn () => BehaviorSet::empty()->forCollection($unbuiltUsers, SealedNoopBehavior::class),
 		];
 
 		foreach ($entryPoints as $label => $call) {

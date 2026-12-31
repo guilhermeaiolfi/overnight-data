@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\ON\Data\Behavior;
 
 use DateTimeImmutable;
-use LogicException;
 use ON\Data\Behavior\ActorId;
 use ON\Data\Behavior\Auditable;
 use ON\Data\Behavior\Blameable;
@@ -21,17 +20,18 @@ use ON\Data\DataRuntime;
 use ON\Data\DataRuntimeProvider;
 use ON\Data\Definition\Definitions;
 use ON\Data\Policy\AllowAllPolicy;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
 use PDO;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 final class BuiltinBehaviorsServiceWiringTest extends TestCase
 {
 	public function testOfflineDefinitionsBuildRequiresNoDatabaseOrTenantResolver(): void
 	{
 		$definitions = $this->createAllBehaviorsDefinitions();
-		$registry = $definitions->build(BuiltinBehaviors::resolver());
+		$registry = $definitions->build();
 
 		self::assertTrue($registry->hasCollection('audit_logs'));
 		self::assertTrue($registry->getCollection('posts')?->hasField('tenant_id'));
@@ -51,7 +51,7 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 
 		$runtimeCalls = 0;
 		$pdo = $this->createSqlitePdo();
-		$services = BuiltinBehaviors::resolver(
+		$container = BuiltinBehaviors::container(
 			runtime: static function () use (&$runtimeCalls, $pdo): DataRuntime {
 				$runtimeCalls++;
 
@@ -65,19 +65,19 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 			},
 		);
 
-		$registry = $this->createAllBehaviorsDefinitions()->build($services);
+		$registry = $this->createAllBehaviorsDefinitions()->build();
 		self::assertSame(0, $runtimeCalls, 'Definitions::build() must not invoke the lazy DataRuntimeProvider.');
 
 		$posts = $registry->getCollection('posts');
 		self::assertNotNull($posts);
 		$user = new WiringActorUser('usr-1', 1);
-		$request = (new SqlRuntimeFactory())->create($pdo)->withServices($services)->forUser($user);
+		$request = (new SqlRuntimeFactory())->create($pdo)->withContainer($container)->forUser($user);
 		$session = $request->session($registry);
 		$session->create(['title' => 'Lazy Runtime'], $posts);
 		$session->flush();
 
 		self::assertSame(0, $runtimeCalls);
-		$provider = $services->resolve(DataRuntimeProvider::class);
+		$provider = $container->get(DataRuntimeProvider::class);
 		self::assertSame($provider->get(), $provider->get());
 		self::assertSame(1, $runtimeCalls, 'DataRuntimeProvider must memoize the resolved DataRuntime.');
 		$query = $request->query($posts);
@@ -91,11 +91,11 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 			self::markTestSkipped('PDO SQLite driver is required.');
 		}
 
-		$services = BuiltinBehaviors::resolver();
-		$registry = $this->createAllBehaviorsDefinitions()->build($services);
+		$container = BuiltinBehaviors::container();
+		$registry = $this->createAllBehaviorsDefinitions()->build();
 
 		$pdo = $this->createSqlitePdo();
-		$runtime = DataRuntime::fromDatabase(Database::fromPdo($pdo), services: $services);
+		$runtime = DataRuntime::fromDatabase(Database::fromPdo($pdo), container: $container);
 		$posts = $registry->getCollection('posts');
 		self::assertNotNull($posts);
 		$user = new WiringActorUser('usr-42', 1);
@@ -106,12 +106,12 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 			$query = $request->query($posts);
 			$query->select($query->field('id'))->fetchAll();
 			self::fail('Expected missing TenantResolverInterface to fail at runtime.');
-		} catch (LogicException $error) {
+		} catch (RuntimeException $error) {
 			self::assertStringContainsString('TenantResolverInterface', $error->getMessage());
 		}
 
 		// Register the tenant resolver after the runtime and registry have been created.
-		$services->instance(TenantResolverInterface::class, new class () implements TenantResolverInterface {
+		$container->instance(TenantResolverInterface::class, new class () implements TenantResolverInterface {
 			public function resolve(mixed $user): int|string|null
 			{
 				return $user instanceof WiringActorUser ? $user->tenant : null;
@@ -136,7 +136,7 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 			self::markTestSkipped('PDO SQLite driver is required.');
 		}
 
-		$services = BuiltinBehaviors::resolver();
+		$container = BuiltinBehaviors::container();
 		$definitions = new Definitions();
 		$definitions->collection('articles')
 			->policy(AllowAllPolicy::class)
@@ -145,12 +145,12 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 			->field('id', 'int')->autoIncrement(true)->end()
 			->field('title', 'string')->end();
 
-		$registry = $definitions->build($services);
+		$registry = $definitions->build();
 
 		$pdo = new PDO('sqlite::memory:');
 		$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 		$pdo->exec('CREATE TABLE articles (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, slug TEXT NOT NULL UNIQUE)');
-		$runtime = (new SqlRuntimeFactory())->create($pdo)->withServices($services)->forUser(null);
+		$runtime = (new SqlRuntimeFactory())->create($pdo)->withContainer($container)->forUser(null);
 		$articles = $registry->getCollection('articles');
 		self::assertNotNull($articles);
 
@@ -200,11 +200,11 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 		});
 
 		$pdo = $this->createSqlitePdo();
-		$services = new SimpleServiceResolver([
+		$container = new SimpleContainer([
 			Timestamps::class => $overrideTimestamps,
 		]);
 		BuiltinBehaviors::register(
-			$services,
+			$container,
 			tenants: new class () implements TenantResolverInterface {
 				public function resolve(mixed $user): int|string|null
 				{
@@ -215,13 +215,13 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 			actors: $customActorResolver,
 		);
 
-		self::assertSame($overrideTimestamps, $services->resolve(Timestamps::class));
+		self::assertSame($overrideTimestamps, $container->get(Timestamps::class));
 
-		$registry = $this->createAllBehaviorsDefinitions()->build($services);
+		$registry = $this->createAllBehaviorsDefinitions()->build();
 		$posts = $registry->getCollection('posts');
 		self::assertNotNull($posts);
 		$caller = ['actor' => 'svc-bot', 'tenant' => 5];
-		$request = DataRuntime::fromDatabase(Database::fromPdo($pdo), services: $services)->forUser($caller);
+		$request = DataRuntime::fromDatabase(Database::fromPdo($pdo), container: $container)->forUser($caller);
 
 		$session = $request->session($registry);
 		$session->create(['title' => 'Override Check'], $posts);
@@ -243,9 +243,9 @@ final class BuiltinBehaviorsServiceWiringTest extends TestCase
 		self::assertEquals($fixedTime, new DateTimeImmutable($deleted['deleted_at']));
 		self::assertEquals($customTimestampsClock, new DateTimeImmutable($deleted['updated_at']));
 
-		// Updating Clock on the resolver later dynamically propagates to factory-built behaviors.
+		// Updating Clock in the container later dynamically propagates to factory-built behaviors.
 		$later = new DateTimeImmutable('2027-02-02 09:00:00');
-		$services->instance(Clock::class, new class ($later) extends Clock {
+		$container->instance(Clock::class, new class ($later) extends Clock {
 			public function __construct(private readonly DateTimeImmutable $now)
 			{
 			}

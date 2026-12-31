@@ -21,7 +21,7 @@ final class Timestamps extends Behavior implements WriteBehaviorInterface
 	{
 	}
 
-	public function define(Collection $collection, array $options): void
+	public static function define(Collection $collection, array $options): void
 	{
 		$collection->field('created_at', 'datetime');
 		$collection->field('updated_at', 'datetime');

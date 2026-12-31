@@ -8,8 +8,8 @@ use InvalidArgumentException;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Definition\DefinitionMetadata;
 use ON\Data\Operation\OperationContext;
-use ON\Data\Support\ServiceResolverInterface;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
+use Psr\Container\ContainerInterface;
 use ReflectionClass;
 
 /**
@@ -17,11 +17,11 @@ use ReflectionClass;
  */
 final readonly class PolicyResolver
 {
-	private ServiceResolverInterface $services;
+	private ContainerInterface $container;
 
-	public function __construct(?ServiceResolverInterface $services = null)
+	public function __construct(?ContainerInterface $container = null)
 	{
-		$this->services = $services ?? new SimpleServiceResolver();
+		$this->container = $container ?? new SimpleContainer();
 	}
 
 	public function forCollection(CollectionInterface $collection): ?CollectionPolicyInterface
@@ -49,13 +49,13 @@ final readonly class PolicyResolver
 			));
 		}
 
-		$policy = $this->services->resolve($class);
+		$policy = $this->container->get($class);
 		if (! $policy instanceof CollectionPolicyInterface) {
 			throw new InvalidArgumentException(sprintf(
 				"Resolved policy for collection '%s' must implement %s, %s given.",
 				$collection->getName(),
 				CollectionPolicyInterface::class,
-				$policy::class,
+				get_debug_type($policy),
 			));
 		}
 

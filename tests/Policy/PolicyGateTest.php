@@ -18,7 +18,7 @@ use ON\Data\Policy\AllowAllPolicy;
 use ON\Data\Policy\Exception\AccessDeniedException;
 use ON\Data\Policy\PolicyGate;
 use ON\Data\Policy\PolicyResolver;
-use ON\Data\Support\SimpleServiceResolver;
+use ON\Data\Support\SimpleContainer;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
@@ -227,11 +227,11 @@ final class PolicyGateTest extends TestCase
 	public function testPolicyResolverInjectsDependenciesAndRejectsUnbuiltOrCorruptedPolicies(): void
 	{
 		$acl = new PolicyTestAcl();
-		$services = (new SimpleServiceResolver())
+		$container = (new SimpleContainer())
 			->instance(PolicyTestAcl::class, $acl)
 			->factory(
 				AclBackedPolicy::class,
-				static fn ($resolver): AclBackedPolicy => new AclBackedPolicy($resolver->resolve(PolicyTestAcl::class)),
+				static fn ($container): AclBackedPolicy => new AclBackedPolicy($container->get(PolicyTestAcl::class)),
 			);
 
 		$definitions = new Definitions();
@@ -240,7 +240,7 @@ final class PolicyGateTest extends TestCase
 			->primaryKey('id')
 			->field('id', 'int')->end();
 
-		$resolver = new PolicyResolver($services);
+		$resolver = new PolicyResolver($container);
 
 		try {
 			$resolver->forCollection($unbuilt);

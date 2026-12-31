@@ -126,7 +126,7 @@ final class SoftDeletes extends Behavior implements WriteBehaviorInterface
 		return $options['field'] ?? 'deleted_at';
 	}
 
-	public function define(Collection $collection, array $options): void
+	public static function define(Collection $collection, array $options): void
 	{
 		$collection->field(self::getField($options), 'datetime')->nullable(true);
 	}

@@ -6,7 +6,9 @@ namespace ON\Data\Definition;
 
 use InvalidArgumentException;
 use ON\Data\Behavior\Behavior;
+use ON\Data\Behavior\BehaviorBundleInterface;
 use ON\Data\Behavior\BehaviorHandlers;
+use ON\Data\Behavior\BehaviorSet;
 use ON\Data\Behavior\RegistryBehavior;
 use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Build\OperationDefinitionCompiler;
@@ -21,8 +23,6 @@ use ON\Data\Definition\Internal\MetadataPath;
 use ON\Data\Definition\Internal\PlainData;
 use ON\Data\Definition\Relation\BuildableRelationInterface;
 use ON\Data\Definition\Relation\ForeignKeySpec;
-use ON\Data\Support\ServiceResolverInterface;
-use ON\Data\Support\SimpleServiceResolver;
 use ReflectionClass;
 
 /**
@@ -286,13 +286,21 @@ class Definitions implements CollectionLookupInterface
 	/**
 	 * Register a {@see RegistryBehavior} or global collection {@see Behavior} during authoring.
 	 *
-	 * @param class-string<Behavior|RegistryBehavior> $behavior
+	 * @param class-string<Behavior|RegistryBehavior>|BehaviorSet|BehaviorBundleInterface $behavior
 	 * @param array<string, mixed> $options
 	 * @param list<string> $only
 	 * @param list<string> $except
 	 */
-	public function use(string $behavior, array $options = [], array $only = [], array $except = []): static
+	public function use(string|BehaviorSet|BehaviorBundleInterface $behavior, array $options = [], array $only = [], array $except = []): static
 	{
+		if (! is_string($behavior)) {
+			foreach (BehaviorSet::from($behavior)->getDeclarations($options, $only === [] && $except === []) as $class => $values) {
+				$this->use($class, $values, $only, $except);
+			}
+
+			return $this;
+		}
+
 		if (trim($behavior) !== '' && is_a($behavior, RegistryBehavior::class, true) && ! (new ReflectionClass($behavior))->isAbstract()) {
 			if ($only !== [] || $except !== []) {
 				throw new InvalidArgumentException("RegistryBehavior '{$behavior}' does not support 'only' or 'except' filters.");
@@ -407,11 +415,11 @@ class Definitions implements CollectionLookupInterface
 	/**
 	 * Build an independent, validated, sealed runtime {@see Registry} from a detached working copy.
 	 */
-	public function build(?ServiceResolverInterface $services = null): Registry
+	public function build(): Registry
 	{
 		$working = clone $this;
 		$context = new DefinitionBuildContext($working);
-		$compiler = new OperationDefinitionCompiler($services ?? new SimpleServiceResolver());
+		$compiler = new OperationDefinitionCompiler();
 
 		$working->beforeGenerate($context);
 		$compiler->beforeGenerate($context);

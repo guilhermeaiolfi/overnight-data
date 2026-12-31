@@ -18,7 +18,7 @@ use UnitEnum;
  * and read middleware. Implement WriteBehaviorInterface to register persistence hooks.
  *
  * Avoid storing mutable per-operation state on shared handler instances; keep state on
- * the stack or bind a transient factory in your service resolver.
+ * the stack or bind a transient factory in your container.
  */
 abstract class Behavior
 {
@@ -28,7 +28,7 @@ abstract class Behavior
 	 *
 	 * @param array<string, mixed> $options
 	 */
-	public function define(Collection $collection, array $options): void
+	public static function define(Collection $collection, array $options): void
 	{
 	}
 
@@ -38,7 +38,7 @@ abstract class Behavior
 	 *
 	 * @param array<string, mixed> $options
 	 */
-	public function validate(Collection $collection, array $options): void
+	public static function validate(Collection $collection, array $options): void
 	{
 	}
 

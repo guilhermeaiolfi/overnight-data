@@ -87,7 +87,7 @@ Source snapshots preserve the declarations. Each `build()` works on a detached c
 2. Registry behaviors run `define()` before collection behaviors. A registry hook can register another registry hook or global rule. Collection hooks may create collections and attach additional handlers. Each handler defines a given collection once. Changing its options after that point raises `LogicException`.
 3. `BuildableRelationInterface::generate(DefinitionBuildContext $context)` — runs idempotent, additive field generation until total field count stabilizes (for example, `BelongsToRelation` creates missing single-key local FK fields using the target field's type, `unsigned`, `maxLength`, `dataType`, and relation nullability). Because FK generation runs during `build()`, `->end()` is pure navigation and collections can be declared in any order.
 4. `afterGenerate(DefinitionBuildContext $context)` — subclass extension hook running after relation field generation.
-5. Behavior validation and registry post-define (`afterGenerate` phase) — runs `Behavior::validate(Collection, array)` (after relation-generated fields are present) and `RegistryBehavior::afterDefine(Definitions, array)`.
+5. Behavior validation and registry post-define (`afterGenerate` phase) — runs `Behavior::validate()` (after relation-generated fields are present) and `RegistryBehavior::afterDefine()`.
 6. Structural validation — verifies every primary key and index references existing fields, hydrates stored field definitions and verifies every field declares a type, and runs `BuildableRelationInterface::validate($context)` (checking targets, keys, FK types, and both M2M legs independently).
 7. `Registry::fromArray($payload)` — emits the sealed runtime `Registry`, followed by the read-only `afterBuild(Registry $registry)` hook.
 
@@ -95,16 +95,18 @@ The sealed registry stores plain metadata under `data.policy`, `data.behaviors` 
 
 ### Services and operation lifetimes
 
-`build()` defaults to `SimpleServiceResolver`, which can instantiate classes with no required constructor parameters. For injected dependencies, supply the same bindings at build time and at runtime. `instance()` shares a service. `factory()` supplies a fresh instance on each resolution. Use `DataRuntimeProvider` with a closure to defer database setup until the first call to `get()`.
+Declare a behavior once with `use()`. The compiler calls static `define(Collection $collection, array $options)` and `validate(Collection $collection, array $options)` on the behavior class. A `RegistryBehavior` receives `Definitions` and options in its static `define()` and `afterDefine()` methods. Pass schema configuration as plain options. `Definitions::build()` takes no arguments and never constructs runtime handlers. Restoring a cached registry skips these hooks.
+
+At runtime, inject dependencies through the behavior constructor. Pass a `Psr\Container\ContainerInterface` to the runtime or use the standalone `ON\Data\Support\SimpleContainer`. Its `instance()` method shares an object and `factory()` creates a fresh object on each lookup. To defer database setup until a handler calls `get()`, supply a closure to `DataRuntimeProvider`.
 
 ```php
-$services = (new SimpleServiceResolver())->factory(
+$container = (new SimpleContainer())->factory(
     TrackChanges::class,
     static fn () => new TrackChanges(),
 );
-$registry = $definitions->build($services);
-$policies = new PolicyGate(new PolicyResolver($services));
-$behaviors = new BehaviorResolver($services);
+$registry = $definitions->build();
+$policies = new PolicyGate(new PolicyResolver($container));
+$behaviors = new BehaviorResolver($container);
 $context = new OperationContext($registry->getCollection('posts'), Action::Get, $user);
 $policies->authorize($context);
 $result = $behaviors->run($context, $readPost);
@@ -112,7 +114,7 @@ $result = $behaviors->run($context, $readPost);
 
 `PolicyGate` denies access by default. A denial throws `ON\Data\Policy\Exception\AccessDeniedException`. Its `isGuest()` method lets the calling application choose an appropriate response.
 
-Pass the same `OperationContext` to `forCollection($collection, $context)` and `forRegistry($registry, $context)` throughout the operation, including commit or rollback. This reuses the handlers selected by `run()` even with transient factories. Lookups without a context resolve independently. Runtime-only `registerForCollection()` and `registerForRegistry()` registrations belong to the resolver and leave the cached registry unchanged.
+Pass the same `OperationContext` to `forCollection($collection, $context)` and `forRegistry($registry, $context)` throughout the operation, including commit or rollback. This reuses the handlers selected by `run()` even with transient factories. Lookups without a context resolve independently. Pass an immutable [behavior set](behaviors.md#composing-behaviors) to `new BehaviorResolver($container, behaviors: $set)` for runtime-only registrations. These leave the cached registry unchanged.
 
 ## Naming model
 

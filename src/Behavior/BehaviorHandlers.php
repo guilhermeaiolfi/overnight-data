@@ -5,36 +5,36 @@ declare(strict_types=1);
 namespace ON\Data\Behavior;
 
 use InvalidArgumentException;
-use ON\Data\Support\ServiceResolverInterface;
+use Psr\Container\ContainerInterface;
 use ReflectionClass;
 
 /**
- * One handler per class for the lifetime of a build or an operation.
+ * One handler per class for the lifetime of a read or flush.
  *
  * @internal
  */
 final class BehaviorHandlers
 {
-	/** @var array<string, Behavior|RegistryBehavior> */
+	/** @var array<string, object> */
 	private array $handlers = [];
 
-	public function __construct(private readonly ServiceResolverInterface $services)
+	public function __construct(private readonly ContainerInterface $container)
 	{
 	}
 
 	/**
-	 * @template T of Behavior|RegistryBehavior
-	 * @param class-string<T> $class
+	 * @template T of object
+	 * @param class-string<T> $id
 	 * @return T
 	 */
-	public function get(string $class): Behavior|RegistryBehavior
+	public function resolve(string $id): object
 	{
-		$handler = $this->handlers[$class] ?? $this->services->resolve($class);
-		if (! $handler instanceof $class) {
-			throw new InvalidArgumentException(sprintf("Expected a '%s' handler, got '%s'.", $class, $handler::class));
+		$handler = $this->handlers[$id] ?? $this->container->get($id);
+		if (! $handler instanceof $id) {
+			throw new InvalidArgumentException(sprintf("Expected a '%s' handler, got '%s'.", $id, get_debug_type($handler)));
 		}
 
-		return $this->handlers[$class] = $handler;
+		return $this->handlers[$id] = $handler;
 	}
 
 	/**
