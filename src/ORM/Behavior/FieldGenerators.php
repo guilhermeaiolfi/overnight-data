@@ -17,7 +17,6 @@ use ON\Data\Mapper\Representation\PhpRepresentation;
 use ON\Data\Mapper\Representation\StorageRepresentation;
 use ON\Data\Mapper\Resolution\LeafNodeResolution;
 use ON\Data\ORM\Hook\Enrichment;
-use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Support\FieldValues;
 use ON\Data\ORM\Write\ChangeOperation;
@@ -79,80 +78,37 @@ final class FieldGenerators
 		return array_values($this->databaseFields);
 	}
 
-	/**
-	 * @param array<array-key, array<string, mixed>|null> $workingValues
-	 * @return list<Closure>
-	 */
-	public function handlers(array $workingValues, ?FieldValues $executionValues = null): array
+	/** @return list<Closure> */
+	public function handlers(): array
 	{
 		$handlers = [];
 		foreach ($this->pending as $name => $field) {
-			$handlers[] = $this->handler($name, $field, $workingValues, $executionValues);
+			$handlers[] = $this->handler($name, $field);
 		}
 
 		return $handlers;
 	}
 
-	/** @param array<array-key, array<string, mixed>|null> $workingValues */
-	private function handler(string $name, FieldInterface $field, array $workingValues, ?FieldValues $executionValues): Closure
+	private function handler(string $name, FieldInterface $field): Closure
 	{
-		return function (Command $cmd, Enrichment $scope) use ($name, $field, $workingValues, $executionValues): ?Closure {
-			$values = $executionValues ?? $cmd->values;
-
-			return $this->apply($name, $field, $values, $cmd, $scope, $workingValues)
-				? null
-				: $this->handler($name, $field, $workingValues, $executionValues);
+		return function (Command $cmd, Enrichment $scope) use ($name, $field): ?Closure {
+			return $this->apply($name, $field, $cmd->values, $cmd, $scope) ? null : $this->handler($name, $field);
 		};
 	}
 
-	/**
-	 * At a stable planning impasse, only a chain waiting on execution-time references may cross the boundary.
-	 * An absent field or a dependency cycle fails before execution begins.
-	 */
-	public function hasDeferredWork(): bool
-	{
-		foreach ($this->pending as $name => $field) {
-			if (! $this->canDefer($name, [])) {
-				throw $this->unresolved($name);
-			}
-		}
-
-		return $this->pending !== [];
-	}
-
-	/**
-	 * @param array<string, mixed> $fields
-	 * @param array<array-key, array<string, mixed>|null> $workingValues
-	 * @return array<string, mixed>
-	 */
-	public function finish(Command $cmd, Attempt $attempt, array $fields, array $workingValues): array
-	{
-		if ($this->pending === []) {
-			return $fields;
-		}
-		$values = new FieldValues(collection: $this->collection);
-		$values->set($fields);
-		Enrichment::dispatch($this->handlers($workingValues, $values), $cmd, $attempt);
-		$this->assertComplete();
-
-		return $values->getAll();
-	}
-
-	private function assertComplete(): void
+	public function assertComplete(): void
 	{
 		if ($this->pending !== []) {
 			throw $this->unresolved(array_key_first($this->pending));
 		}
 	}
 
-	/** @param array<array-key, array<string, mixed>|null> $workingValues */
 	private function apply(
 		string $name,
 		FieldInterface $field,
 		FieldValues $payload,
 		Command $cmd,
 		Enrichment $scope,
-		array $workingValues,
 	): bool {
 		$changes = $payload->getAll();
 		if ($this->when === When::INSERT && (isset($changes[$name]) || isset($cmd->getAuthorizedValues()[$name]))) {
@@ -172,10 +128,9 @@ final class FieldGenerators
 			$this->generators[$name] = $generator;
 		}
 		$record = $cmd->getRecord();
-		$record = $record === null ? null : $scope->getResult($record);
+		$record = $record === null ? null : $scope->getCurrent($record);
 		$original = $record?->getFields() ?? [];
-		$provisional = $record === null ? [] : ($workingValues[$record->getIdentity()] ?? []);
-		$current = array_replace($original, $provisional, $changes);
+		$current = array_replace($original, $changes);
 		$references = [];
 		foreach ($current as $logical => $value) {
 			if ($value instanceof ValueRef) {
@@ -225,22 +180,6 @@ final class FieldGenerators
 			LeafNodeResolution::fromField($field),
 		), Origin::Behavior);
 		unset($this->pending[$name], $this->blocked[$name], $this->generators[$name]);
-
-		return true;
-	}
-
-	/** @param array<string, true> $visiting */
-	private function canDefer(string $name, array $visiting): bool
-	{
-		if (isset($visiting[$name])) {
-			return false;
-		}
-		$visiting[$name] = true;
-		foreach ($this->blocked[$name] as $dependency => $reference) {
-			if (! $reference && (! isset($this->pending[$dependency]) || ! $this->canDefer($dependency, $visiting))) {
-				return false;
-			}
-		}
 
 		return true;
 	}

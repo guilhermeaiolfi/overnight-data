@@ -26,7 +26,7 @@ trait HookScope
 	}
 
 	/** @internal @param list<Closure> $handlers */
-	public static function dispatch(array $handlers, ChangeSet|Command|Outcome $item, Attempt $attempt, ?Closure $fingerprint = null): void
+	public static function dispatch(array $handlers, ChangeSet|Command|Outcome|array $item, Attempt $attempt, ?Closure $fingerprint = null): void
 	{
 		if (! $handlers) {
 			return;
@@ -34,7 +34,7 @@ trait HookScope
 		(new self($attempt))->invoke($handlers, $item, $fingerprint);
 	}
 
-	private function invoke(array $handlers, ChangeSet|Command|Outcome $item, ?Closure $fingerprint = null): void
+	private function invoke(array $handlers, ChangeSet|Command|Outcome|array $item, ?Closure $fingerprint = null): void
 	{
 		try {
 			HookDispatcher::dispatch($handlers, [$item, $this], $this->active(), $fingerprint);
@@ -51,6 +51,14 @@ trait HookScope
 	public function getResult(Record $target): Record
 	{
 		return $this->active()->getResult($target);
+	}
+
+	public function getCurrent(Record $record): Record
+	{
+		$attempt = $this->active();
+		$result = $attempt->getResult($record);
+
+		return $attempt->getStore()?->getCurrent($result) ?? $result;
 	}
 
 	public function resolve(ValueRef $reference): int|float|string|bool|null|ValueRef

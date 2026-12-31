@@ -8,10 +8,7 @@ use function array_chunk;
 use function array_fill_keys;
 use function array_intersect;
 use function array_intersect_key;
-use function array_key_exists;
-use function array_keys;
 use function array_map;
-use function array_replace;
 use function count;
 use function intdiv;
 use LogicException;
@@ -20,7 +17,6 @@ use function min;
 use ON\Data\Database\WriteReadback;
 use ON\Data\Definition\Collection\CollectionInterface;
 use ON\Data\Key;
-use ON\Data\ORM\Planning\Attempt;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Query\Condition\ConditionTag;
@@ -29,7 +25,6 @@ use ON\Data\Record\Record;
 use ON\Data\Record\RecordSlice;
 use ON\Data\Record\RecordStore;
 use ON\Data\Record\RelationCoverage;
-use ON\Data\Record\ValueRef;
 use ON\Database\Database;
 use ON\Database\Query\Condition\ComparisonCondition;
 use ON\Database\Query\Condition\ComparisonOperator;
@@ -41,101 +36,21 @@ use ON\Database\Query\Expression\ColumnExpr;
 use ON\Database\Query\Expression\LiteralExpr;
 use RuntimeException;
 
-/** @internal Resolves write effects for application to the transaction store before commit. */
-final class RecordPublication
+/** @internal Restrict bulk readback to the rows tracked in the transaction store. */
+final readonly class BulkReadback
 {
-	/** @var array<array-key, array<string, mixed>|null> */
-	private array $workingValues = [];
-
-	/**
-	 * @var list<
-	 *     array{type: 'ingest', record: Record, values: array<string, mixed>}
-	 *     |array{type: 'remove', record: Record, rememberDeletion: bool}
-	 *     |array{type: 'invalidate_collection', col: CollectionInterface}
-	 *     |array{type: 'invalidate_slice', slice: RecordSlice}
-	 * >
-	 */
-	private array $effects = [];
-
-	/** @var array<string, array<array-key, Record>> */
-	private array $stagedRecords = [];
-	private int $indexedEffectCount = 0;
-
 	public function __construct(
 		private readonly Database $database,
-		private readonly Attempt $attempt,
+		private readonly CommandExecutor $executor,
 		private readonly StorageValues $storage,
-		private readonly ?RecordStore $recordStore,
+		private readonly RecordStore $recordStore,
 	) {
 	}
 
-	/** @return array<array-key, array<string, mixed>|null> */
-	public function getWorkingValues(): array
-	{
-		return $this->workingValues;
-	}
-
-	public function stageInsert(Outcome $outcome): void
-	{
-		$record = $outcome->insertResult ?? throw new RuntimeException('Missing insert result.');
-		$values = $record->getFields();
-		$collection = $record->collection;
-		if ($this->recordStore !== null) {
-			foreach ($collection->getUniqueKeys() as $key) {
-				$tuple = KeyTuple::extract($key, $values);
-				if ($tuple === null) {
-					continue;
-				}
-				$existing = $this->recordStore->query(new RecordSlice($collection, $key, $tuple))->getOne();
-				if ($existing !== null && (! $outcome->wasRecovered() || $record->getIdentity() !== $existing->getIdentity()) && $this->stillOccupies($existing, $key, $tuple)) {
-					throw new RuntimeException(
-						"Identity collision on '{$collection->getName()}': inserted key already exists in RecordStore for another Record.",
-					);
-				}
-			}
-		}
-
-		$this->workingValues[$record->getIdentity()] = $values;
-		$this->effects[] = ['type' => 'ingest', 'record' => $record, 'values' => $values];
-	}
-
-	/** @param list<string> $key @param list<scalar> $tuple */
-	private function stillOccupies(Record $record, array $key, array $tuple): bool
-	{
-		$working = $this->workingValues[$record->getIdentity()] ?? null;
-		if ($working !== null) {
-			$current = KeyTuple::extract($key, $working);
-
-			return $current !== null && KeyTuple::encode($current) === KeyTuple::encode($tuple);
-		}
-
-		for ($i = count($this->effects) - 1; $i >= 0; $i--) {
-			$effect = $this->effects[$i];
-			if ($record->getIdentity() === ($effect['record'] ?? null)?->getIdentity()) {
-				return ! ($effect['rememberDeletion'] ?? false);
-			}
-		}
-
-		return true;
-	}
-
-	/** @param array<string, mixed> $values */
-	public function stageUpdate(Record $record, array $values): void
-	{
-		$record = $this->attempt->getResult($record);
-		$id = $record->getIdentity();
-		$this->workingValues[$id] = array_replace($this->workingValues[$id] ?? ($this->recordStore?->getCurrent($record) ?? $record)->getFields(), $values);
-		$this->effects[] = ['type' => 'ingest', 'record' => $record, 'values' => $values];
-	}
-
 	/** @return array<array-key, Record> */
-	public function getBulkCandidates(CollectionInterface $collection, ConditionList $conditions): array
+	public function getCandidates(CollectionInterface $collection, ConditionList $conditions): array
 	{
-		if ($this->recordStore === null) {
-			return [];
-		}
-
-		return $this->collectCandidates($this->recordStore, $collection, $this->extractCorrelationSlice($collection, $conditions));
+		return $this->collectCandidates($collection, $this->extractCorrelationSlice($collection, $conditions));
 	}
 
 	/**
@@ -145,7 +60,7 @@ final class RecordPublication
 	 * @param list<string> $confirmationKey
 	 * @param list<array<string, mixed>> $confirmedRows
 	 */
-	public function stageBulkUpdate(
+	public function refresh(
 		CollectionInterface $collection,
 		array $updatedFields,
 		array $matched,
@@ -178,15 +93,15 @@ final class RecordPublication
 			foreach ($group['items'] as $item) {
 				$row = $rows[$item['encoded']] ?? null;
 				if ($row === null) {
-					$this->stageRemoval($item['record']);
+					$this->recordStore->remove($item['record']);
 
 					continue;
 				}
-				$this->stageUpdate($item['record'], array_intersect_key($row, $publicationFields));
+				$this->executor->ingest($item['record'], array_intersect_key($row, $publicationFields));
 			}
 		}
 		foreach ([...$unidentifiable, ...$unstable] as $record) {
-			$this->stageRemoval($record);
+			$this->recordStore->remove($record);
 		}
 	}
 
@@ -199,7 +114,7 @@ final class RecordPublication
 	 * @param list<string> $updatedFields
 	 * @param list<array<string, mixed>> $rows
 	 */
-	public function stageBulkReadback(
+	public function applyRows(
 		Command $command,
 		array $candidates,
 		array $key,
@@ -217,9 +132,9 @@ final class RecordPublication
 
 		$byKey = [];
 		foreach ($candidates as $record) {
-			$tuple = KeyTuple::extract($key, $this->workingValues[$record->getIdentity()] ?? $record->getFields());
+			$tuple = KeyTuple::extract($key, $record->getFields());
 			if ($tuple === null) {
-				$this->stageRemoval($record);
+				$this->recordStore->remove($record);
 
 				continue;
 			}
@@ -234,9 +149,9 @@ final class RecordPublication
 			$encoded = KeyTuple::encode($tuple);
 			foreach ($byKey[$encoded] ?? [] as $record) {
 				if ($removal) {
-					$this->stageRemoval($record, rememberDeletion: true);
+					$this->recordStore->remove($record, rememberDeletion: true);
 				} else {
-					$this->stageUpdate($record, array_intersect_key($row, $fields));
+					$this->executor->ingest($record, array_intersect_key($row, $fields));
 				}
 			}
 			unset($byKey[$encoded]);
@@ -244,7 +159,7 @@ final class RecordPublication
 		if ($preselected) {
 			foreach ($byKey as $records) {
 				foreach ($records as $record) {
-					$this->stageRemoval($record);
+					$this->recordStore->remove($record);
 				}
 			}
 		}
@@ -253,12 +168,9 @@ final class RecordPublication
 	/** @param list<string> $updatedFields */
 	private function invalidateUpdatedIndexes(CollectionInterface $collection, array $updatedFields): void
 	{
-		if ($this->recordStore === null) {
-			return;
-		}
 		foreach ($this->recordStore->getIndexedFields($collection) as $indexedFields) {
 			if (array_intersect($indexedFields, $updatedFields) !== []) {
-				$this->effects[] = ['type' => 'invalidate_collection', 'col' => $collection];
+				$this->recordStore->invalidateCollection($collection);
 
 				break;
 			}
@@ -268,13 +180,13 @@ final class RecordPublication
 	/** @param list<Record> $matched
 	 * @param list<Record> $unidentifiable
 	 */
-	public function stageBulkRemoval(array $matched, array $unidentifiable): void
+	public function remove(array $matched, array $unidentifiable): void
 	{
 		foreach ($matched as $record) {
-			$this->stageRemoval($record, rememberDeletion: true);
+			$this->recordStore->remove($record, rememberDeletion: true);
 		}
 		foreach ($unidentifiable as $record) {
-			$this->stageRemoval($record);
+			$this->recordStore->remove($record);
 		}
 	}
 
@@ -282,24 +194,14 @@ final class RecordPublication
 	 * @param array<array-key, Record> $tracked
 	 * @param list<array<string, mixed>> $deleted
 	 */
-	public function stageDelete(Command $command, ConditionList $conditions, array $tracked = [], array $deleted = []): void
+	public function delete(Command $command, ConditionList $conditions, array $tracked = [], array $deleted = []): void
 	{
-		$record = $command->getRecord();
-		if ($record !== null) {
-			$this->stageRemoval($record, rememberDeletion: true);
-
-			return;
-		}
-		if ($this->recordStore === null) {
-			return;
-		}
-
 		$collection = $command->getCollection();
 		$slice = $this->extractCorrelationSlice($collection, $conditions);
 		if ($slice !== null) {
-			$this->effects[] = ['type' => 'invalidate_slice', 'slice' => $slice];
+			$this->recordStore->markCoverage($slice, RelationCoverage::Unknown);
 		} else {
-			$this->effects[] = ['type' => 'invalidate_collection', 'col' => $collection];
+			$this->recordStore->invalidateCollection($collection);
 		}
 		if ($tracked !== []) {
 			$key = $collection->getPrimaryKey();
@@ -317,63 +219,11 @@ final class RecordPublication
 					}
 				}
 			}
-			$this->stageBulkRemoval($matches, $unknown);
+			$this->remove($matches, $unknown);
 
 			return;
 		}
-		$this->reconfirmTracked($collection, $this->collectCandidates($this->recordStore, $collection, $slice));
-	}
-
-	private function stageRemoval(Record $record, bool $rememberDeletion = false): void
-	{
-		// Keep removal distinct from a row untouched by this attempt.
-		$record = $this->attempt->getResult($record);
-		$this->workingValues[$record->getIdentity()] = null;
-		$this->effects[] = ['type' => 'remove', 'record' => $record, 'rememberDeletion' => $rememberDeletion];
-	}
-
-	/** @return array<array-key, array<string, true>> Published fields by local record identity. */
-	public function apply(): array
-	{
-		$recordStore = $this->recordStore;
-		if ($recordStore === null) {
-			return [];
-		}
-
-		$publishedFields = [];
-		foreach ($this->effects as $item) {
-			if ($item['type'] === 'ingest') {
-				/** @var Record $rec */
-				$rec = $item['record'];
-				/** @var array<string, mixed> $vals */
-				$vals = $item['values'];
-				$rec = $recordStore->ingest($rec->collection, $vals, $rec);
-				$rowId = $rec->getIdentity();
-				foreach (array_keys($vals) as $col) {
-					$publishedFields[$rowId][$col] = true;
-				}
-
-				continue;
-			}
-			match ($item['type']) {
-				'remove' => $recordStore->remove($item['record'], rememberDeletion: $item['rememberDeletion']),
-				'invalidate_slice' => $recordStore->markCoverage($item['slice'], RelationCoverage::Unknown),
-				'invalidate_collection' => $recordStore->invalidateCollection($item['col']),
-			};
-		}
-		foreach ($this->attempt->pendingCoverageMarks() as $mark) {
-			$resolvedVals = [];
-			foreach ($mark['values'] as $v) {
-				$val = $v instanceof ValueRef ? $this->readReference($v) : $v;
-				if (! is_scalar($val)) {
-					throw new RuntimeException('Coverage slice value must resolve to a scalar.');
-				}
-				$resolvedVals[] = $val;
-			}
-			$recordStore->markCoverage(new RecordSlice($mark['collection'], $mark['columns'], $resolvedVals), $mark['coverage']);
-		}
-
-		return $publishedFields;
+		$this->reconfirmTracked($collection, $this->collectCandidates($collection, $slice));
 	}
 
 	/**
@@ -389,29 +239,6 @@ final class RecordPublication
 		}
 
 		throw new LogicException("UPDATE readback on '{$collection->getName()}' requires a stable unique key.");
-	}
-
-	public function resolve(ValueRef $reference): int|float|string|bool|null|ValueRef
-	{
-		$record = $this->attempt->getResult($reference->record);
-		$id = $record->getIdentity();
-		if (array_key_exists($id, $this->workingValues) && $this->workingValues[$id] === null) {
-			return $reference;
-		}
-
-		return $reference->resolve($this->workingValues[$id] ?? [], $this->recordStore);
-	}
-
-	public function readReference(ValueRef $reference): int|float|string|bool|null
-	{
-		$resolved = $this->resolve($reference);
-		if (! $resolved instanceof ValueRef) {
-			return $resolved;
-		}
-
-		$field = $reference->getFieldName();
-
-		throw new RuntimeException("Unresolved ValueRef '{$reference->record->collection->getName()}.{$field}'.");
 	}
 
 	/**
@@ -455,31 +282,12 @@ final class RecordPublication
 	/**
 	 * @return array<array-key, Record>
 	 */
-	private function collectCandidates(RecordStore $recordStore, CollectionInterface $col, ?RecordSlice $slice): array
+	private function collectCandidates(CollectionInterface $col, ?RecordSlice $slice): array
 	{
-		$storedRecords = $recordStore->query($slice ?? $col);
+		$storedRecords = $this->recordStore->query($slice ?? $col);
 		$candidates = [];
 		foreach ($storedRecords as $record) {
 			$candidates[$record->getIdentity()] = $record;
-		}
-
-		// Track new effects once, keeping the confirmed index intact until commit.
-		$effectCount = count($this->effects);
-		for (; $this->indexedEffectCount < $effectCount; $this->indexedEffectCount++) {
-			$record = $this->effects[$this->indexedEffectCount]['record'] ?? null;
-			if ($record !== null) {
-				$this->stagedRecords[$record->collection->getName()][$record->getIdentity()] = $record;
-			}
-		}
-
-		foreach ($this->stagedRecords[$col->getName()] ?? [] as $id => $record) {
-			$values = $this->workingValues[$id] ?? null;
-			if ($values === null || ($slice !== null && ! $slice->matches($values))) {
-				unset($candidates[$id]);
-
-				continue;
-			}
-			$candidates[$id] = $record;
 		}
 
 		return $candidates;
@@ -492,7 +300,7 @@ final class RecordPublication
 	 * @param array<array-key, Record> $candidates
 	 * @return array{0: list<Record>, 1: list<Record>} [matchedRecords, unidentifiableRecords]
 	 */
-	public function matchTrackedForBulkUpdate(
+	public function matchTracked(
 		CollectionInterface $col,
 		array $candidates,
 		ConditionList $whereConditions,
@@ -529,14 +337,14 @@ final class RecordPublication
 			$survivingKeys = $this->selectTrackedRows($col, $group['cols'], $group['items']);
 			foreach ($group['items'] as $item) {
 				if (! isset($survivingKeys[$item['encoded']])) {
-					$this->stageRemoval($item['record'], rememberDeletion: true);
+					$this->recordStore->remove($item['record'], rememberDeletion: true);
 				}
 			}
 			unset($survivingKeys);
 		}
 
 		foreach ($unidentifiable as $rec) {
-			$this->stageRemoval($rec);
+			$this->recordStore->remove($rec);
 		}
 	}
 
@@ -557,7 +365,7 @@ final class RecordPublication
 		$uniqueKeys = $requiredKey === [] ? $col->getUniqueKeys() : [$requiredKey];
 
 		foreach ($candidates as $rec) {
-			$fields = $this->workingValues[$rec->getIdentity()] ?? $rec->getFields();
+			$fields = $rec->getFields();
 			foreach ($uniqueKeys as $keyCols) {
 				if (array_intersect($keyCols, $updatedFields) !== []) {
 					continue;

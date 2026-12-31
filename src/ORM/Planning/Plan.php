@@ -108,7 +108,7 @@ final class Plan
 	}
 
 	/**
-	 * Order the enriched round by explicit dependencies, targets and field references.
+	 * Order the planned round by explicit dependencies, targets and field references.
 	 * @param array<int, Outcome> $executed Outcomes indexed by command identity.
 	 * @return list<Command>
 	 */
@@ -119,9 +119,6 @@ final class Plan
 		/** @var array<int, list<Command>> $deps */
 		$deps = [];
 		foreach ($commands as $cmd) {
-			if (! $cmd->isFrozen()) {
-				throw new LogicException('A dependency plan requires frozen commands.');
-			}
 			$cmdDeps = $cmd->getDependencies();
 			$cmdRecord = $cmd->getRecord();
 			if ($cmdRecord !== null && $cmd->kind !== ChangeOperation::Create) {
@@ -135,7 +132,7 @@ final class Plan
 				if ($producer === null || $producer === $cmd) {
 					continue;
 				}
-				if ($producer->getRecoveryFields() !== []) {
+				if ($producer->getEndpoints() !== []) {
 					$this->referencedFields[spl_object_id($producer)][$ref->getFieldName()] = true;
 				}
 				if (! in_array($producer, $cmdDeps, true)) {

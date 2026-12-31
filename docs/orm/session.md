@@ -117,7 +117,7 @@ The record stores only `firstName`. A field alias preserves the field's write pe
 | Veto a write or react to a commit | Register `ReportHook::BeforeCommit` or `ReportHook::Committed`. Check the [outcome contract](#what-a-successful-flush-means) before moving external effects. |
 | Restore or permanently delete a soft-deleted record, or persist audit events through `Auditable` | Use `SoftDeletes::restore()` and `forceDelete()` for a separate flush, or stage a keyed `perform()` in the current session. Mandatory audit entries run before commit. Best-effort entries run after commit. See the [working example](../behaviors.md#runnable-standalone-example). |
 
-The dependency plan orders each insert before commands that use its result. Each flush uses a private copy of the record store. Before SQL commit, the session applies the ordered write results to that copy and checks the indexes. If a check fails or a hook vetoes the transaction, the session discards the copy and keeps the pending edits for retry. After SQL commit is confirmed, the session swaps in the new state before running `BeforeReconciliation`. At that point a lookup sees the committed row, while the DTO still holds its earlier projection.
+The dependency plan orders each insert before commands that use its result. Each flush uses a private copy of the record store. Each command updates that copy and its indexes before the next execution hook runs. If a check fails or a hook vetoes the transaction, the session discards the copy and keeps the pending edits for retry. After SQL commit is confirmed, the session swaps in the new state before running `BeforeReconciliation`. At that point a lookup sees the committed row, while the DTO still holds its earlier projection.
 
 Collections can declare a schema-qualified table such as `crm.posts`. With the `app_` prefix, ON\Database addresses the table as `crm.app_posts`. Column expressions use the query alias or `app_posts` for an unaliased target. [SQLite coverage](../../tests/Database/Query/SchemaQualifiedTableTest.php) exercises reads, scoped writes and bulk operations with a homonymous table in another schema.
 
@@ -126,16 +126,16 @@ Collections can declare a schema-qualified table such as `crm.posts`. With the `
 A session checks that the connection is idle before invoking the first flush hook. The initial plan runs outside the transaction. All command enrichment runs inside the transaction, including the first round. An enrichment failure therefore triggers rollback. A later round scheduled by an `After` hook plans and enriches inside that same transaction and can see earlier writes.
 
 - The entire batch of change sets is frozen before the first planning hook. Add or replace commands during `Plan`. Use `primaryCommandFor()` to inspect the current command. Ordering with `after()` only references commands in the plan or completed in an earlier round.
-- Enrich the current command through its values, conditions, dependencies and requested return fields. The executor freezes it after enrichment. Freezing it during planning is rejected.
+- Declare dependencies during planning. Once ordered, each command runs its enrichers and generators immediately before execution. They can use earlier command results when setting values, conditions and requested return fields. The executor freezes it after enrichment. Freezing it during planning is rejected.
 - Schedule additional changes through `AfterExecution::schedule()`. The session checks the registry of commands, change sources and relation targets, including scheduled work. A failure in a later round rolls back earlier writes.
 
 For flat projections, `$intent->create('company')` can link a direct relation. A deeper creation such as `create('company.city')` is rejected before execution. Create the city through its immediate owner. Updating a mapped nested source with an explicit key remains supported.
 
-## Insert conflicts
+## Existing links and generated fields
 
-In a `CommandHook::Enrich` handler for a create command, call `$command->recoverOn('tenant', 'code')` to accept a matching existing row. The fields must include a declared unique key. By default a conflict fails. Recovery also fails when the specified values disagree, different unique keys identify different rows, or the user lacks access to the existing row. The write scope still applies.
+Ordinary creates are strict. When replacing a relation, the planner keeps known links and asks for missing memberships. For a unique pair of endpoints, the database can confirm an existing link without updating its attributes. An unrelated unique conflict or ambiguous match fails the flush.
 
-Recovery reads the primary key, match fields, submitted fields, database-generated values and fields requested by the command or referenced by dependent commands in the same round. A wildcard requests visible fields. Recovery requires permission to read the returned fields through `Get` for keyed rows or `List` for keyless rows. The session verifies read access before checking agreements against stored values. A missing recovered field never falls back to the proposed insert value.
+The pivot record can be partial. A generated ID or database timestamp uses the same field definitions for new and existing rows. For example, `autoIncrement(true)` already registers an insert generator. An unrelated `note` stays unloaded unless a hook requests it, a dependent command references it or an agreement requires it. A wildcard requests visible fields. The write scope still applies. Reading an existing row also requires `Get` permission for keyed rows or `List` for keyless rows, including access to the returned fields. Only stored values can satisfy dependent writes after a conflict.
 
 Use `$outcome->wasInserted()` and `$outcome->wasRecovered()` to distinguish the two results. `$outcome->getKey()` returns the actual insert key, including explicit or generated composite components. A keyless row returns `null`. In an execution hook, `$scope->getResult($target)` gives the insert observation. Use `$scope->resolve($target->ref('field'))` for a field that a later command may have changed.
 
@@ -154,13 +154,25 @@ The session returns `true` on success, including when synchronization produced n
 
 Use `ReportHook::BeforeCommit` for a check that can still veto the writes. After commit and successful reconciliation, independent `AfterReconciliation` and `Committed` observers all get a chance to run, even if an earlier observer throws. A failed cache invalidation, for example, must not prevent a second observer from receiving confirmation. The caller receives a `PostCommitException` with the first hook error as its cause. If reconciliation itself fails, the session skips both points and reports `reconciled === false`. Discard that session. In either case the database has already committed.
 
-Schedule changes to managed rows from `ExecutionHook::After` so the next round runs before final checks. Reserve `BeforeCommit` for checks and independent transactional effects such as inserting an audit entry. A handler can issue SQL on the connection. Doing so against managed rows can invalidate checks already made by other handlers and leave staged values stale. The session does not replay validations or discover arbitrary SQL effects. On confirmed rollback it discards the staged changes.
+### Transaction hooks
 
-Calling `flush()` recursively on the same session raises a `LogicException`, including from before-flush and post-commit hooks. A hook can still queue work. Intents added before the batch is captured participate in this attempt. Intents added after capture stay pending for the next flush.
+The second argument of `ExecutionHook::After` is an `AfterExecution` scope. Its record lookup and SQL query see the writes already executed in this transaction. The session store and tracked DTOs still reflect the last commit and pending edits. Use `schedule()` for changes in this transaction. The second argument of `ReportHook::BeforeCommit` is a read-only `BeforeCommit` scope. Both scopes and queries created through them expire when their hook finishes.
+
+```php
+$session->on(ReportHook::BeforeCommit, static function (array $outcomes, BeforeCommit $tx) use ($posts, $key): void {
+    $record = $tx->getRecord($key);
+    $row = $tx->query($posts)->fetchOne($key);
+    if ($record?->get('title') !== $row['title']) {
+        throw new RuntimeException('Unexpected title');
+    }
+});
+```
+
+`FlushHook::Before` can queue intents for the current batch. After capture and until commit, session writes, writable hydration, manual loads and adoption raise `LogicException`. Queue future work in `ReportHook::Committed`. Recursive `flush()` calls are rejected throughout the lifecycle. Direct SQL that changes managed rows bypasses the transaction store and reconciliation.
 
 For a creation, correcting the key on the input DTO after a failed insert changes the next attempt. An explicit `identity()` must still agree with that DTO. The key of an existing record stays fixed. Synchronization and planning resolve previously unknown related records through the same attempt-local lookup. See the [identity tests](../../tests/ORM/Persistence/AttemptIdentityTest.php).
 
-From the start of the transaction through `BeforeReconciliation`, hooks can inspect transaction-visible data through ordinary queries. Writable query hydration, `adopt()` and `loadRelation()` raise `LogicException` in this interval. `load()` can attach a DTO using values already present on its confirmed record. `identify()` resolves already-known rows and rejects unknown keys until the store unlocks after `BeforeReconciliation`. During the transaction, use the original creation intent to refer to a new row. Queue deferred work on unloaded rows in `AfterReconciliation` or `Committed`. See the [isolation tests](../../tests/ORM/Persistence/FlushIsolationTest.php).
+During `BeforeReconciliation`, the committed store is visible but still locked. `identify()` can resolve known rows. Wait for `Committed` to attach new projections. See the [isolation tests](../../tests/ORM/Persistence/FlushIsolationTest.php).
 
 After a confirmed rollback the captured intents are editable again by `RolledBack`, `Failed` and `Finished` handlers. After commit, `AfterReconciliation` and `Committed` can attach projections from the published state. Mutating internal records or projection baselines directly bypasses session guarantees.
 

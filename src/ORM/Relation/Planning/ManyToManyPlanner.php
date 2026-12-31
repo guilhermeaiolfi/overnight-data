@@ -63,8 +63,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 		[$values, $agreements] = $this->mergeEndpointRefs($relation, $owner, $target, $ownerPending, $targetPending);
 
 		// Unique endpoints identify a link even when the through row cannot enter the store.
-		$endpoints = ($replacement || ! $through->hasPrimaryKey()) && $this->identifiesMembership($through, $values)
-			? array_keys($values) : [];
+		$endpoints = $values;
 
 		$rawDefaults = $relation->getMetadata('orm.default_pivot_values', []);
 		/** @var array<string, mixed> $defaults */
@@ -76,11 +75,16 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			$values[$col] = $val;
 		}
 
-		$cmd = $planning->upsert($through, $values, agreements: $agreements);
-		if ($cmd !== null) {
-			if ($endpoints !== [] && $cmd->kind === ChangeOperation::Create) {
-				$cmd->recoverOn(...$endpoints);
+		if (($replacement || ! $through->hasPrimaryKey()) && $this->identifiesMembership($through, $endpoints)) {
+			$cmd = Command::link(new Record($through), $endpoints, array_diff_key($values, $endpoints));
+			foreach ($agreements as [$field, $value]) {
+				$cmd->requireSame($field, $value);
 			}
+			$planning->addCommand($cmd);
+		} else {
+			$cmd = $planning->upsert($through, $values, agreements: $agreements);
+		}
+		if ($cmd !== null) {
 			if ($ownerUpdate !== null && $ownerPending !== []) {
 				$cmd->after($ownerUpdate);
 			}
@@ -160,7 +164,7 @@ final readonly class ManyToManyPlanner implements RelationPlannerInterface
 			$unique ??= $this->identifiesMembership($through, $join);
 			$fields = array_keys($join);
 			$values = KeyTuple::extract($fields, $join);
-			if ($values !== null && ! $planning->getRecords()->query(new RecordSlice($through, $fields, $values))->isEmpty()) {
+			if ((! $unique || ! $planning->hasWrites($through)) && $values !== null && ! $planning->getRecords()->query(new RecordSlice($through, $fields, $values))->isEmpty()) {
 				// Retain every existing item and its attributes, including unseen siblings.
 				if (! $unique) {
 					$knownCoverage ??= $planning->getRecords()->query($through)->where($ownerRefs)->getCoverage();

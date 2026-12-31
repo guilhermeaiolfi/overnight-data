@@ -340,7 +340,7 @@ final readonly class SessionAccess
 		array $values,
 	): array {
 		$realized = array_filter($cmd->getRealizedItems(), static fn ($item) => ! $item instanceof ChangeSet);
-		if ($cmd->getRecoveryFields() !== [] || count($creation->origins) !== count($realized)) {
+		if ($cmd->getEndpoints() !== [] || count($creation->origins) !== count($realized)) {
 			$this->deny();
 		}
 		$scopes = [];

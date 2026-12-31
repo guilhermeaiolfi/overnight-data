@@ -7,6 +7,7 @@ namespace Tests\ON\Data\ORM\Persistence;
 use ON\Data\Behavior\SoftDeletes;
 use ON\Data\Database\Schema\RegistrySchemaBuilder;
 use ON\Data\Definition\Definitions;
+use ON\Data\Definition\Field\Generator\DatabaseGenerator;
 use ON\Data\Definition\Registry;
 use ON\Data\Definition\Relation\BelongsToRelation;
 use ON\Data\Definition\Relation\M2MRelation;
@@ -15,6 +16,7 @@ use ON\Data\ORM\Hook\CommandHook;
 use ON\Data\ORM\Persistence\Session;
 use ON\Data\ORM\Planning\Command;
 use ON\Data\ORM\Relation\Planning\ManyToManyPlanner;
+use ON\Data\ORM\Write\ChangeOperation;
 use ON\Data\Support\SimpleServiceResolver;
 use ON\Database\Database;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -179,9 +181,9 @@ final class PivotLinkTest extends TestCase
 	{
 		$db = Database::sqliteMemory();
 		$db->sql('CREATE TABLE people (person_id INTEGER PRIMARY KEY)');
-		$db->sql('CREATE TABLE follows (id INTEGER PRIMARY KEY, follower_id INTEGER, followed_id INTEGER, note TEXT, UNIQUE (follower_id, followed_id))');
+		$db->sql('CREATE TABLE follows (id INTEGER PRIMARY KEY, follower_id INTEGER, followed_id INTEGER, note TEXT, stamp TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE (follower_id, followed_id))');
 		$db->sql('INSERT INTO people VALUES (1), (2), (3)');
-		$db->sql("INSERT INTO follows VALUES (11, 1, 2, 'keep'), (12, 2, 1, 'reverse')");
+		$db->sql("INSERT INTO follows VALUES (11, 1, 2, 'keep', '2001-01-01 00:00:00'), (12, 2, 1, 'reverse', '2002-01-01 00:00:00')");
 		$definitions = new Definitions();
 		$people = $definitions->collection('people')->primaryKey('id');
 		$people->field('id', 'int')->column('person_id');
@@ -196,6 +198,7 @@ final class PivotLinkTest extends TestCase
 		$pivot->field('follower', 'int')->column('follower_id');
 		$pivot->field('followed', 'int')->column('followed_id');
 		$pivot->unique(['follower', 'followed']);
+		$pivot->field('stamp', 'string')->generator(DatabaseGenerator::class);
 		$pivot->field('note', 'string')->nullable(true);
 		$registry = $definitions->build();
 		$session = new Session($db, $registry);
@@ -204,7 +207,7 @@ final class PivotLinkTest extends TestCase
 		self::assertFalse($links->isGenerated());
 		if ($readNote) {
 			$session->forCollection($links)->on(CommandHook::Enrich, static function (Command $command): void {
-				if ($command->getRecoveryFields() !== []) {
+				if ($command->kind === ChangeOperation::Create) {
 					$command->returning->add('note');
 				}
 			});
@@ -216,6 +219,10 @@ final class PivotLinkTest extends TestCase
 		self::assertTrue($session->flush());
 		self::assertSame($known->getIdentity(), $session->recordStore->find($links->getKey(11))->getIdentity());
 		$recovered = $session->recordStore->getCurrent($known);
+		self::assertSame('2001-01-01 00:00:00', $recovered->get('stamp'));
+		$created = $session->recordStore->find($links->getKey(13));
+		self::assertSame($db->fetchOne('SELECT stamp FROM follows WHERE id = 13')['stamp'], $created->get('stamp'));
+		self::assertSame($readNote, $created->has('note'));
 		self::assertSame($readNote, $recovered->has('note'));
 		if ($readNote) {
 			self::assertSame('keep', $recovered->get('note'));

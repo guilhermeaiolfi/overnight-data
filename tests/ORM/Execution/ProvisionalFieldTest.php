@@ -89,7 +89,7 @@ final class ProvisionalFieldTest extends TestCase
 		$items->field('label', 'string');
 		$pending = new Record($definitions->build()->getCollection('items'));
 		$attempt = new Attempt(new DateTimeImmutable());
-		$command = Command::fromChangeSet(ChangeSet::create($pending)->set(['id' => 1, 'label' => 'proposal']))->recoverOn('id');
+		$command = Command::fromChangeSet(ChangeSet::create($pending)->set(['id' => 1, 'label' => 'proposal']));
 		$attempt->addCommand($command);
 		$command->freeze();
 		$attempt->recordOutcome(new Outcome($command, 0, 1, rows: [['id' => 1]]));
