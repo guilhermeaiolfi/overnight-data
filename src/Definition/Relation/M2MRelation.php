@@ -315,6 +315,7 @@ class M2MRelation extends AbstractRelation implements CollectionContributorInter
 				}
 			}
 		}
+		$this->validateKeyTypes($throughCollection, $this->getKeyPairing());
 		$through->getTargetRelation()->validate($context);
 	}
 

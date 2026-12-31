@@ -13,6 +13,11 @@ interface RelationSchemaResolverInterface
 	 */
 	public function getResolverFields(): array;
 
-	/** @param array<string, mixed> $sourceValues Non-null values for the declared inputs. */
+	/**
+	 * Paired fields must have the same declared type. Validate known targets
+	 * during the build. The resolver guarantees this for runtime-only targets.
+	 *
+	 * @param array<string, mixed> $sourceValues Non-null values for the declared inputs.
+	 */
 	public function resolveSchema(array $sourceValues = []): RelationSchema;
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ON\Data\Definition\Relation;
 
+use ON\Data\Definition\Build\DefinitionBuildContext;
 use ON\Data\Definition\Exception\RelationException;
 
 /** A discriminator selects the collection whose primary key the owner references. */
@@ -46,6 +47,15 @@ class MorphToRelation extends RelationDefinition implements RelationSchemaResolv
 	public function hasForeignKey(): bool
 	{
 		return false;
+	}
+
+	public function validate(DefinitionBuildContext $context): void
+	{
+		parent::validate($context);
+		foreach (array_keys($this->getArray('targets')) as $type) {
+			$link = $this->resolveSchema([$this->getDiscriminator() => $type]);
+			$this->validateKeyTypes($link->target, $link->keys);
+		}
 	}
 
 	final protected function createSchema(array $sourceValues): RelationSchema

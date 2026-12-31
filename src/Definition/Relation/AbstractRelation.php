@@ -146,6 +146,9 @@ abstract class AbstractRelation extends RelationDefinition implements FixedTarge
 					));
 				}
 			}
+			if ($innerKeys !== [] && $outerKeys !== []) {
+				$this->validateKeyTypes($target, $this->getKeyPairing());
+			}
 		}
 	}
 

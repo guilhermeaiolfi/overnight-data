@@ -144,6 +144,8 @@ Implement `RelationSchemaResolverInterface` on a relation that describes a direc
 
 Declare every logical field that determines the link in `getResolverFields()`. The default `[]` means `resolveSchema()` needs no row. Only built definitions cache a fixed schema. `RelationPath::fixedStep($index)` returns the validated link when available, or null for a row-dependent or nonstructural step.
 
+Built-in relations validate declared key types during `build()`. For custom relations, check known targets in `validate()`. If only a source row can identify the destination, your resolver must pair fields with the same declared type. The runtime trusts the returned link.
+
 For a row-dependent destination, extend `RelationDefinition`. It checks that the resolver fields and inner keys exist on the source without looking up a target. Correlation always requests the inner keys. Include a key in `getResolverFields()` as well if its value determines the link. For example, a resolver returning `['kind', 'lookup']` can use `kind` to choose a collection and `lookup` to choose its primary or alternate key. The trait passes only those declared values to `createSchema()` and rejects absent or null inputs on direct calls. During a fetch, [MorphToLoader](query/relation-loading.md#morphto) handles null references before resolution.
 
 `AbstractRelation` adds the `FixedTargetRelationInterface` contract with a collection, outer fields and a fixed key pairing. Use `RelationTarget::requireFixed($relation)` only in operations that inherently require these endpoint declarations. Schema tools and tenant validation have no source row.

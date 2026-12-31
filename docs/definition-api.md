@@ -93,6 +93,12 @@ Source snapshots preserve the declarations. Each `build()` works on a detached c
 
 The sealed registry stores plain metadata under `data.policy`, `data.behaviors` and `data.registryBehaviors`. Use the DSL to declare these entries. Restoring a cache with `Registry::fromArray()` skips all build hooks.
 
+### Relation key types
+
+Declare the same field type on both sides of each relation key. If `users.id` is `int`, declare `posts.authorId` as `int` too. The build compares type names exactly, so even `integer` fails in this example. The same rule applies to custom types and relations with foreign keys disabled.
+
+`build()` checks every key component, each side of a pivot independently, and every declared morph target. Built and restored registries trust that validation. A [custom relation](definition-extension-guide.md) that chooses a target unavailable during the build must guarantee compatible keys for that target.
+
 ### Services and operation lifetimes
 
 Declare a behavior once with `use()`. The compiler calls static `define(Collection $collection, array $options)` and `validate(Collection $collection, array $options)` on the behavior class. A `RegistryBehavior` receives `Definitions` and options in its static `define()` and `afterDefine()` methods. Pass schema configuration as plain options. `Definitions::build()` takes no arguments and never constructs runtime handlers. Restoring a cached registry skips these hooks.
@@ -144,7 +150,7 @@ Authoring-only state on `Definitions` subclasses can also use `set()`, `get()`, 
 Each node exports sparse plain-data arrays (`class`, plus non-empty `values`, `children`, `plugins`, and `fields`/`relations` on `Collection`) with zero PHP references:
 
 - `Definitions::toArray()` / `Definitions::fromArray(array $data)` use envelope `'kind' => 'definitions'`, `'version' => 2`.
-- `Registry::toArray()` / `Registry::fromArray(array $data)` use envelope `'kind' => 'registry'`, `'version' => 4`. Rebuild version 3 caches from definitions to include the incoming foreign key index.
+- `Registry::toArray()` / `Registry::fromArray(array $data)` use envelope `'kind' => 'registry'`, `'version' => 5`. Rebuild older caches from definitions so relation keys pass the current build checks. Restore only unmodified registry exports.
 - Plain-data validation (`PlainData::sanitize()`) runs at assignment (`set()`, `metadata()`, `extend($class, $value)`) and on export, rejecting closures, objects, resources, and cyclic array references while detaching any PHP references.
 - `Registry::fromArray()` checks column mappings on restore. Standard definitions stay lazy. Custom definitions can be loaded during validation. Each restored object has stable identity within its registry.
 - Unknown top-level keys pass through round-trips untouched.
